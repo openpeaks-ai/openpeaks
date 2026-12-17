@@ -895,7 +895,7 @@ function canBuildDraft() {
 function renderPromptState() {
   const buildBtn = document.getElementById("build-draft");
   buildBtn.disabled = !canBuildDraft();
-  buildBtn.textContent = state.build.running ? "Building…" : "Build draft";
+  buildBtn.textContent = state.build.running ? "Building…" : "Build workout";
   setText("build-error", state.build.error || "");
 }
 
