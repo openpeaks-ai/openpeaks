@@ -8,131 +8,151 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <main id="app" class="app">
-    <header class="app-header">
-      <div class="brand">
-        <img class="brand-mark" src="brand/mark.svg" width="24" height="24" alt="OpenPeaks">
-        <span class="wordmark">open<span class="wordmark-peaks">peaks</span></span>
-      </div>
-      <div class="tablist" role="tablist" aria-label="Sections">
-        <button id="tab-builder" class="tab" type="button" role="tab" aria-selected="true" aria-controls="builder-tab">Workout Builder</button>
-        <button id="tab-settings" class="tab" type="button" role="tab" aria-selected="false" aria-controls="settings-tab">Settings</button>
-      </div>
-    </header>
-
-    <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder">
-      <section id="athlete-section" class="panel" aria-labelledby="athlete-heading">
-        <div class="section-head">
-          <h2 id="athlete-heading">Athlete and day</h2>
+  <div id="app" class="app-shell">
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="sidebar-head">
+        <div class="brand">
+          <img class="brand-mark" src="brand/mark.svg" width="24" height="24" alt="OpenPeaks">
+          <span class="wordmark">open<span class="wordmark-peaks">peaks</span></span>
         </div>
-        <div class="form-grid">
-          <label class="field" for="athlete-select">
-            <span class="field-label">Athlete</span>
-            <select id="athlete-select" disabled>
-              <option value="">Sign in to TrainingPeaks</option>
+        <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation"></button>
+      </div>
+      <div class="tablist" role="tablist" aria-label="Sections" aria-orientation="vertical">
+        <button id="tab-builder" class="tab" type="button" role="tab" aria-selected="true" aria-controls="builder-tab" tabindex="0">
+          <span class="tab-icon" data-icon="workout"></span>
+          <span class="tab-label">Workout Builder</span>
+        </button>
+        <button id="tab-settings" class="tab" type="button" role="tab" aria-selected="false" aria-controls="settings-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="settings"></span>
+          <span class="tab-label">Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder">
+        <section id="athlete-section" class="panel" aria-labelledby="athlete-heading">
+          <div class="section-head">
+            <h2 id="athlete-heading">Athlete and day</h2>
+          </div>
+          <div class="form-grid">
+            <label class="field" for="athlete-select">
+              <span class="field-label">Athlete</span>
+              <select id="athlete-select" disabled>
+                <option value="">Sign in to TrainingPeaks</option>
+              </select>
+            </label>
+            <label class="field" for="athlete-date">
+              <span class="field-label">Date</span>
+              <input id="athlete-date" type="date" disabled>
+            </label>
+            <label class="field" for="athlete-start-time">
+              <span class="field-label">Start time (optional)</span>
+              <input id="athlete-start-time" type="time" disabled>
+            </label>
+          </div>
+          <p id="athlete-tz" class="muted"></p>
+          <p id="athlete-error" class="error" role="alert"></p>
+        </section>
+
+        <section id="prompt-section" class="panel" aria-labelledby="prompt-heading">
+          <div class="section-head">
+            <h2 id="prompt-heading">Workout prompt</h2>
+          </div>
+          <label class="field" for="prompt-input">
+            <span class="field-label">Describe the workout in natural language</span>
+            <textarea id="prompt-input" rows="4" placeholder="Ciclismo: 3 por 30 minutos a 250–300 W."></textarea>
+          </label>
+          <p class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
+          <div class="row dictation-row">
+            <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
+            <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
+            <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
+            <span id="dictation-status" class="muted" role="status"></span>
+          </div>
+          <div class="row">
+            <select id="build-provider" aria-label="Provider for building drafts">
+              <option value="anthropic">Claude Opus 5.5</option>
+              <option value="openai-codex">GPT-6.2 Sol</option>
             </select>
-          </label>
-          <label class="field" for="athlete-date">
-            <span class="field-label">Date</span>
-            <input id="athlete-date" type="date" disabled>
-          </label>
-          <label class="field" for="athlete-start-time">
-            <span class="field-label">Start time (optional)</span>
-            <input id="athlete-start-time" type="time" disabled>
-          </label>
-        </div>
-        <p id="athlete-tz" class="muted"></p>
-        <p id="athlete-error" class="error" role="alert"></p>
+            <button id="build-draft" class="btn primary" type="button" disabled>
+              <span class="btn-icon" data-icon="workout"></span>
+              <span class="btn-label">Build workout</span>
+            </button>
+          </div>
+          <p id="build-error" class="error" role="alert"></p>
+        </section>
+
+        <section id="draft-section" class="panel" aria-labelledby="draft-heading">
+          <div class="section-head">
+            <h2 id="draft-heading">Structured draft</h2>
+          </div>
+          <p id="draft-empty" class="muted">No draft yet. Describe a workout above and choose Build workout.</p>
+          <div id="draft-editor" class="hidden"></div>
+          <div id="analysis" class="analysis hidden"></div>
+        </section>
+
+        <section id="upload-section" class="panel" aria-labelledby="upload-heading">
+          <div class="section-head">
+            <h2 id="upload-heading">Upload</h2>
+          </div>
+          <div class="row">
+            <button id="upload-button" class="btn primary" type="button" disabled>
+              <span class="btn-icon" data-icon="upload"></span>
+              <span class="btn-label">Upload to TrainingPeaks</span>
+            </button>
+          </div>
+          <p id="upload-hint" class="muted"></p>
+          <div id="confirm-panel" class="confirm hidden" role="dialog" aria-modal="true" aria-label="Confirm upload"></div>
+          <div id="upload-result"></div>
+        </section>
       </section>
 
-      <section id="prompt-section" class="panel" aria-labelledby="prompt-heading">
-        <div class="section-head">
-          <h2 id="prompt-heading">Workout prompt</h2>
-        </div>
-        <label class="field" for="prompt-input">
-          <span class="field-label">Describe the workout in natural language</span>
-          <textarea id="prompt-input" rows="4" placeholder="e.g. Ciclismo: calentamiento 20 minutos al 45–65% FTP; parte principal 80 minutos al 56–76% FTP; vuelta a la calma 20 minutos al 45–65% FTP."></textarea>
-        </label>
-        <div class="row dictation-row">
-          <button id="dictation-button" class="btn" type="button">Dictate</button>
-          <button id="dictation-cancel" class="btn warn hidden" type="button">Cancel</button>
-          <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
-          <span id="dictation-status" class="muted" role="status"></span>
-        </div>
-        <div class="row">
-          <select id="build-provider" aria-label="Provider for building drafts">
-            <option value="anthropic">Claude Opus 5.5</option>
-            <option value="openai-codex">GPT-6.2 Sol</option>
-          </select>
-          <button id="build-draft" class="btn primary" type="button" disabled>Build workout</button>
-        </div>
-        <p id="build-error" class="error" role="alert"></p>
-      </section>
+      <section id="settings-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <section id="tp-section" class="panel" aria-labelledby="tp-heading">
+          <div class="section-head">
+            <h2 id="tp-heading">TrainingPeaks</h2>
+            <span id="tp-status" class="badge">Checking…</span>
+          </div>
+          <div class="row">
+            <button id="tp-sign-in" class="btn primary" type="button">Sign in to TrainingPeaks</button>
+            <button id="tp-sign-out" class="btn" type="button" disabled>Sign out</button>
+          </div>
+          <p id="tp-error" class="error" role="alert"></p>
+        </section>
 
-      <section id="draft-section" class="panel" aria-labelledby="draft-heading">
-        <div class="section-head">
-          <h2 id="draft-heading">Structured draft</h2>
-        </div>
-        <p id="draft-empty" class="muted">No draft yet. Describe a workout above and choose Build workout.</p>
-        <div id="draft-editor" class="hidden"></div>
-        <div id="analysis" class="analysis hidden"></div>
-      </section>
+        <section id="model-section" class="panel" aria-labelledby="model-heading">
+          <div class="section-head">
+            <h2 id="model-heading">Model accounts</h2>
+          </div>
+          <div class="row">
+            <button id="model-anthropic-sign-in" class="btn primary" type="button">Continue with Claude</button>
+            <button id="model-codex-sign-in" class="btn primary" type="button">Continue with ChatGPT</button>
+            <button id="model-cancel-sign-in" class="btn warn hidden" type="button">Cancel sign-in</button>
+          </div>
+          <p id="model-pending" class="muted hidden"></p>
+          <div id="model-accounts" class="model-accounts"></div>
+          <p class="note">OpenPeaks stores these OAuth credentials in its own Keychain entries. It does not use omp or provider CLI credentials.</p>
+          <p id="model-error" class="error" role="alert"></p>
+        </section>
 
-      <section id="upload-section" class="panel" aria-labelledby="upload-heading">
-        <div class="section-head">
-          <h2 id="upload-heading">Upload</h2>
-        </div>
-        <div class="row">
-          <button id="upload-button" class="btn primary" type="button" disabled>Upload to TrainingPeaks</button>
-        </div>
-        <p id="upload-hint" class="muted"></p>
-        <div id="confirm-panel" class="confirm hidden" role="dialog" aria-modal="true" aria-label="Confirm upload"></div>
-        <div id="upload-result"></div>
+        <section id="whisper-card" class="panel" aria-labelledby="whisper-heading">
+          <div class="section-head">
+            <h2 id="whisper-heading">Whisper</h2>
+          </div>
+          <p class="note">Whisper Small (multilingual), about 466 MiB. Audio is transcribed on this Mac.</p>
+          <div class="row">
+            <button id="whisper-download" class="btn primary" type="button">
+              <span class="btn-label">Download Whisper Small</span>
+            </button>
+            <button id="whisper-cancel-download" class="icon-btn hidden" type="button" aria-label="Cancel download" title="Cancel download"><span class="icon-slot" data-icon="close"></span></button>
+          </div>
+          <progress id="whisper-progress" class="hidden" max="100" value="0"></progress>
+          <p id="whisper-progress-label" class="muted"></p>
+          <p id="whisper-status-text" class="muted"></p>
+        </section>
       </section>
-    </section>
-
-    <section id="settings-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
-      <section id="tp-section" class="panel" aria-labelledby="tp-heading">
-        <div class="section-head">
-          <h2 id="tp-heading">TrainingPeaks</h2>
-          <span id="tp-status" class="badge">Checking…</span>
-        </div>
-        <div class="row">
-          <button id="tp-sign-in" class="btn primary" type="button">Sign in to TrainingPeaks</button>
-          <button id="tp-sign-out" class="btn" type="button" disabled>Sign out</button>
-        </div>
-        <p id="tp-error" class="error" role="alert"></p>
-      </section>
-
-      <section id="model-section" class="panel" aria-labelledby="model-heading">
-        <div class="section-head">
-          <h2 id="model-heading">Model accounts</h2>
-        </div>
-        <div class="row">
-          <button id="model-anthropic-sign-in" class="btn primary" type="button">Continue with Claude</button>
-          <button id="model-codex-sign-in" class="btn primary" type="button">Continue with ChatGPT</button>
-          <button id="model-cancel-sign-in" class="btn warn hidden" type="button">Cancel sign-in</button>
-        </div>
-        <p id="model-pending" class="muted hidden"></p>
-        <div id="model-accounts" class="model-accounts"></div>
-        <p class="note">OpenPeaks stores these OAuth credentials in its own Keychain entries. It does not use omp or provider CLI credentials.</p>
-        <p id="model-error" class="error" role="alert"></p>
-      </section>
-
-      <section id="whisper-card" class="panel" aria-labelledby="whisper-heading">
-        <div class="section-head">
-          <h2 id="whisper-heading">Whisper</h2>
-        </div>
-        <p class="note">Whisper Small (multilingual), about 466 MiB. Audio is transcribed on this Mac.</p>
-        <div class="row">
-          <button id="whisper-download" class="btn primary" type="button">Download Whisper Small</button>
-          <button id="whisper-cancel-download" class="btn warn hidden" type="button">Cancel download</button>
-        </div>
-        <progress id="whisper-progress" class="hidden" max="100" value="0"></progress>
-        <p id="whisper-progress-label" class="muted"></p>
-        <p id="whisper-status-text" class="muted"></p>
-      </section>
-    </section>
-  </main>
+    </main>
+  </div>
 </body>
 </html>

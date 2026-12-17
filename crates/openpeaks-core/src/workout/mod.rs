@@ -6,6 +6,7 @@
 //! TrainingPeaks.
 
 mod analysis;
+mod recovery;
 mod schema;
 mod structure;
 mod validate;
@@ -155,6 +156,9 @@ pub struct Step {
     pub eco_zone: Option<EcoZone>,
     /// Analytics only: Rest steps; otherwise null.
     pub recovery_kind: Option<RecoveryKind>,
+    /// True only on a deterministic default recovery inserted after parsing.
+    #[serde(default)]
+    pub is_default_recovery: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

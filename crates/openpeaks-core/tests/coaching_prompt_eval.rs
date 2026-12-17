@@ -186,6 +186,12 @@ fn step_mismatches(
         format!("{:?}", actual.recovery_kind),
         &mut mismatches,
     );
+    compare_exact(
+        "is_default_recovery",
+        expected.is_default_recovery.to_string(),
+        actual.is_default_recovery.to_string(),
+        &mut mismatches,
+    );
     mismatches
 }
 

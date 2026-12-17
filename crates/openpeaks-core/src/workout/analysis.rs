@@ -7,6 +7,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftAnalysis {
     pub issues: Vec<Issue>,
+    pub warnings: Vec<Issue>,
     pub metrics: SessionMetrics,
     pub total_length: Option<u64>,
     pub expanded_step_count: Option<usize>,
@@ -34,6 +35,7 @@ pub enum MetricValue {
 impl WorkoutDraft {
     pub fn analyze(&self) -> DraftAnalysis {
         let issues = self.validate();
+        let warnings = self.default_recovery_warnings();
         let expanded = self.expand();
         let (total_length, expanded_step_count) = match &expanded {
             Ok(steps) => (
@@ -65,10 +67,36 @@ impl WorkoutDraft {
         };
         DraftAnalysis {
             issues,
+            warnings,
             metrics,
             total_length,
             expanded_step_count,
         }
+    }
+
+    fn default_recovery_warnings(&self) -> Vec<Issue> {
+        const MESSAGE: &str = "recovery was added automatically at one third of the work interval; review before upload";
+        let mut warnings = Vec::new();
+        for (block_index, block) in self.blocks.iter().enumerate() {
+            match block {
+                Block::Step(step) => {
+                    if step.is_default_recovery {
+                        warnings.push(Issue::new(format!("blocks[{block_index}]"), MESSAGE));
+                    }
+                }
+                Block::Repeat { steps, .. } => {
+                    for (step_index, step) in steps.iter().enumerate() {
+                        if step.is_default_recovery {
+                            warnings.push(Issue::new(
+                                format!("blocks[{block_index}].steps[{step_index}]"),
+                                MESSAGE,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        warnings
     }
 }
 
@@ -153,9 +181,11 @@ fn compute_density(draft: &WorkoutDraft, expanded: &[ExpandedStep<'_>]) -> Metri
         return metric;
     }
 
+    // Only a trailing recovery after the final effort is excluded from density.
     let last_rest_idx = expanded
-        .iter()
-        .rposition(|e| e.step.intensity_class == IntensityClass::Rest);
+        .last()
+        .filter(|e| e.step.intensity_class == IntensityClass::Rest)
+        .map(|_| expanded.len() - 1);
     let mut reasons = Vec::new();
     let mut work_min = 0.0;
     let mut work_max = 0.0;
@@ -360,6 +390,7 @@ mod tests {
             send_off_seconds: None,
             eco_zone: None,
             recovery_kind: None,
+            is_default_recovery: false,
         }
     }
 

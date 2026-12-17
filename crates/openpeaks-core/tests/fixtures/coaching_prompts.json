@@ -24,7 +24,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         },
         {
           "type": "step",
@@ -41,7 +42,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         },
         {
           "type": "step",
@@ -58,7 +60,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -92,7 +95,7 @@
       "blocks": [
         {
           "type": "repeat",
-          "repetitions": 2,
+          "repetitions": 1,
           "steps": [
             {
               "name": "Trabajo",
@@ -108,19 +111,52 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recovery (default)",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 300,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": true
             }
           ]
+        },
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 900,
+          "open_duration": false,
+          "target": {
+            "min": 300.0,
+            "max": 300.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
-    "expect_valid": false,
+    "expect_valid": true,
     "expected_metrics": {
       "density": {
         "status": "available",
         "value": {
-          "min": 0.0,
-          "max": 0.0
+          "min": 0.16666666666666666,
+          "max": 0.16666666666666666
         },
         "estimated": false
       },
@@ -154,7 +190,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         },
         {
           "type": "repeat",
@@ -171,7 +208,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -184,7 +222,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -220,7 +259,7 @@
       "blocks": [
         {
           "type": "repeat",
-          "repetitions": 3,
+          "repetitions": 2,
           "steps": [
             {
               "name": "Trabajo",
@@ -236,9 +275,42 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recovery (default)",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 600,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": true
             }
           ]
+        },
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 1800,
+          "open_duration": false,
+          "target": {
+            "min": 76.0,
+            "max": 90.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -247,8 +319,8 @@
       "density": {
         "status": "available",
         "value": {
-          "min": 0.0,
-          "max": 0.0
+          "min": 0.2222222222222222,
+          "max": 0.2222222222222222
         },
         "estimated": false
       },
@@ -272,7 +344,7 @@
       "blocks": [
         {
           "type": "repeat",
-          "repetitions": 4,
+          "repetitions": 3,
           "steps": [
             {
               "name": "Trabajo",
@@ -288,9 +360,42 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recovery (default)",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 40,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": true
             }
           ]
+        },
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 120,
+          "open_duration": false,
+          "target": {
+            "min": 140.0,
+            "max": 150.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -299,8 +404,8 @@
       "density": {
         "status": "available",
         "value": {
-          "min": 0.0,
-          "max": 0.0
+          "min": 0.25,
+          "max": 0.25
         },
         "estimated": false
       },
@@ -337,11 +442,12 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
-    "expect_valid": false,
+    "expect_valid": true,
     "expected_metrics": {
       "density": {
         "status": "available",
@@ -371,7 +477,7 @@
       "blocks": [
         {
           "type": "repeat",
-          "repetitions": 4,
+          "repetitions": 3,
           "steps": [
             {
               "name": "Trabajo",
@@ -387,9 +493,42 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recovery (default)",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 140,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": true
             }
           ]
+        },
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 420,
+          "open_duration": false,
+          "target": {
+            "min": 100.0,
+            "max": 110.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -398,8 +537,8 @@
       "density": {
         "status": "available",
         "value": {
-          "min": 0.0,
-          "max": 0.0
+          "min": 0.25,
+          "max": 0.25
         },
         "estimated": false
       },
@@ -436,7 +575,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -486,7 +626,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -499,13 +640,14 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
       ]
     },
-    "expect_valid": false,
+    "expect_valid": true,
     "expected_metrics": {
       "density": {
         "status": "available",
@@ -551,7 +693,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -564,13 +707,14 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
       ]
     },
-    "expect_valid": false,
+    "expect_valid": true,
     "expected_metrics": {
       "density": {
         "status": "available",
@@ -616,7 +760,8 @@
               "estimated_duration": null,
               "send_off_seconds": 240,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -629,7 +774,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -678,7 +824,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -691,7 +838,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -710,7 +858,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -723,7 +872,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -772,7 +922,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -785,7 +936,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -834,7 +986,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -847,7 +1000,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -896,11 +1050,12 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
-    "expect_valid": false,
+    "expect_valid": true,
     "expected_metrics": {
       "density": {
         "status": "available",
@@ -946,7 +1101,8 @@
               },
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -959,7 +1115,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1008,7 +1165,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1021,7 +1179,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1068,7 +1227,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -1087,7 +1247,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -1106,7 +1267,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -1122,7 +1284,8 @@
           "estimated_duration": null,
           "send_off_seconds": null,
           "eco_zone": null,
-          "recovery_kind": null
+          "recovery_kind": null,
+          "is_default_recovery": false
         }
       ]
     },
@@ -1172,7 +1335,8 @@
               },
               "send_off_seconds": 105,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1185,7 +1349,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1237,7 +1402,8 @@
               },
               "send_off_seconds": 195,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1250,7 +1416,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1302,7 +1469,8 @@
               },
               "send_off_seconds": 290,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1315,7 +1483,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1367,7 +1536,8 @@
               },
               "send_off_seconds": 105,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1380,7 +1550,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -1402,7 +1573,8 @@
               },
               "send_off_seconds": 195,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1415,7 +1587,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         },
@@ -1437,7 +1610,8 @@
               },
               "send_off_seconds": 290,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1450,7 +1624,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }
@@ -1499,7 +1674,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1512,7 +1688,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": "active"
+              "recovery_kind": "active",
+              "is_default_recovery": false
             }
           ]
         }
@@ -1559,7 +1736,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": "ant",
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             },
             {
               "name": "Recuperación",
@@ -1572,7 +1750,8 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null
+              "recovery_kind": null,
+              "is_default_recovery": false
             }
           ]
         }

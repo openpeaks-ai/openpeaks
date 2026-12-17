@@ -93,13 +93,44 @@ fn number(value: f64) -> Value {
     }
 }
 
-fn inner_step(step: &Step) -> Value {
+const WATT_FTP_REQUIRED: &str =
+    "set the athlete's Bike Power threshold in TrainingPeaks to upload absolute-watt targets";
+
+fn wire_metric(metric: IntensityMetric) -> &'static str {
+    match metric {
+        IntensityMetric::PercentOfFtp => "percentOfFtp",
+        IntensityMetric::PercentOfMaxHr => "percentOfMaxHr",
+        IntensityMetric::PercentOfThresholdHr => "percentOfThresholdHr",
+        IntensityMetric::PercentOfThresholdPace => "percentOfThresholdPace",
+        IntensityMetric::Rpe => "rpe",
+        IntensityMetric::Watt => "percentOfFtp",
+    }
+}
+
+fn valid_watt_ftp(metric: IntensityMetric, ftp_watts: Option<f64>) -> Result<Option<f64>, Issue> {
+    if metric != IntensityMetric::Watt {
+        return Ok(None);
+    }
+    match ftp_watts {
+        Some(ftp) if ftp.is_finite() && ftp > 0.0 => Ok(Some(ftp)),
+        _ => Err(Issue::new("primary_intensity", WATT_FTP_REQUIRED)),
+    }
+}
+
+fn inner_step(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> Value {
     let mut targets = Vec::new();
     if let Some(target) = step.target {
+        let (min, max) = match (metric, ftp_watts) {
+            // Unit-less wire targets: watt drafts convert to percentOfFtp only here.
+            (IntensityMetric::Watt, Some(ftp)) => {
+                (target.min / ftp * 100.0, target.max / ftp * 100.0)
+            }
+            _ => (target.min, target.max),
+        };
         // Unit-less: the target inherits primaryIntensityMetric (real builder capture).
         let mut entry = Map::new();
-        entry.insert("minValue".to_owned(), number(target.min));
-        entry.insert("maxValue".to_owned(), number(target.max));
+        entry.insert("minValue".to_owned(), number(min));
+        entry.insert("maxValue".to_owned(), number(max));
         targets.push(Value::Object(entry));
     }
     if let Some(cadence) = step.cadence {
@@ -126,17 +157,21 @@ fn inner_step(step: &Step) -> Value {
     })
 }
 
-fn polyline_intensity(step: &Step, metric: IntensityMetric) -> f64 {
+fn polyline_intensity(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> f64 {
     let max = step.target.map(|target| target.max).unwrap_or(0.0);
-    match metric {
-        IntensityMetric::Rpe => max / 10.0,
-        // Percentage metrics; watt drafts never pass validation.
+    match (metric, ftp_watts) {
+        (IntensityMetric::Rpe, _) => max / 10.0,
+        (IntensityMetric::Watt, Some(ftp)) => max / ftp,
+        // Percentage metrics and the validated watt conversion.
         _ => max / 100.0,
     }
 }
 
-pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreError> {
-    let issues = draft.validate();
+pub fn to_trainingpeaks_structure(
+    draft: &WorkoutDraft,
+    ftp_watts: Option<f64>,
+) -> Result<Value, CoreError> {
+    let issues = draft.validate_mapping();
     if !issues.is_empty() {
         return Err(CoreError::Validation(issues));
     }
@@ -146,6 +181,8 @@ pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreErr
             "primary intensity metric is required",
         )])
     })?;
+    let ftp_watts =
+        valid_watt_ftp(metric, ftp_watts).map_err(|issue| CoreError::Validation(vec![issue]))?;
     let expanded = draft
         .expand()
         .map_err(|issue| CoreError::Validation(vec![issue]))?;
@@ -172,7 +209,7 @@ pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreErr
                 structure.push(json!({
                     "type": "step",
                     "length": { "value": 1, "unit": "repetition" },
-                    "steps": [inner_step(step)],
+                    "steps": [inner_step(step, metric, ftp_watts)],
                     "begin": begin,
                     "end": offset,
                 }));
@@ -183,7 +220,7 @@ pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreErr
                 let mut per_rep = 0_u64;
                 for step in steps {
                     per_rep += u64::from(step.length_value);
-                    inner.push(inner_step(step));
+                    inner.push(inner_step(step, metric, ftp_watts));
                 }
                 offset += per_rep * u64::from(*repetitions);
                 structure.push(json!({
@@ -214,7 +251,7 @@ pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreErr
         } else {
             (0.0, 0.0)
         };
-        let intensity = polyline_intensity(step, metric);
+        let intensity = polyline_intensity(step, metric, ftp_watts);
         polyline.push(json!([number(start), 0]));
         polyline.push(json!([number(start), number(intensity)]));
         polyline.push(json!([number(end), number(intensity)]));
@@ -226,7 +263,7 @@ pub fn to_trainingpeaks_structure(draft: &WorkoutDraft) -> Result<Value, CoreErr
         "structure": structure,
         "polyline": polyline,
         "primaryLengthMetric": enum_str(draft.primary_length),
-        "primaryIntensityMetric": enum_str(metric),
+        "primaryIntensityMetric": wire_metric(metric),
         "primaryIntensityTargetOrRange": target_or_range,
     }))
 }
@@ -352,7 +389,53 @@ fn compare_range(
     }
 }
 
-pub fn structure_differences(draft: &WorkoutDraft, server: &Value) -> Vec<String> {
+fn compare_watt_range(
+    label: &str,
+    step_number: usize,
+    expected: Option<TargetRange>,
+    server: Option<&ServerTarget>,
+    ftp_watts: f64,
+    differences: &mut Vec<String>,
+) {
+    const TOLERANCE_WATTS: f64 = 0.05;
+    match (expected, server) {
+        (Some(expected), Some(server)) => {
+            for (bound, expected_value, server_value) in [
+                ("min", expected.min, server.min),
+                ("max", expected.max, server.max),
+            ] {
+                match server_value {
+                    Some(percent) => {
+                        let watts = percent * ftp_watts / 100.0;
+                        if (watts - expected_value).abs() > TOLERANCE_WATTS + 1e-9 {
+                            differences.push(format!(
+                                "step {step_number}: {label} {bound} {} != {}",
+                                fmt_num(watts),
+                                fmt_num(expected_value)
+                            ));
+                        }
+                    }
+                    None => differences.push(format!(
+                        "step {step_number}: {label} {bound} missing on server"
+                    )),
+                }
+            }
+        }
+        (Some(_), None) => {
+            differences.push(format!("step {step_number}: {label} missing on server"))
+        }
+        (None, Some(_)) => {
+            differences.push(format!("step {step_number}: {label} unexpected on server"))
+        }
+        (None, None) => {}
+    }
+}
+
+pub fn structure_differences(
+    draft: &WorkoutDraft,
+    server: &Value,
+    ftp_watts: Option<f64>,
+) -> Vec<String> {
     let mut differences = Vec::new();
 
     let expected_length = enum_str(draft.primary_length);
@@ -366,10 +449,7 @@ pub fn structure_differences(draft: &WorkoutDraft, server: &Value) -> Vec<String
         )),
     }
 
-    let expected_metric = draft
-        .primary_intensity
-        .map(enum_str)
-        .unwrap_or_else(|| "null".to_owned());
+    let expected_metric = draft.primary_intensity.map(wire_metric).unwrap_or("null");
     match server.get("primaryIntensityMetric").and_then(Value::as_str) {
         Some(value) if value == expected_metric => {}
         Some(value) => differences.push(format!(
@@ -379,6 +459,19 @@ pub fn structure_differences(draft: &WorkoutDraft, server: &Value) -> Vec<String
             "primaryIntensityMetric missing on server (expected {expected_metric})"
         )),
     }
+
+    let is_watt = draft.primary_intensity == Some(IntensityMetric::Watt);
+    let watt_ftp = if is_watt {
+        match ftp_watts.filter(|ftp| ftp.is_finite() && *ftp > 0.0) {
+            Some(ftp) => Some(ftp),
+            None => {
+                differences.push(format!("primary_intensity: {WATT_FTP_REQUIRED}"));
+                return differences;
+            }
+        }
+    } else {
+        None
+    };
 
     let expanded = match draft.expand() {
         Ok(expanded) => expanded,
@@ -468,13 +561,23 @@ pub fn structure_differences(draft: &WorkoutDraft, server: &Value) -> Vec<String
                 first_target = Some(target);
             }
         }
-        compare_range(
-            "target",
-            step_number,
-            step.target,
-            first_target,
-            &mut differences,
-        );
+        match (is_watt, watt_ftp) {
+            (true, Some(ftp)) => compare_watt_range(
+                "target",
+                step_number,
+                step.target,
+                first_target,
+                ftp,
+                &mut differences,
+            ),
+            _ => compare_range(
+                "target",
+                step_number,
+                step.target,
+                first_target,
+                &mut differences,
+            ),
+        }
         compare_range(
             "cadence",
             step_number,
@@ -528,6 +631,7 @@ mod tests {
             send_off_seconds: None,
             eco_zone: None,
             recovery_kind: None,
+            is_default_recovery: false,
         }
     }
 
@@ -586,7 +690,7 @@ mod tests {
         let expanded = draft.expand().unwrap();
         assert_eq!(expanded.len(), 3);
 
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
         assert_eq!(structure["primaryLengthMetric"], json!("duration"));
         assert_eq!(structure["primaryIntensityMetric"], json!("percentOfFtp"));
         assert_eq!(structure["primaryIntensityTargetOrRange"], json!("range"));
@@ -615,37 +719,125 @@ mod tests {
         assert_eq!(structure["polyline"][2], json!([0.1667, 0.65]));
         assert_eq!(structure["polyline"][4], json!([0.1667, 0]));
         assert_eq!(structure["polyline"][5], json!([0.1667, 0.76]));
-        assert!(structure_differences(&draft, &structure).is_empty());
+        assert!(structure_differences(&draft, &structure, None).is_empty());
     }
 
-    #[test]
-    fn watt_draft_is_kept_but_blocked_from_upload() {
-        // "2 por 15 minutos a 300 vatios": preserved as 300 W, never 300% FTP,
-        // but TrainingPeaks rejects absolute-watt structures.
-        let draft = draft(
+    fn watt_draft(min: f64, max: f64) -> WorkoutDraft {
+        draft(
             Some(Sport::Bike),
             LengthMetric::Duration,
             Some(IntensityMetric::Watt),
-            vec![Block::Repeat {
-                repetitions: 2,
-                steps: vec![step(
-                    "Effort",
-                    IntensityClass::Active,
-                    LengthUnit::Second,
-                    900,
-                    target(300.0, 300.0),
-                )],
-            }],
+            vec![Block::Step(step(
+                "Effort 250-300 W",
+                IntensityClass::Active,
+                LengthUnit::Second,
+                900,
+                target(min, max),
+            ))],
+        )
+    }
+
+    #[test]
+    fn watt_draft_converts_to_percent_of_ftp_at_the_wire() {
+        let draft = watt_draft(250.0, 300.0);
+        assert!(draft.validate().is_empty(), "{:?}", draft.validate());
+        // Draft keeps absolute watts.
+        assert_eq!(draft.primary_intensity, Some(IntensityMetric::Watt));
+
+        let structure = to_trainingpeaks_structure(&draft, Some(250.0)).unwrap();
+        assert_eq!(structure["primaryIntensityMetric"], json!("percentOfFtp"));
+        assert_eq!(
+            structure["structure"][0]["steps"][0]["targets"][0],
+            json!({"minValue": 100, "maxValue": 120})
         );
-        assert_eq!(draft.expand().unwrap().len(), 2);
-        assert_eq!(draft.total_length(), Some(1800));
-        let issues = draft.validate();
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        assert_eq!(issues[0].path, "primary_intensity");
+        assert_eq!(structure["polyline"][1], json!([0, 1.2]));
+        assert_eq!(structure["polyline"][2], json!([1, 1.2]));
+        assert!(structure_differences(&draft, &structure, Some(250.0)).is_empty());
+
+        // Original draft bounds are untouched.
+        let Block::Step(step) = &draft.blocks[0] else {
+            panic!("expected step");
+        };
+        assert_eq!(step.target, target(250.0, 300.0));
+    }
+
+    #[test]
+    fn watt_conversion_is_not_rounded() {
+        let draft = watt_draft(200.0, 250.0);
+        let structure = to_trainingpeaks_structure(&draft, Some(300.0)).unwrap();
+        let targets = &structure["structure"][0]["steps"][0]["targets"][0];
+        let min = targets["minValue"].as_f64().unwrap();
+        let max = targets["maxValue"].as_f64().unwrap();
+        assert!((min - 200.0 / 300.0 * 100.0).abs() <= 1e-9, "{min}");
+        assert!((max - 250.0 / 300.0 * 100.0).abs() <= 1e-9, "{max}");
+    }
+
+    #[test]
+    fn watt_readback_uses_original_watts_and_point_zero_five_tolerance() {
+        let draft = watt_draft(250.0, 300.0);
+        let structure = to_trainingpeaks_structure(&draft, Some(250.0)).unwrap();
+
+        // Exactly 0.05 W changed is within tolerance (120.02% of 250 = 300.05 W).
+        let mut within = structure.clone();
+        within["structure"][0]["steps"][0]["targets"][0]["maxValue"] = json!(120.02);
+        assert!(
+            structure_differences(&draft, &within, Some(250.0)).is_empty(),
+            "{:?}",
+            structure_differences(&draft, &within, Some(250.0))
+        );
+
+        // A larger alteration is reported in watts.
+        let mut altered = structure;
+        altered["structure"][0]["steps"][0]["targets"][0]["maxValue"] = json!(121.0);
+        altered["structure"][0]["steps"][0]["targets"][0]["minValue"] = json!(99.0);
+        let differences = structure_differences(&draft, &altered, Some(250.0));
+        assert_eq!(
+            differences,
+            vec![
+                "step 1: target min 247.5 != 250",
+                "step 1: target max 302.5 != 300"
+            ]
+        );
+    }
+
+    #[test]
+    fn watt_requires_positive_ftp_and_bike_sport() {
+        let draft = watt_draft(250.0, 300.0);
+        for ftp in [None, Some(0.0), Some(-250.0), Some(f64::NAN)] {
+            match to_trainingpeaks_structure(&draft, ftp) {
+                Err(CoreError::Validation(issues)) => {
+                    assert_eq!(
+                        issues,
+                        vec![Issue::new(
+                            "primary_intensity",
+                            "set the athlete's Bike Power threshold in TrainingPeaks to upload absolute-watt targets"
+                        )],
+                        "ftp={ftp:?}"
+                    );
+                }
+                other => panic!("unexpected {other:?} for ftp={ftp:?}"),
+            }
+        }
+
+        let mut run = draft.clone();
+        run.sport = Some(Sport::Run);
+        let issues = run.validate();
+        assert!(
+            issues.contains(&Issue::new(
+                "primary_intensity",
+                "absolute watts require bike or mtb sport"
+            )),
+            "{issues:?}"
+        );
         assert!(matches!(
-            to_trainingpeaks_structure(&draft),
+            to_trainingpeaks_structure(&run, Some(250.0)),
             Err(CoreError::Validation(_))
         ));
+
+        let mut mtb = draft;
+        mtb.sport = Some(Sport::Mtb);
+        assert!(mtb.validate().is_empty());
+        assert!(to_trainingpeaks_structure(&mtb, Some(250.0)).is_ok());
     }
 
     #[test]
@@ -656,26 +848,35 @@ mod tests {
             Some(IntensityMetric::PercentOfFtp),
             vec![Block::Repeat {
                 repetitions: 2,
-                steps: vec![step(
-                    "Effort",
-                    IntensityClass::Active,
-                    LengthUnit::Second,
-                    900,
-                    target(95.0, 95.0),
-                )],
+                steps: vec![
+                    step(
+                        "Effort",
+                        IntensityClass::Active,
+                        LengthUnit::Second,
+                        900,
+                        target(95.0, 95.0),
+                    ),
+                    step(
+                        "Recovery",
+                        IntensityClass::Rest,
+                        LengthUnit::Second,
+                        300,
+                        target(50.0, 50.0),
+                    ),
+                ],
             }],
         );
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
         assert_eq!(structure["primaryIntensityTargetOrRange"], json!("target"));
         let blocks = structure["structure"].as_array().unwrap();
         assert_eq!(blocks[0]["type"], json!("repetition"));
-        assert_eq!(blocks[0]["end"], json!(1800));
+        assert_eq!(blocks[0]["end"], json!(2400));
         assert_eq!(
             blocks[0]["steps"][0]["targets"][0],
             json!({"minValue": 95, "maxValue": 95})
         );
-        assert_eq!(structure["polyline"].as_array().unwrap().len(), 8);
-        assert!(structure_differences(&draft, &structure).is_empty());
+        assert_eq!(structure["polyline"].as_array().unwrap().len(), 16);
+        assert!(structure_differences(&draft, &structure, None).is_empty());
     }
 
     #[test]
@@ -718,7 +919,7 @@ mod tests {
         );
         assert_eq!(draft.total_length(), Some(850));
         assert_eq!(draft.expand().unwrap().len(), 7);
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
         assert_eq!(structure["primaryLengthMetric"], json!("distance"));
         let blocks = structure["structure"].as_array().unwrap();
         assert_eq!(blocks[0]["begin"], json!(0));
@@ -728,7 +929,7 @@ mod tests {
         assert_eq!(blocks[1]["steps"][0]["length"]["unit"], json!("meter"));
         assert_eq!(blocks[1]["steps"][0]["length"]["value"], json!(100));
         assert_eq!(structure["polyline"].as_array().unwrap().len(), 28);
-        assert!(structure_differences(&draft, &structure).is_empty());
+        assert!(structure_differences(&draft, &structure, None).is_empty());
     }
 
     #[test]
@@ -749,7 +950,7 @@ mod tests {
         let issues = mixed.validate();
         assert!(issues.iter().any(|i| i.path == "blocks[0].length_unit"));
         assert!(matches!(
-            to_trainingpeaks_structure(&mixed),
+            to_trainingpeaks_structure(&mixed, None),
             Err(CoreError::Validation(_))
         ));
 
@@ -992,7 +1193,7 @@ mod tests {
         assert_eq!(issue.path, "blocks");
         assert_eq!(draft.total_length(), None);
         assert!(matches!(
-            to_trainingpeaks_structure(&draft),
+            to_trainingpeaks_structure(&draft, None),
             Err(CoreError::Validation(_))
         ));
         let analysis = draft.analyze();
@@ -1026,7 +1227,7 @@ mod tests {
         );
         assert!(draft.validate().is_empty());
         assert_eq!(draft.total_length(), Some(3600));
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
         assert_eq!(structure["structure"][0]["end"], json!(3600));
         assert_eq!(
             structure["structure"][0]["steps"][0]["openDuration"],
@@ -1055,7 +1256,7 @@ mod tests {
             vec![Block::Step(work)],
         );
         assert!(draft.validate().is_empty());
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
         let text = serde_json::to_string(&structure).unwrap();
         for forbidden in [
             "estimated",
@@ -1077,8 +1278,8 @@ mod tests {
     #[test]
     fn structure_differences_detects_fields_and_ignores_metadata() {
         let draft = ftp_canonical();
-        let structure = to_trainingpeaks_structure(&draft).unwrap();
-        assert!(structure_differences(&draft, &structure).is_empty());
+        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
+        assert!(structure_differences(&draft, &structure, None).is_empty());
 
         // Name/polyline/begin/end/extra keys ignored.
         let mut benign = structure.clone();
@@ -1087,12 +1288,12 @@ mod tests {
         benign["structure"][1]["end"] = json!(1);
         benign["polyline"] = json!([]);
         benign["serverExtra"] = json!({"ignored": true});
-        assert!(structure_differences(&draft, &benign).is_empty());
+        assert!(structure_differences(&draft, &benign, None).is_empty());
 
         // Altered target max on step 2.
         let mut altered = structure.clone();
         altered["structure"][1]["steps"][0]["targets"][0]["maxValue"] = json!(75.0);
-        let differences = structure_differences(&draft, &altered);
+        let differences = structure_differences(&draft, &altered, None);
         assert_eq!(differences, vec!["step 2: target max 75 != 76"]);
 
         // Altered class and length.
@@ -1100,7 +1301,7 @@ mod tests {
         altered["structure"][0]["steps"][0]["intensityClass"] = json!("active");
         altered["structure"][0]["steps"][0]["length"]["value"] = json!(1000);
         altered["structure"][0]["steps"][0]["openDuration"] = json!(true);
-        let differences = structure_differences(&draft, &altered);
+        let differences = structure_differences(&draft, &altered, None);
         assert!(differences.iter().any(|d| d.contains("intensity class")));
         assert!(differences.iter().any(|d| d.contains("length value")));
         assert!(differences.iter().any(|d| d.contains("openDuration")));
@@ -1109,7 +1310,7 @@ mod tests {
         let mut altered = structure.clone();
         altered["primaryLengthMetric"] = json!("distance");
         altered["primaryIntensityMetric"] = json!("watt");
-        let differences = structure_differences(&draft, &altered);
+        let differences = structure_differences(&draft, &altered, None);
         assert!(
             differences
                 .iter()
@@ -1130,16 +1331,25 @@ mod tests {
             Some(IntensityMetric::PercentOfFtp),
             vec![Block::Repeat {
                 repetitions: 2,
-                steps: vec![step(
-                    "Effort",
-                    IntensityClass::Active,
-                    LengthUnit::Second,
-                    900,
-                    target(300.0, 300.0),
-                )],
+                steps: vec![
+                    step(
+                        "Effort",
+                        IntensityClass::Active,
+                        LengthUnit::Second,
+                        900,
+                        target(300.0, 300.0),
+                    ),
+                    step(
+                        "Recovery",
+                        IntensityClass::Rest,
+                        LengthUnit::Second,
+                        300,
+                        target(50.0, 50.0),
+                    ),
+                ],
             }],
         );
-        let mut server = to_trainingpeaks_structure(&draft).unwrap();
+        let mut server = to_trainingpeaks_structure(&draft, None).unwrap();
         // Server may omit polyline/begin/end and add extra inner keys.
         server.as_object_mut().unwrap().remove("polyline");
         server["structure"][0]
@@ -1151,16 +1361,16 @@ mod tests {
             .unwrap()
             .remove("end");
         server["structure"][0]["steps"][0]["unknown"] = json!(1);
-        assert!(structure_differences(&draft, &server).is_empty());
+        assert!(structure_differences(&draft, &server, None).is_empty());
 
         let mut altered = server;
         altered["structure"][0]["steps"][0]["targets"][0]["minValue"] = json!(299.0);
-        let differences = structure_differences(&draft, &altered);
+        let differences = structure_differences(&draft, &altered, None);
         assert_eq!(
             differences,
             vec![
                 "step 1: target min 299 != 300",
-                "step 2: target min 299 != 300"
+                "step 3: target min 299 != 300"
             ]
         );
     }

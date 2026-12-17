@@ -283,7 +283,8 @@ fn sample_draft() -> Value {
                 "estimated_duration": null,
                 "send_off_seconds": null,
                 "eco_zone": null,
-                "recovery_kind": null
+                "recovery_kind": null,
+                "is_default_recovery": false
             }]
         }]
     })
@@ -404,7 +405,18 @@ async fn anthropic_request_shape_and_single_tool_success() {
     let prompt = "Ciclismo: 2 por 15 minutos a 300 vatios.";
     let result = client.complete(prompt).await.expect("anthropic success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
-    assert_eq!(result.analysis.total_length, Some(1800));
+    assert_eq!(result.analysis.total_length, Some(2100));
+    assert_eq!(result.analysis.expanded_step_count, Some(3));
+    assert_eq!(result.analysis.warnings.len(), 1);
+    assert_eq!(result.analysis.warnings[0].path, "blocks[0].steps[1]");
+    let openpeaks_core::workout::Block::Repeat { repetitions, steps } = &result.draft.blocks[0]
+    else {
+        panic!("expected repeat first");
+    };
+    assert_eq!(*repetitions, 1);
+    assert_eq!(steps.len(), 2);
+    assert!(steps[1].is_default_recovery);
+    assert_eq!(steps[1].length_value, 300);
 
     let recorded = requests.lock().unwrap();
     assert_eq!(recorded.len(), 1);
@@ -695,7 +707,9 @@ async fn codex_request_shape_and_delta_stream_success() {
     let prompt = "Ciclismo: 2 por 15 minutos a 300 vatios.";
     let result = client.complete(prompt).await.expect("codex success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
-    assert_eq!(result.analysis.total_length, Some(1800));
+    assert_eq!(result.analysis.total_length, Some(2100));
+    assert_eq!(result.analysis.expanded_step_count, Some(3));
+    assert_eq!(result.analysis.warnings.len(), 1);
 
     let recorded = requests.lock().unwrap();
     assert_eq!(recorded.len(), 1);

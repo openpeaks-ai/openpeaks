@@ -260,6 +260,7 @@ fn step(
         send_off_seconds: None,
         eco_zone: None,
         recovery_kind: None,
+        is_default_recovery: false,
     }
 }
 
@@ -597,6 +598,7 @@ async fn roster_and_settings_mapping() {
     assert_eq!(context.athlete_id, 42);
     assert_eq!(context.time_zone, "Europe/Madrid");
     assert_eq!(context.default_date, expected_date);
+    assert_eq!(context.ftp_watts, None);
 
     assert!(matches!(
         client.athlete_context(43).await,
@@ -608,11 +610,65 @@ async fn roster_and_settings_mapping() {
     ));
 }
 
+#[tokio::test]
+async fn athlete_context_parses_bike_then_default_power_threshold() {
+    let server = MockServer::start(|req, _| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/users/v3/token") => token_reply("tok", 3600),
+        ("GET", "/fitness/v1/athletes/51/settings") => MockReply::json(
+            200,
+            json!({
+                "timeZone": "Europe/Madrid",
+                "powerZones": [
+                    {"workoutTypeId": 0, "threshold": 200},
+                    {"workoutTypeId": 2, "threshold": 250}
+                ]
+            }),
+        ),
+        ("GET", "/fitness/v1/athletes/52/settings") => MockReply::json(
+            200,
+            json!({
+                "timeZone": "Europe/Madrid",
+                "powerZones": [
+                    {"workoutTypeId": 1, "threshold": 180},
+                    {"workoutTypeId": 0, "threshold": 210}
+                ]
+            }),
+        ),
+        ("GET", "/fitness/v1/athletes/53/settings") => {
+            MockReply::json(200, json!({"timeZone": "Europe/Madrid", "powerZones": []}))
+        }
+        ("GET", "/fitness/v1/athletes/54/settings") => MockReply::json(
+            200,
+            json!({
+                "timeZone": "Europe/Madrid",
+                "powerZones": [{"workoutTypeId": 2, "threshold": 0}]
+            }),
+        ),
+        ("GET", "/fitness/v1/athletes/55/settings") => {
+            MockReply::json(200, json!({"timeZone": "Europe/Madrid"}))
+        }
+        _ => MockReply::status(404),
+    })
+    .await;
+    let (client, _) = make_client(&server, "cookie-value");
+    assert_eq!(
+        client.athlete_context(51).await.unwrap().ftp_watts,
+        Some(250.0)
+    );
+    assert_eq!(
+        client.athlete_context(52).await.unwrap().ftp_watts,
+        Some(210.0)
+    );
+    assert_eq!(client.athlete_context(53).await.unwrap().ftp_watts, None);
+    assert_eq!(client.athlete_context(54).await.unwrap().ftp_watts, None);
+    assert_eq!(client.athlete_context(55).await.unwrap().ftp_watts, None);
+}
+
 #[test]
 fn create_body_exact_shape_and_nulls() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let body = create_body(42, day, Some("07:30"), &draft).unwrap();
+    let body = create_body(42, day, Some("07:30"), &draft, None).unwrap();
     let object = body.as_object().unwrap();
     let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
     keys.sort_unstable();
@@ -651,21 +707,21 @@ fn create_body_exact_shape_and_nulls() {
     assert!(body["description"].is_null());
     let structure_raw = body["structure"].as_str().unwrap();
     let parsed: Value = serde_json::from_str(structure_raw).unwrap();
-    assert_eq!(parsed, to_trainingpeaks_structure(&draft).unwrap());
+    assert_eq!(parsed, to_trainingpeaks_structure(&draft, None).unwrap());
     assert!(!body.to_string().contains("idempotency"));
 
-    let no_start = create_body(42, day, None, &draft).unwrap();
+    let no_start = create_body(42, day, None, &draft, None).unwrap();
     assert!(no_start["startTimePlanned"].is_null());
     for bad in ["7:30", "24:00", "12:60", "12:30:00", ""] {
         assert!(matches!(
-            create_body(42, day, Some(bad), &draft),
+            create_body(42, day, Some(bad), &draft, None),
             Err(CoreError::Config(_))
         ));
     }
 
     let mut with_description = draft.clone();
     with_description.description = Some("easy spin".into());
-    let body = create_body(42, day, None, &with_description).unwrap();
+    let body = create_body(42, day, None, &with_description, None).unwrap();
     assert_eq!(body["description"], json!("easy spin"));
 }
 
@@ -673,13 +729,13 @@ fn create_body_exact_shape_and_nulls() {
 fn create_body_distance_uses_meters_and_no_hours() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = distance_draft();
-    let body = create_body(9, day, None, &draft).unwrap();
+    let body = create_body(9, day, None, &draft, None).unwrap();
     assert_eq!(body["distancePlanned"], json!(850));
     assert!(body["totalTimePlanned"].is_null());
     assert_eq!(body["workoutTypeFamilyId"], json!(1));
     assert_eq!(body["workoutTypeValueId"], json!(1));
     let parsed: Value = serde_json::from_str(body["structure"].as_str().unwrap()).unwrap();
-    assert_eq!(parsed, to_trainingpeaks_structure(&draft).unwrap());
+    assert_eq!(parsed, to_trainingpeaks_structure(&draft, None).unwrap());
 }
 
 #[test]
@@ -687,14 +743,14 @@ fn create_body_rejects_invalid_draft_before_mapping() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let mut draft = duration_draft();
     draft.title = "   ".into();
-    match create_body(42, day, None, &draft) {
+    match create_body(42, day, None, &draft, None) {
         Err(CoreError::Validation(issues)) => assert!(!issues.is_empty()),
         other => panic!("unexpected {other:?}"),
     }
     let mut draft = duration_draft();
     draft.sport = None;
     assert!(matches!(
-        create_body(42, day, None, &draft),
+        create_body(42, day, None, &draft, None),
         Err(CoreError::Validation(_))
     ));
 }
@@ -716,7 +772,7 @@ fn readback_body(draft: &WorkoutDraft, structure: Value, title: &str, start_time
 async fn upload_verifies_readback_with_structure_as_string_and_object() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let expected_structure = to_trainingpeaks_structure(&draft).unwrap();
+    let expected_structure = to_trainingpeaks_structure(&draft, None).unwrap();
     let expected_string = serde_json::to_string(&expected_structure).unwrap();
 
     for as_string in [true, false] {
@@ -790,7 +846,7 @@ async fn upload_verifies_readback_with_structure_as_string_and_object() {
 async fn upload_readback_mismatch_reports_id_and_differences() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let expected_structure = to_trainingpeaks_structure(&draft).unwrap();
+    let expected_structure = to_trainingpeaks_structure(&draft, None).unwrap();
     let server = MockServer::start(
         move |req, _| match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
@@ -928,6 +984,25 @@ async fn upload_created_without_id_is_created_unverified() {
 }
 
 #[tokio::test]
+async fn upload_refuses_recovery_free_repeat_before_network() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let server = MockServer::start(|_, _| MockReply::status(404)).await;
+    let (client, _) = make_client(&server, "cookie-value");
+    match client
+        .upload_workout(42, day, None, &captured_ftp_draft())
+        .await
+    {
+        Err(CoreError::Validation(issues)) => assert!(
+            issues
+                .iter()
+                .any(|i| i.message == "repeated work intervals require recovery between efforts")
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn upload_invalid_draft_refuses_before_network() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let server = MockServer::start(|_, _| MockReply::status(404)).await;
@@ -955,6 +1030,178 @@ async fn sign_out_deletes_cookie_and_drops_bearer() {
     assert_eq!(store.get("tp-cookie").unwrap(), None);
     assert_eq!(client.status().await.unwrap(), None);
     assert_eq!(server.count("GET", "/users/v3/user"), 1);
+}
+
+fn watt_intervals_draft() -> WorkoutDraft {
+    let mut draft = WorkoutDraft {
+        title: "3 x 30 min 250-300 W".to_owned(),
+        sport: Some(Sport::Bike),
+        description: None,
+        primary_length: LengthMetric::Duration,
+        primary_intensity: Some(IntensityMetric::Watt),
+        blocks: vec![Block::Repeat {
+            repetitions: 3,
+            steps: vec![step(
+                "30 min a 250-300 W",
+                IntensityClass::Active,
+                LengthUnit::Second,
+                1800,
+                ranged(250.0, 300.0),
+            )],
+        }],
+    };
+    draft.apply_default_recovery();
+    draft
+}
+
+#[tokio::test]
+async fn upload_watt_workout_converts_once_and_verifies_original_watts() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let draft = watt_intervals_draft();
+    assert_eq!(draft.expand().unwrap().len(), 5);
+    let stored: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let stored_for_post = stored.clone();
+    let stored_for_get = stored.clone();
+    let server = MockServer::start(
+        move |req, _| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
+            ("GET", "/fitness/v1/athletes/42/settings") => MockReply::json(
+                200,
+                json!({
+                    "athleteId": 42,
+                    "timeZone": "Europe/Madrid",
+                    "powerZones": [{"workoutTypeId": 2, "threshold": 250}]
+                }),
+            ),
+            ("POST", "/fitness/v6/athletes/42/workouts") => {
+                *stored_for_post.lock().unwrap() = Some(req.json());
+                MockReply::json(200, json!({"workoutId": 77}))
+            }
+            ("GET", "/fitness/v6/athletes/42/workouts/77") => {
+                let created = stored_for_get
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("create POST body recorded");
+                let structure: Value =
+                    serde_json::from_str(created["structure"].as_str().unwrap()).unwrap();
+                MockReply::json(
+                    200,
+                    readback_body(
+                        &watt_intervals_draft(),
+                        structure,
+                        "3 x 30 min 250-300 W",
+                        "2026-12-14T07:30:00",
+                    ),
+                )
+            }
+            _ => MockReply::status(404),
+        },
+    )
+    .await;
+    let (client, _) = make_client(&server, "cookie-value");
+    let receipt = client
+        .upload_workout(42, day, Some("07:30".into()), &draft)
+        .await
+        .expect("watt upload succeeds with Bike Power threshold");
+    assert_eq!(receipt.workout_id, 77);
+    assert_eq!(receipt.expanded_step_count, 5);
+
+    // One settings fetch, one create POST, one readback GET.
+    assert_eq!(server.count("GET", "/fitness/v1/athletes/42/settings"), 1);
+    assert_eq!(server.count("POST", "/fitness/v6/athletes/42/workouts"), 1);
+
+    let create = stored.lock().unwrap().clone().unwrap();
+    let structure_text = create["structure"].as_str().unwrap();
+    assert!(!structure_text.contains("\"watt\""), "{structure_text}");
+    let structure: Value = serde_json::from_str(structure_text).unwrap();
+    assert_eq!(structure["primaryIntensityMetric"], json!("percentOfFtp"));
+    let blocks = structure["structure"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["type"], json!("repetition"));
+    assert_eq!(blocks[0]["length"]["value"], json!(2));
+    let repeat_steps = blocks[0]["steps"].as_array().unwrap();
+    assert_eq!(repeat_steps.len(), 2);
+    assert_eq!(repeat_steps[0]["intensityClass"], json!("active"));
+    assert_eq!(
+        repeat_steps[0]["targets"][0],
+        json!({"minValue": 100, "maxValue": 120})
+    );
+    assert_eq!(repeat_steps[1]["intensityClass"], json!("rest"));
+    assert_eq!(repeat_steps[1]["targets"], json!([]));
+    assert_eq!(blocks[1]["type"], json!("step"));
+    assert_eq!(
+        blocks[1]["steps"][0]["targets"][0],
+        json!({"minValue": 100, "maxValue": 120})
+    );
+    assert_eq!(structure["polyline"].as_array().unwrap().len(), 20);
+
+    // The draft still displays absolute watts.
+    let Block::Step(final_work) = &draft.blocks[1] else {
+        panic!("expected final work step");
+    };
+    assert_eq!(final_work.target, ranged(250.0, 300.0));
+    assert_eq!(draft.primary_intensity, Some(IntensityMetric::Watt));
+}
+
+#[tokio::test]
+async fn upload_watt_workout_fails_before_post_without_bike_power_threshold() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let draft = watt_intervals_draft();
+    for settings in [
+        json!({"athleteId": 42, "timeZone": "Europe/Madrid"}),
+        json!({
+            "athleteId": 42,
+            "timeZone": "Europe/Madrid",
+            "powerZones": [{"workoutTypeId": 2, "threshold": 0}]
+        }),
+    ] {
+        let server =
+            MockServer::start(
+                move |req, _| match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
+                    ("GET", "/fitness/v1/athletes/42/settings") => {
+                        MockReply::json(200, settings.clone())
+                    }
+                    _ => MockReply::status(404),
+                },
+            )
+            .await;
+        let (client, _) = make_client(&server, "cookie-value");
+        match client.upload_workout(42, day, None, &draft).await {
+            Err(CoreError::Validation(issues)) => {
+                assert_eq!(issues.len(), 1, "{issues:?}");
+                assert_eq!(issues[0].path, "primary_intensity");
+                assert_eq!(
+                    issues[0].message,
+                    "set the athlete's Bike Power threshold in TrainingPeaks to upload absolute-watt targets"
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(server.count("POST", "/fitness/v6/athletes/42/workouts"), 0);
+        assert_eq!(server.count("GET", "/fitness/v1/athletes/42/settings"), 1);
+    }
+}
+
+#[tokio::test]
+async fn upload_watt_workout_rejects_non_bike_sport_before_any_request() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let server = MockServer::start(|_, _| MockReply::status(404)).await;
+    let (client, _) = make_client(&server, "cookie-value");
+    let mut draft = watt_intervals_draft();
+    draft.sport = Some(Sport::Run);
+    match client.upload_workout(42, day, None, &draft).await {
+        Err(CoreError::Validation(issues)) => {
+            assert!(
+                issues.iter().any(|issue| issue.path == "primary_intensity"
+                    && issue.message == "absolute watts require bike or mtb sport"),
+                "{issues:?}"
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(server.requests().is_empty());
 }
 
 // ---- Real TrainingPeaks Structured Workout Builder capture (redacted) ----
@@ -1010,7 +1257,7 @@ fn captured_structure() -> Value {
 #[test]
 fn mapper_matches_real_percent_ftp_capture() {
     let captured = captured_structure();
-    let ours = to_trainingpeaks_structure(&captured_ftp_draft()).unwrap();
+    let ours = to_trainingpeaks_structure(&captured_ftp_draft(), None).unwrap();
 
     for key in [
         "primaryLengthMetric",
@@ -1046,42 +1293,14 @@ fn mapper_matches_real_percent_ftp_capture() {
     }
     // The semantic readback comparison accepts the server's own encoding.
     assert!(
-        openpeaks_core::workout::structure_differences(&captured_ftp_draft(), &captured).is_empty()
+        openpeaks_core::workout::structure_differences(&captured_ftp_draft(), &captured, None)
+            .is_empty()
     );
-}
 
-#[tokio::test]
-async fn upload_readback_verifies_against_real_capture() {
-    let day = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
-    let server = MockServer::start(|req, _| match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
-        ("POST", "/fitness/v6/athletes/1000/workouts") => {
-            MockReply::json(200, json!({"workoutId": 2000}))
-        }
-        ("GET", "/fitness/v6/athletes/1000/workouts/2000") => {
-            MockReply::json(200, serde_json::from_str(CAPTURED_FTP_WORKOUT).unwrap())
-        }
-        _ => MockReply::status(404),
-    })
-    .await;
-    let (client, _) = make_client(&server, "cookie-value");
-    let receipt = client
-        .upload_workout(1000, day, None, &captured_ftp_draft())
-        .await
-        .unwrap();
-    assert_eq!(receipt.workout_id, 2000);
-    assert_eq!(receipt.expanded_step_count, 4);
-
-    // A draft that differs from what the server holds is a typed mismatch.
+    // A draft that differs from what the server holds is reported.
     let mut other = captured_ftp_draft();
     if let Block::Repeat { steps, .. } = &mut other.blocks[1] {
         steps[0].target = ranged(90.0, 105.0);
     }
-    assert!(matches!(
-        client.upload_workout(1000, day, None, &other).await,
-        Err(CoreError::ReadbackMismatch {
-            workout_id: 2000,
-            ..
-        })
-    ));
+    assert!(!openpeaks_core::workout::structure_differences(&other, &captured, None).is_empty());
 }

@@ -1,9 +1,23 @@
 use super::{
-    Block, IntensityMetric, Issue, LengthUnit, MAX_EXPANDED_STEPS, Step, TargetRange, WorkoutDraft,
+    Block, IntensityClass, IntensityMetric, Issue, LengthUnit, MAX_EXPANDED_STEPS, Sport, Step,
+    TargetRange, WorkoutDraft,
 };
 
 impl WorkoutDraft {
+    /// Full validation, including the upload-time rule that repeated work
+    /// intervals keep recovery between efforts.
     pub fn validate(&self) -> Vec<Issue> {
+        self.validate_inner(true)
+    }
+
+    /// Validation for the structure mapper, which maps any structurally valid
+    /// repeat verbatim (including recovery-free repeats captured from
+    /// TrainingPeaks); upload paths call `validate` first.
+    pub(super) fn validate_mapping(&self) -> Vec<Issue> {
+        self.validate_inner(false)
+    }
+
+    fn validate_inner(&self, require_recovery: bool) -> Vec<Issue> {
         let mut issues = Vec::new();
 
         let title = self.title.trim();
@@ -22,12 +36,12 @@ impl WorkoutDraft {
                 "primary intensity metric is required",
             ));
         }
-        // Live evidence: TrainingPeaks answers 400 "Workout structure is invalid"
-        // for an absolute-watt structure, and its own builder stores power as %FTP.
-        if self.primary_intensity == Some(IntensityMetric::Watt) {
+        if self.primary_intensity == Some(IntensityMetric::Watt)
+            && !matches!(self.sport, Some(Sport::Bike | Sport::Mtb))
+        {
             issues.push(Issue::new(
                 "primary_intensity",
-                "TrainingPeaks does not accept absolute-watt structured workouts; convert the targets to % FTP using the athlete's FTP before uploading",
+                "absolute watts require bike or mtb sport",
             ));
         }
 
@@ -62,6 +76,19 @@ impl WorkoutDraft {
                         issues.push(Issue::new(
                             format!("blocks[{bi}].steps"),
                             "repeat must contain 1 to 20 steps",
+                        ));
+                    }
+                    let active_count = steps
+                        .iter()
+                        .filter(|step| step.intensity_class == IntensityClass::Active)
+                        .count();
+                    let has_rest = steps
+                        .iter()
+                        .any(|step| step.intensity_class == IntensityClass::Rest);
+                    if *repetitions > 1 && active_count == 1 && !has_rest && require_recovery {
+                        issues.push(Issue::new(
+                            format!("blocks[{bi}].steps"),
+                            "repeated work intervals require recovery between efforts",
                         ));
                     }
                     for (si, step) in steps.iter().enumerate() {
@@ -125,6 +152,7 @@ fn validate_step(
     }
 
     match &step.target {
+        None if step.intensity_class == IntensityClass::Rest => {}
         None => issues.push(Issue::new(
             format!("{path}.target"),
             "every step requires an intensity target",

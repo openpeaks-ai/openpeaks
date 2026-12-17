@@ -64,10 +64,11 @@ pub(crate) fn parse_tool_arguments(
             reason: ModelFailure::SchemaInvalid(errors),
         });
     }
-    let draft: WorkoutDraft = serde_json::from_value(args).map_err(|err| CoreError::Model {
+    let mut draft: WorkoutDraft = serde_json::from_value(args).map_err(|err| CoreError::Model {
         provider,
         reason: ModelFailure::Malformed(err.to_string()),
     })?;
+    draft.apply_default_recovery();
     let analysis = draft.analyze();
     Ok(DraftResult { draft, analysis })
 }

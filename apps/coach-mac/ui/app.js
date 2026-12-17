@@ -60,8 +60,11 @@ const PRIMARY_LENGTH_OPTIONS = [
   ["distance", "Distance (meters)"]
 ];
 
+const SIDEBAR_STORAGE_KEY = "openpeaks.sidebarCollapsed";
+
 const state = {
   activeTab: "builder",
+  sidebarCollapsed: false,
   tp: { loaded: false, signedIn: false, athletes: [], busy: false },
   tpError: null,
   models: {
@@ -171,6 +174,81 @@ function appendChildren(parent, children) {
 function setText(id, text) {
   const node = document.getElementById(id);
   if (node) node.textContent = text == null ? "" : String(text);
+}
+
+const ICON_PATHS = {
+  workout: ["M3 12h4l3-7 4 14 3-7h4"],
+  settings: ["M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6"],
+  "panel-collapse": [
+    "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
+    "M9 5v14",
+    "M16 9l-3 3 3 3"
+  ],
+  "panel-expand": [
+    "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
+    "M9 5v14",
+    "M13 9l3 3-3 3"
+  ],
+  microphone: [
+    "M12 4a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3z",
+    "M5 11a7 7 0 0 0 14 0",
+    "M12 18v3",
+    "M8 21h8"
+  ],
+  stop: ["M7 7h10v10H7z"],
+  close: ["M6 6l12 12", "M18 6L6 18"],
+  up: ["M12 19V5", "M6 11l6-6 6 6"],
+  down: ["M12 5v14", "M6 13l6 6 6-6"],
+  duplicate: ["M9 9h10v10H9z", "M5 15V5h10"],
+  delete: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13", "M10 11v6", "M14 11v6"],
+  convert: ["M4 8h14l-3-3", "M20 16H6l3 3"],
+  add: ["M12 5v14", "M5 12h14"],
+  upload: ["M12 16V4", "M7 9l5-5 5 5", "M4 20h16"],
+  check: ["M5 12l5 5 9-10"]
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "24");
+  svg.setAttribute("height", "24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("icon");
+  for (const d of ICON_PATHS[name] || []) {
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+function setIcon(container, name) {
+  if (!container) return;
+  container.replaceChildren(icon(name));
+}
+
+function hydrateStaticIcons() {
+  for (const holder of document.querySelectorAll("[data-icon]")) {
+    const name = holder.getAttribute("data-icon");
+    if (!name) continue;
+    holder.replaceChildren(icon(name));
+  }
+}
+
+function setButtonLabel(button, text) {
+  if (!button) return;
+  const label = button.querySelector(".btn-label");
+  if (label) {
+    label.textContent = text;
+    return;
+  }
+  button.textContent = text;
 }
 
 function humanize(value) {
@@ -431,7 +509,8 @@ function makeEmptyStep() {
     estimated_duration: null,
     send_off_seconds: null,
     eco_zone: null,
-    recovery_kind: null
+    recovery_kind: null,
+    is_default_recovery: false
   };
 }
 
@@ -448,7 +527,8 @@ function normalizeStep(step) {
     estimated_duration: normalized.estimated_duration || null,
     send_off_seconds: normalized.send_off_seconds === undefined ? null : normalized.send_off_seconds,
     eco_zone: normalized.eco_zone || null,
-    recovery_kind: normalized.recovery_kind || null
+    recovery_kind: normalized.recovery_kind || null,
+    is_default_recovery: Boolean(normalized.is_default_recovery)
   };
 }
 
@@ -895,7 +975,7 @@ function canBuildDraft() {
 function renderPromptState() {
   const buildBtn = document.getElementById("build-draft");
   buildBtn.disabled = !canBuildDraft();
-  buildBtn.textContent = state.build.running ? "Building…" : "Build workout";
+  setButtonLabel(buildBtn, state.build.running ? "Building…" : "Build workout");
   setText("build-error", state.build.error || "");
 }
 
@@ -1006,12 +1086,25 @@ function field(labelText, control, hintText) {
 
 function actionButton(labelText, onClick, options) {
   const opts = options || {};
+  const iconOnly = Boolean(opts.icon && opts.iconOnly);
+  const accessible = opts.ariaLabel || labelText;
   const button = h("button", {
     type: "button",
-    class: `btn small${opts.className ? ` ${opts.className}` : ""}`,
-    text: labelText
+    class: iconOnly
+      ? `icon-btn${opts.className ? ` ${opts.className}` : ""}`
+      : `btn small${opts.className ? ` ${opts.className}` : ""}`
   });
-  if (opts.title) button.title = opts.title;
+  if (opts.icon) button.appendChild(icon(opts.icon));
+  if (iconOnly) {
+    button.setAttribute("aria-label", accessible);
+    button.title = opts.title || accessible;
+  } else if (opts.icon) {
+    button.appendChild(h("span", { class: "btn-label", text: labelText }));
+    if (opts.title) button.title = opts.title;
+  } else {
+    button.textContent = labelText;
+    if (opts.title) button.title = opts.title;
+  }
   if (opts.disabled) button.disabled = true;
   button.addEventListener("click", onClick);
   return button;
@@ -1133,18 +1226,26 @@ function renderEditor() {
   }
   nodes.push(blocksContainer);
 
-  const addStepBtn = actionButton("Add step block", () => {
-    draft.blocks.push(Object.assign({ type: "step" }, makeEmptyStep()));
-    draftEdited({ rerender: true });
-  });
-  const addRepeatBtn = actionButton("Add repeat block", () => {
-    draft.blocks.push({
-      type: "repeat",
-      repetitions: 2,
-      steps: [makeEmptyStep()]
-    });
-    draftEdited({ rerender: true });
-  });
+  const addStepBtn = actionButton(
+    "Add step block",
+    () => {
+      draft.blocks.push(Object.assign({ type: "step" }, makeEmptyStep()));
+      draftEdited({ rerender: true });
+    },
+    { icon: "add" }
+  );
+  const addRepeatBtn = actionButton(
+    "Add repeat block",
+    () => {
+      draft.blocks.push({
+        type: "repeat",
+        repetitions: 2,
+        steps: [makeEmptyStep()]
+      });
+      draftEdited({ rerender: true });
+    },
+    { icon: "add" }
+  );
   nodes.push(h("div", { class: "row add-blocks" }, addStepBtn, addRepeatBtn));
 
   editor.replaceChildren(...nodes);
@@ -1199,7 +1300,7 @@ function renderBlockCard(draft, block, blockIndex) {
         blocks[blockIndex] = moved;
         draftEdited({ rerender: true });
       },
-      { disabled: blockIndex === 0 }
+      { icon: "up", iconOnly: true, disabled: blockIndex === 0 }
     )
   );
   controls.appendChild(
@@ -1213,21 +1314,29 @@ function renderBlockCard(draft, block, blockIndex) {
         blocks[blockIndex] = moved;
         draftEdited({ rerender: true });
       },
-      { disabled: blockIndex === draft.blocks.length - 1 }
+      { icon: "down", iconOnly: true, disabled: blockIndex === draft.blocks.length - 1 }
     )
   );
   controls.appendChild(
-    actionButton("Duplicate", () => {
-      const copy = cloneValue(block);
-      draft.blocks.splice(blockIndex + 1, 0, copy);
-      draftEdited({ rerender: true });
-    })
+    actionButton(
+      "Duplicate",
+      () => {
+        const copy = cloneValue(block);
+        draft.blocks.splice(blockIndex + 1, 0, copy);
+        draftEdited({ rerender: true });
+      },
+      { icon: "duplicate", iconOnly: true }
+    )
   );
   controls.appendChild(
-    actionButton("Delete", () => {
-      draft.blocks.splice(blockIndex, 1);
-      draftEdited({ rerender: true });
-    })
+    actionButton(
+      "Delete",
+      () => {
+        draft.blocks.splice(blockIndex, 1);
+        draftEdited({ rerender: true });
+      },
+      { icon: "delete", iconOnly: true }
+    )
   );
   if (isRepeat) {
     const canConvert = Array.isArray(block.steps) && block.steps.length === 1;
@@ -1241,23 +1350,29 @@ function renderBlockCard(draft, block, blockIndex) {
           draftEdited({ rerender: true });
         },
         {
+          icon: "convert",
+          iconOnly: true,
           disabled: !canConvert,
-          title: canConvert ? "" : "Only a single-step repeat can convert to a step block"
+          title: canConvert ? "Convert to step" : "Only a single-step repeat can convert to a step block"
         }
       )
     );
   } else {
     controls.appendChild(
-      actionButton("Convert to repeat", () => {
-        const step = Object.assign({}, block);
-        delete step.type;
-        draft.blocks[blockIndex] = {
-          type: "repeat",
-          repetitions: 1,
-          steps: [step]
-        };
-        draftEdited({ rerender: true });
-      })
+      actionButton(
+        "Convert to repeat",
+        () => {
+          const step = Object.assign({}, block);
+          delete step.type;
+          draft.blocks[blockIndex] = {
+            type: "repeat",
+            repetitions: 1,
+            steps: [step]
+          };
+          draftEdited({ rerender: true });
+        },
+        { icon: "convert", iconOnly: true, title: "Convert to repeat" }
+      )
     );
   }
   head.appendChild(controls);
@@ -1273,11 +1388,15 @@ function renderBlockCard(draft, block, blockIndex) {
     if (steps.length === 0) {
       stepList.appendChild(h("p", { class: "muted", text: "This repeat has no steps." }));
     }
-    const addStep = actionButton("Add step", () => {
-      if (!Array.isArray(block.steps)) block.steps = [];
-      block.steps.push(makeEmptyStep());
-      draftEdited({ rerender: true });
-    });
+    const addStep = actionButton(
+      "Add step",
+      () => {
+        if (!Array.isArray(block.steps)) block.steps = [];
+        block.steps.push(makeEmptyStep());
+        draftEdited({ rerender: true });
+      },
+      { icon: "add" }
+    );
     stepList.appendChild(h("div", { class: "row compact" }, addStep));
     card.appendChild(stepList);
   } else {
@@ -1290,12 +1409,27 @@ function renderBlockCard(draft, block, blockIndex) {
 function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   const card = h("div", { class: "card step", "data-path": basePath });
   const head = h("div", { class: "step-head" });
-  head.appendChild(
+  const kindWrap = h("div", { class: "step-kind-wrap" });
+  kindWrap.appendChild(
     h("span", {
       class: "step-kind",
       text: insideRepeat ? `Step ${stepIndex + 1}` : "Step"
     })
   );
+  let defaultBadge = null;
+  if (step.is_default_recovery) {
+    defaultBadge = h("span", { class: "badge badge-default", text: "Default recovery" });
+    kindWrap.appendChild(defaultBadge);
+  }
+  head.appendChild(kindWrap);
+  const edited = (options) => {
+    if (step.is_default_recovery) {
+      step.is_default_recovery = false;
+      if (defaultBadge && defaultBadge.parentNode) defaultBadge.remove();
+      defaultBadge = null;
+    }
+    draftEdited(options);
+  };
   if (insideRepeat) {
     const controls = h("div", { class: "row compact step-controls" });
     controls.appendChild(
@@ -1309,7 +1443,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
           steps[stepIndex] = moved;
           draftEdited({ rerender: true });
         },
-        { disabled: stepIndex === 0 }
+        { icon: "up", iconOnly: true, disabled: stepIndex === 0 }
       )
     );
     controls.appendChild(
@@ -1323,20 +1457,28 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
           steps[stepIndex] = moved;
           draftEdited({ rerender: true });
         },
-        { disabled: stepIndex === parentBlock.steps.length - 1 }
+        { icon: "down", iconOnly: true, disabled: stepIndex === parentBlock.steps.length - 1 }
       )
     );
     controls.appendChild(
-      actionButton("Duplicate", () => {
-        parentBlock.steps.splice(stepIndex + 1, 0, cloneValue(step));
-        draftEdited({ rerender: true });
-      })
+      actionButton(
+        "Duplicate",
+        () => {
+          parentBlock.steps.splice(stepIndex + 1, 0, cloneValue(step));
+          draftEdited({ rerender: true });
+        },
+        { icon: "duplicate", iconOnly: true }
+      )
     );
     controls.appendChild(
-      actionButton("Delete", () => {
-        parentBlock.steps.splice(stepIndex, 1);
-        draftEdited({ rerender: true });
-      })
+      actionButton(
+        "Delete",
+        () => {
+          parentBlock.steps.splice(stepIndex, 1);
+          draftEdited({ rerender: true });
+        },
+        { icon: "delete", iconOnly: true }
+      )
     );
     head.appendChild(controls);
   }
@@ -1349,7 +1491,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   });
   nameInput.addEventListener("input", () => {
     step.name = nameInput.value;
-    draftEdited();
+    edited();
   });
 
   const classSelect = selectControl(
@@ -1361,7 +1503,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
       if (step.intensity_class !== "rest") {
         step.recovery_kind = null;
       }
-      draftEdited({ rerender: true });
+      edited({ rerender: true });
     }
   );
 
@@ -1385,7 +1527,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     if (step.length_unit === "second") {
       lengthHint.textContent = `= ${formatMmSs(step.length_value)}`;
     }
-    draftEdited();
+    edited();
   });
 
   const openCheckbox = h("input", {
@@ -1395,7 +1537,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   openCheckbox.checked = Boolean(step.open_duration);
   openCheckbox.addEventListener("change", () => {
     step.open_duration = openCheckbox.checked;
-    draftEdited();
+    edited();
   });
 
   const targetInputs = makeRangeInputs(
@@ -1403,7 +1545,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     step.target,
     (range) => {
       step.target = range;
-      draftEdited();
+      edited();
     }
   );
 
@@ -1412,9 +1554,16 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     step.cadence,
     (range) => {
       step.cadence = range;
-      draftEdited();
+      edited();
     }
   );
+
+  const isRest = step.intensity_class === "rest";
+  const isWatt = Boolean(state.draft && state.draft.primary_intensity === "watt");
+  const targetUnit = isWatt ? " W" : "";
+  const targetOptional = isRest ? " (optional)" : "";
+  const targetMinLabel = `Target min${targetUnit}${targetOptional}`;
+  const targetMaxLabel = `Target max${targetUnit}${targetOptional}`;
 
   const rowOne = h(
     "div",
@@ -1433,8 +1582,8 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
       openCheckbox,
       h("span", { class: "field-label", text: "Open duration" })
     ),
-    field("Target min", targetInputs[0]),
-    field("Target max", targetInputs[1]),
+    field(targetMinLabel, targetInputs[0]),
+    field(targetMaxLabel, targetInputs[1]),
     field("Cadence min (optional)", cadenceInputs[0]),
     field("Cadence max (optional)", cadenceInputs[1])
   );
@@ -1447,7 +1596,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
       step.estimated_duration,
       (range) => {
         step.estimated_duration = range;
-        draftEdited();
+        edited();
       }
     );
     analytics.appendChild(field("Estimated duration min (sec)", estInputs[0]));
@@ -1467,7 +1616,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   });
   sendOffInput.addEventListener("input", () => {
     step.send_off_seconds = parseOptionalU32(sendOffInput.value);
-    draftEdited();
+    edited();
   });
   analytics.appendChild(field("Send-off seconds (analytics only)", sendOffInput));
 
@@ -1477,7 +1626,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     { "data-path": `${basePath}.eco_zone` },
     (value) => {
       step.eco_zone = value;
-      draftEdited();
+      edited();
     }
   );
   analytics.appendChild(field("ECO zone (analytics only)", ecoSelect));
@@ -1489,7 +1638,7 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
       { "data-path": `${basePath}.recovery_kind` },
       (value) => {
         step.recovery_kind = value;
-        draftEdited();
+        edited();
       }
     );
     analytics.appendChild(field("Recovery kind (analytics only)", recoverySelect));
@@ -1657,6 +1806,33 @@ function renderAnalysis() {
     );
   }
   container.appendChild(issuesBox);
+
+  const warnings = analysis && Array.isArray(analysis.warnings) ? analysis.warnings : [];
+  if (warnings.length > 0) {
+    const warningsBox = h("div", { class: "warnings-box" });
+    const warningsHead = h("div", { class: "warnings-head" });
+    warningsHead.appendChild(h("span", { class: "badge badge-default", text: "Default recovery" }));
+    warningsHead.appendChild(
+      h("p", { class: "warnings-title", text: `Review warnings (${warnings.length}) — upload is still allowed` })
+    );
+    warningsBox.appendChild(warningsHead);
+    const list = h("ul", { class: "issues-list" });
+    for (const warning of warnings) {
+      const item = h("li");
+      item.appendChild(
+        h("code", { class: "issue-path", text: warning && warning.path ? warning.path : "(draft)" })
+      );
+      item.appendChild(
+        h("span", {
+          class: "issue-message",
+          text: ` — ${warning && warning.message ? warning.message : "review before upload"}`
+        })
+      );
+      list.appendChild(item);
+    }
+    warningsBox.appendChild(list);
+    container.appendChild(warningsBox);
+  }
 
   const metrics = analysis && analysis.metrics ? analysis.metrics : null;
   if (metrics) {
@@ -1855,6 +2031,39 @@ function renderUploadFailure(failure) {
   return box;
 }
 
+// One entry per executed recovery: a flagged step inside a repeat counts once
+// per repetition, matching what TrainingPeaks will receive.
+function defaultRecoveriesInDraft(draft) {
+  const occurrences = [];
+  for (const block of draft.blocks || []) {
+    if (block.type === "repeat") {
+      const reps = Math.max(1, Number(block.repetitions) || 1);
+      for (const step of block.steps || []) {
+        if (step && step.is_default_recovery) {
+          for (let i = 0; i < reps; i += 1) occurrences.push(step);
+        }
+      }
+    } else if (block && block.is_default_recovery) {
+      occurrences.push(block);
+    }
+  }
+  return occurrences;
+}
+
+function defaultRecoveryNotice(rests) {
+  const count = rests.length;
+  const durations = rests.map((step) => formatMmSs(step.length_value || 0));
+  const unique = Array.from(new Set(durations));
+  const noun = count === 1 ? "default recovery" : "default recoveries";
+  const verb = count === 1 ? "was" : "were";
+  const review = count === 1 ? "Review it" : "Review them";
+  const durationText =
+    unique.length === 1
+      ? `of ${unique[0]}`
+      : `(${unique.join(", ")})`;
+  return `${count} ${noun} ${durationText} ${verb} added between efforts. ${review} before confirming.`;
+}
+
 function renderUpload() {
   const confirm = document.getElementById("confirm-panel");
   confirm.replaceChildren();
@@ -1867,6 +2076,15 @@ function renderUpload() {
         text: "Review the athlete, day, title and step count. Nothing has been sent yet."
       })
     );
+    const flaggedRests = defaultRecoveriesInDraft(state.draft);
+    if (flaggedRests.length > 0) {
+      const notice = h("div", { class: "confirm-notice" });
+      notice.appendChild(h("span", { class: "badge badge-default", text: "Default recovery" }));
+      notice.appendChild(
+        h("span", { class: "confirm-notice-text", text: defaultRecoveryNotice(flaggedRests) })
+      );
+      confirm.appendChild(notice);
+    }
     confirm.appendChild(summaryList(meta));
     const actions = h("div", { class: "row compact" });
     const confirmBtn = h("button", {
@@ -1951,16 +2169,54 @@ async function onConfirmUpload() {
   }
 }
 
-/* ---------- Tabs ---------- */
+/* ---------- Sidebar and tabs ---------- */
+
+function readSidebarPreference() {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "true";
+  } catch (error) {
+    return false;
+  }
+}
+
+function persistSidebarPreference(collapsed) {
+  try {
+    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "true" : "false");
+  } catch (error) {
+    // Storage unavailable: keep the in-memory state.
+  }
+}
+
+function applySidebar() {
+  const shell = document.getElementById("app");
+  if (shell) shell.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  const toggle = document.getElementById("sidebar-toggle");
+  if (!toggle) return;
+  const label = state.sidebarCollapsed ? "Expand navigation" : "Collapse navigation";
+  toggle.setAttribute("aria-expanded", state.sidebarCollapsed ? "false" : "true");
+  toggle.setAttribute("aria-label", label);
+  toggle.title = label;
+  setIcon(toggle, state.sidebarCollapsed ? "panel-expand" : "panel-collapse");
+}
+
+function switchSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  persistSidebarPreference(state.sidebarCollapsed);
+  applySidebar();
+}
 
 function switchTab(tab) {
   if (tab !== "builder" && tab !== "settings") return;
   state.activeTab = tab;
   const onBuilder = tab === "builder";
+  const builderTab = document.getElementById("tab-builder");
+  const settingsTab = document.getElementById("tab-settings");
   document.getElementById("builder-tab").hidden = !onBuilder;
   document.getElementById("settings-tab").hidden = onBuilder;
-  document.getElementById("tab-builder").setAttribute("aria-selected", onBuilder ? "true" : "false");
-  document.getElementById("tab-settings").setAttribute("aria-selected", onBuilder ? "false" : "true");
+  builderTab.setAttribute("aria-selected", onBuilder ? "true" : "false");
+  settingsTab.setAttribute("aria-selected", onBuilder ? "false" : "true");
+  builderTab.tabIndex = onBuilder ? 0 : -1;
+  settingsTab.tabIndex = onBuilder ? -1 : 0;
 }
 
 /* ---------- Speech: Whisper model and dictation ---------- */
@@ -2008,7 +2264,10 @@ function renderSpeech() {
   const downloadActive = speech.downloading || speech.downloadPending;
   if (downloadBtn) {
     downloadBtn.disabled = downloadActive || speech.busy || speech.downloaded;
-    downloadBtn.textContent = speech.downloaded ? "Whisper Small downloaded" : "Download Whisper Small";
+    setButtonLabel(
+      downloadBtn,
+      speech.downloaded ? "Whisper Small downloaded" : "Download Whisper Small"
+    );
   }
   if (cancelDownloadBtn) {
     cancelDownloadBtn.classList.toggle("hidden", !downloadActive);
@@ -2048,11 +2307,15 @@ function renderSpeech() {
   }
 
   if (dictateBtn) {
-    dictateBtn.textContent = speech.recording
-      ? "Stop"
+    const dictateLabel = speech.recording
+      ? "Stop dictation"
       : speech.transcribing
-        ? "Transcribing…"
-        : "Dictate";
+        ? "Transcribing"
+        : "Dictate workout";
+    setIcon(dictateBtn, speech.recording ? "stop" : "microphone");
+    dictateBtn.setAttribute("aria-label", dictateLabel);
+    dictateBtn.title = dictateLabel;
+    dictateBtn.classList.toggle("recording", speech.recording);
     dictateBtn.disabled = speech.busy || speech.transcribing || speech.cancelBusy;
   }
   if (cancelDictationBtn) {
@@ -2265,8 +2528,20 @@ async function onDictationCancel() {
 /* ---------- Wiring ---------- */
 
 function bindStaticControls() {
+  hydrateStaticIcons();
+  document.getElementById("sidebar-toggle").addEventListener("click", switchSidebar);
   document.getElementById("tab-builder").addEventListener("click", () => switchTab("builder"));
   document.getElementById("tab-settings").addEventListener("click", () => switchTab("settings"));
+  for (const id of ["tab-builder", "tab-settings"]) {
+    document.getElementById(id).addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const next = state.activeTab === "builder" ? "settings" : "builder";
+      switchTab(next);
+      const nextTab = document.getElementById(`tab-${next}`);
+      if (nextTab) nextTab.focus();
+    });
+  }
   document.getElementById("tp-sign-in").addEventListener("click", onTpSignIn);
   document.getElementById("tp-sign-out").addEventListener("click", onTpSignOut);
   for (const provider of PROVIDERS) {
@@ -2309,6 +2584,8 @@ function bindStaticControls() {
 
 async function init() {
   bindStaticControls();
+  state.sidebarCollapsed = readSidebarPreference();
+  applySidebar();
   switchTab(state.activeTab);
   renderTp();
   renderModel();

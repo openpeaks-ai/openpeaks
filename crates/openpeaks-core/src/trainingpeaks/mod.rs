@@ -30,11 +30,12 @@ pub struct Athlete {
     pub display_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AthleteContext {
     pub athlete_id: u64,
     pub time_zone: String,
     pub default_date: NaiveDate,
+    pub ftp_watts: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +207,7 @@ pub fn create_body(
     day: NaiveDate,
     start_time: Option<&str>,
     draft: &WorkoutDraft,
+    ftp_watts: Option<f64>,
 ) -> Result<serde_json::Value, CoreError> {
     let issues = draft.validate();
     if !issues.is_empty() {
@@ -218,7 +220,7 @@ pub fn create_body(
         .sport
         .ok_or_else(|| CoreError::schema("create-workout", "draft has no sport"))?;
     let (family_id, value_id) = sport.trainingpeaks_type();
-    let structure = crate::workout::to_trainingpeaks_structure(draft)?;
+    let structure = crate::workout::to_trainingpeaks_structure(draft, ftp_watts)?;
     let structure_string = serde_json::to_string(&structure)
         .map_err(|_| CoreError::schema("create-workout", "structure"))?;
     let total_length = draft

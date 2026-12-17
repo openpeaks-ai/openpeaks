@@ -132,6 +132,7 @@ impl TrainingPeaksClient {
             athlete_id,
             time_zone: time_zone.to_owned(),
             default_date,
+            ftp_watts: parse_ftp_watts(&value),
         })
     }
 
@@ -146,7 +147,12 @@ impl TrainingPeaksClient {
         if !issues.is_empty() {
             return Err(CoreError::Validation(issues));
         }
-        let body = create_body(athlete_id, day, start_time.as_deref(), draft)?;
+        let ftp_watts = if draft.primary_intensity == Some(crate::workout::IntensityMetric::Watt) {
+            self.athlete_context(athlete_id).await?.ftp_watts
+        } else {
+            None
+        };
+        let body = create_body(athlete_id, day, start_time.as_deref(), draft, ftp_watts)?;
 
         let create_url =
             self.endpoint_url(&format!("/fitness/v6/athletes/{athlete_id}/workouts"))?;
@@ -182,8 +188,14 @@ impl TrainingPeaksClient {
                 workout_id: Some(workout_id),
                 reason: readback_failure_class(&err),
             })?;
-        let differences =
-            readback_differences(athlete_id, day, start_time.as_deref(), draft, &readback);
+        let differences = readback_differences(
+            athlete_id,
+            day,
+            start_time.as_deref(),
+            draft,
+            ftp_watts,
+            &readback,
+        );
         if !differences.is_empty() {
             return Err(CoreError::ReadbackMismatch {
                 workout_id,
@@ -468,6 +480,22 @@ fn format_origin(url: &Url) -> String {
     }
 }
 
+/// Bike Power threshold from the athlete settings `powerZones`: Bike (2) first,
+/// otherwise Default (0). Missing or non-positive values yield `None`.
+fn parse_ftp_watts(settings: &Value) -> Option<f64> {
+    let zones = settings.get("powerZones")?.as_array()?;
+    let zone = zones
+        .iter()
+        .find(|zone| zone.get("workoutTypeId").and_then(Value::as_u64) == Some(2))
+        .or_else(|| {
+            zones
+                .iter()
+                .find(|zone| zone.get("workoutTypeId").and_then(Value::as_u64) == Some(0))
+        })?;
+    let threshold = zone.get("threshold").and_then(Value::as_f64)?;
+    (threshold.is_finite() && threshold > 0.0).then_some(threshold)
+}
+
 fn parse_roster(value: &Value) -> Result<Vec<Athlete>, CoreError> {
     let athletes = value
         .get("user")
@@ -506,6 +534,7 @@ fn readback_differences(
     day: NaiveDate,
     start_time: Option<&str>,
     draft: &WorkoutDraft,
+    ftp_watts: Option<f64>,
     readback: &Value,
 ) -> Vec<String> {
     let mut differences = Vec::new();
@@ -543,9 +572,9 @@ fn readback_differences(
         _ => None,
     };
     match server_structure {
-        Some(structure) => {
-            differences.extend(crate::workout::structure_differences(draft, &structure))
-        }
+        Some(structure) => differences.extend(crate::workout::structure_differences(
+            draft, &structure, ftp_watts,
+        )),
         None => differences.push("structure".to_owned()),
     }
     differences

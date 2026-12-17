@@ -78,6 +78,10 @@ fn step_schema(include_type: bool) -> Value {
         "recovery_kind".to_owned(),
         nullable_string_enum(&RECOVERY_KINDS),
     );
+    properties.insert(
+        "is_default_recovery".to_owned(),
+        json!({ "type": "boolean" }),
+    );
 
     let required: Vec<Value> = properties
         .keys()
@@ -250,7 +254,8 @@ mod tests {
                     "estimated_duration": null,
                     "send_off_seconds": null,
                     "eco_zone": null,
-                    "recovery_kind": null
+                    "recovery_kind": null,
+                    "is_default_recovery": false
                 },
                 {
                     "type": "repeat",
@@ -266,7 +271,8 @@ mod tests {
                         "estimated_duration": null,
                         "send_off_seconds": 120,
                         "eco_zone": "ant",
-                        "recovery_kind": null
+                        "recovery_kind": null,
+                        "is_default_recovery": false
                     }]
                 }
             ]

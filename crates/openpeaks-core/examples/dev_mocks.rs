@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const TP_COOKIE_VALUE: &str = "mock-tp-cookie-value";
 const TP_BEARER: &str = "mock-tp-bearer";
+const WATT_PROMPT: &str = "Ciclismo: 3 por 30 minutos a 250–300 W.";
 const ANALYTICS_KEYS: [&str; 4] = [
     "estimated_duration",
     "send_off_seconds",
@@ -48,10 +49,63 @@ fn draft_value() -> Value {
                 "estimated_duration": null,
                 "send_off_seconds": null,
                 "eco_zone": null,
-                "recovery_kind": null
+                "recovery_kind": null,
+                "is_default_recovery": false
             }]
         }]
     })
+}
+
+/// Raw model output for the exact-watt verification prompt: the production
+/// parser inserts and flags the default recoveries.
+fn watt_draft_value() -> Value {
+    json!({
+        "title": "3 x 30 min a 250-300 W",
+        "sport": "bike",
+        "description": null,
+        "primary_length": "duration",
+        "primary_intensity": "watt",
+        "blocks": [{
+            "type": "repeat",
+            "repetitions": 3,
+            "steps": [{
+                "name": "30 min a 250-300 W",
+                "intensity_class": "active",
+                "length_unit": "second",
+                "length_value": 1800,
+                "open_duration": false,
+                "target": {"min": 250, "max": 300},
+                "cadence": null,
+                "estimated_duration": null,
+                "send_off_seconds": null,
+                "eco_zone": null,
+                "recovery_kind": null,
+                "is_default_recovery": false
+            }]
+        }]
+    })
+}
+
+fn request_prompt(req: &Request) -> Option<String> {
+    let body = req.body_json()?;
+    if let Some(prompt) = body.pointer("/messages/0/content").and_then(Value::as_str) {
+        return Some(prompt.to_owned());
+    }
+    body.pointer("/input/0/content/0/text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn structure_metric(body: &Value) -> Option<String> {
+    let structure = body.get("structure")?;
+    let parsed: Value = match structure {
+        Value::String(raw) => serde_json::from_str(raw).ok()?,
+        other => other.clone(),
+    };
+    parsed
+        .get("primaryIntensityMetric")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 struct State {
@@ -351,7 +405,11 @@ fn codex_sse_body(draft: &Value) -> String {
 }
 
 async fn handle_model(req: Request) -> Vec<u8> {
-    let draft = draft_value();
+    let draft = if request_prompt(&req).as_deref() == Some(WATT_PROMPT) {
+        watt_draft_value()
+    } else {
+        draft_value()
+    };
     if req.method == "GET" {
         if req.path == "/anthropic/oauth/authorize" || req.path == "/codex/oauth/authorize" {
             let pairs = parse_query(&req.query);
@@ -501,7 +559,11 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
         if let Ok(athlete_id) = segments[3].parse::<u64>() {
             return json_response(
                 200,
-                &json!({"athleteId": athlete_id, "timeZone": "Europe/Madrid"}),
+                &json!({
+                    "athleteId": athlete_id,
+                    "timeZone": "Europe/Madrid",
+                    "powerZones": [{"workoutTypeId": 2, "threshold": 250}]
+                }),
             );
         }
         return json_response(404, &json!({"error": "not_found"}));
@@ -520,6 +582,9 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
         let Some(Value::Object(mut map)) = req.body_json() else {
             return plain_response(400, "invalid JSON body");
         };
+        if structure_metric(&Value::Object(map.clone())).as_deref() == Some("watt") {
+            return json_response(400, &json!({"message": "Workout structure is invalid"}));
+        }
         let workout_id = state.next_workout_id.fetch_add(1, Ordering::SeqCst);
         map.insert("workoutId".into(), json!(workout_id));
         let created = Value::Object(map);
@@ -708,9 +773,10 @@ fn parse_args() -> Result<(u16, u16, PathBuf), String> {
 #[tokio::main]
 async fn main() {
     // Validate the canned draft against the real core type at startup.
-    let draft = draft_value();
-    serde_json::from_value::<openpeaks_core::workout::WorkoutDraft>(draft)
-        .expect("mock draft must deserialize as WorkoutDraft");
+    for draft in [draft_value(), watt_draft_value()] {
+        serde_json::from_value::<openpeaks_core::workout::WorkoutDraft>(draft)
+            .expect("mock draft must deserialize as WorkoutDraft");
+    }
 
     let (model_port, tp_port, log_path) = match parse_args() {
         Ok(v) => v,
