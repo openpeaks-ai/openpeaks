@@ -1,0 +1,216 @@
+{
+  "athleteId": 1000,
+  "cadenceAverage": null,
+  "cadenceMaximum": null,
+  "calories": null,
+  "caloriesPlanned": null,
+  "coachComments": null,
+  "code": null,
+  "completed": null,
+  "complianceDistancePercent": null,
+  "complianceDurationPercent": null,
+  "complianceTssPercent": null,
+  "description": "10 min warm up, 2x20min at 90% FTP, 10 min cool down",
+  "distance": null,
+  "distanceCustomized": null,
+  "distancePlanned": null,
+  "distanceUnitsCustomized": null,
+  "elevationAverage": null,
+  "elevationGain": null,
+  "elevationGainPlanned": null,
+  "elevationLoss": null,
+  "elevationMaximum": null,
+  "elevationMinimum": null,
+  "energy": null,
+  "energyPlanned": 533.4480000000001,
+  "equipmentBikeId": null,
+  "equipmentShoeId": null,
+  "feeling": null,
+  "hasPrivateWorkoutNoteForCaller": false,
+  "heartRateAverage": null,
+  "heartRateMaximum": null,
+  "heartRateMinimum": null,
+  "if": null,
+  "ifPlanned": 0.87,
+  "isHidden": null,
+  "isItAnOr": false,
+  "isLocked": null,
+  "lastModifiedDate": "2026-12-14T15:49:08",
+  "newComment": null,
+  "normalizedPowerActual": null,
+  "normalizedSpeedActual": null,
+  "orderOnDay": 1,
+  "personalRecordCount": 0,
+  "poolLengthOptionId": null,
+  "powerAverage": null,
+  "powerMaximum": null,
+  "publicSettingValue": 0,
+  "rpe": null,
+  "sharedWorkoutInformationExpireKey": "REDACTED",
+  "sharedWorkoutInformationKey": "REDACTED",
+  "startTime": null,
+  "startTimePlanned": null,
+  "structure": {
+    "polyline": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0.606
+      ],
+      [
+        0.167,
+        0.606
+      ],
+      [
+        0.167,
+        0
+      ],
+      [
+        0.167,
+        1
+      ],
+      [
+        0.5,
+        1
+      ],
+      [
+        0.5,
+        0
+      ],
+      [
+        0.5,
+        1
+      ],
+      [
+        0.833,
+        1
+      ],
+      [
+        0.833,
+        0
+      ],
+      [
+        0.833,
+        0.505
+      ],
+      [
+        1,
+        0.505
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "primaryIntensityMetric": "percentOfFtp",
+    "primaryIntensityTargetOrRange": "range",
+    "primaryLengthMetric": "duration",
+    "structure": [
+      {
+        "begin": 0,
+        "end": 600,
+        "length": {
+          "unit": "repetition",
+          "value": 1
+        },
+        "steps": [
+          {
+            "intensityClass": "warmUp",
+            "length": {
+              "unit": "second",
+              "value": 600
+            },
+            "name": "WarmUp",
+            "openDuration": false,
+            "targets": [
+              {
+                "maxValue": 60,
+                "minValue": 50
+              }
+            ]
+          }
+        ],
+        "type": "step"
+      },
+      {
+        "begin": 600,
+        "end": 3000,
+        "length": {
+          "unit": "repetition",
+          "value": 2
+        },
+        "steps": [
+          {
+            "intensityClass": "active",
+            "length": {
+              "unit": "second",
+              "value": 1200
+            },
+            "name": "Active",
+            "openDuration": false,
+            "targets": [
+              {
+                "maxValue": 99,
+                "minValue": 90
+              }
+            ],
+            "type": "step"
+          }
+        ],
+        "type": "repetition"
+      },
+      {
+        "begin": 3000,
+        "end": 3600,
+        "length": {
+          "unit": "repetition",
+          "value": 1
+        },
+        "steps": [
+          {
+            "intensityClass": "coolDown",
+            "length": {
+              "unit": "second",
+              "value": 600
+            },
+            "name": "CoolDown",
+            "openDuration": false,
+            "targets": [
+              {
+                "maxValue": 50,
+                "minValue": 40
+              }
+            ]
+          }
+        ],
+        "type": "step"
+      }
+    ]
+  },
+  "syncedTo": null,
+  "tempAvg": null,
+  "tempMax": null,
+  "tempMin": null,
+  "title": "Threshold Intervals",
+  "torqueAverage": null,
+  "torqueMaximum": null,
+  "totalTime": null,
+  "totalTimePlanned": 1.0,
+  "tssActual": null,
+  "tssPlanned": 75.3,
+  "tssSource": 0,
+  "unreadCommentCount": 0,
+  "userTags": "",
+  "velocityAverage": null,
+  "velocityMaximum": null,
+  "velocityPlanned": null,
+  "workoutComments": [],
+  "workoutDay": "2026-12-15T00:00:00",
+  "workoutDeviceSource": null,
+  "workoutId": 2000,
+  "workoutSubTypeId": null,
+  "workoutTypeValueId": 2
+}

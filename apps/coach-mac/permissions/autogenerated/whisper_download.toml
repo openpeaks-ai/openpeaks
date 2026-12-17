@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-whisper-download"
+description = "Enables the whisper_download command without any pre-configured scope."
+commands.allow = ["whisper_download"]
+
+[[permission]]
+identifier = "deny-whisper-download"
+description = "Denies the whisper_download command without any pre-configured scope."
+commands.deny = ["whisper_download"]

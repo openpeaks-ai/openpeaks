@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/openpeaks-core", "apps/coach-mac"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+openpeaks-core = { path = "crates/openpeaks-core" }
+async-trait = "0.1"
+base64 = "0.22"
+block2 = "0.6"
+cpal = "0.18.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10"
+futures-util = "0.3"
+getrandom = "0.3"
+hound = "3.5"
+jsonschema = { version = "0.66", default-features = false }
+keyring = { version = "4", default-features = false, features = ["v1"] }
+objc2 = "0.6"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat", "block2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "stream", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "fs"] }
+tokio-util = "0.7"
+url = { version = "2", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+tauri = { version = "2.13", features = [] }
+tauri-build = { version = "2.8", features = [] }
+tauri-plugin-opener = "2.7"
+whisper-rs = { version = "0.16.0", features = ["metal"] }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-model-sign-out"
+description = "Enables the model_sign_out command without any pre-configured scope."
+commands.allow = ["model_sign_out"]
+
+[[permission]]
+identifier = "deny-model-sign-out"
+description = "Denies the model_sign_out command without any pre-configured scope."
+commands.deny = ["model_sign_out"]

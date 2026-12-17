@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-workout"
+description = "Enables the upload_workout command without any pre-configured scope."
+commands.allow = ["upload_workout"]
+
+[[permission]]
+identifier = "deny-upload-workout"
+description = "Denies the upload_workout command without any pre-configured scope."
+commands.deny = ["upload_workout"]

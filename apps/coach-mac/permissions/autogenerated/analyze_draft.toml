@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyze-draft"
+description = "Enables the analyze_draft command without any pre-configured scope."
+commands.allow = ["analyze_draft"]
+
+[[permission]]
+identifier = "deny-analyze-draft"
+description = "Denies the analyze_draft command without any pre-configured scope."
+commands.deny = ["analyze_draft"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trainingpeaks-status"
+description = "Enables the trainingpeaks_status command without any pre-configured scope."
+commands.allow = ["trainingpeaks_status"]
+
+[[permission]]
+identifier = "deny-trainingpeaks-status"
+description = "Denies the trainingpeaks_status command without any pre-configured scope."
+commands.deny = ["trainingpeaks_status"]

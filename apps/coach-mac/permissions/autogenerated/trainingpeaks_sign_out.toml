@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trainingpeaks-sign-out"
+description = "Enables the trainingpeaks_sign_out command without any pre-configured scope."
+commands.allow = ["trainingpeaks_sign_out"]
+
+[[permission]]
+identifier = "deny-trainingpeaks-sign-out"
+description = "Denies the trainingpeaks_sign_out command without any pre-configured scope."
+commands.deny = ["trainingpeaks_sign_out"]

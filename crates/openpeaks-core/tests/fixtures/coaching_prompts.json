@@ -1,0 +1,1599 @@
+[
+  {
+    "id": "canonical-20-80-20",
+    "prompt": "Ciclismo: calentamiento 20 minutos al 45–65% FTP; parte principal 80 minutos al 56–76% FTP; vuelta a la calma 20 minutos al 45–65% FTP.",
+    "expected_draft": {
+      "title": "Ciclismo 20/80/20 FTP",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Calentamiento",
+          "intensity_class": "warmUp",
+          "length_unit": "second",
+          "length_value": 1200,
+          "open_duration": false,
+          "target": {
+            "min": 45.0,
+            "max": 65.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        },
+        {
+          "type": "step",
+          "name": "Parte principal",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 4800,
+          "open_duration": false,
+          "target": {
+            "min": 56.0,
+            "max": 76.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        },
+        {
+          "type": "step",
+          "name": "Vuelta a la calma",
+          "intensity_class": "coolDown",
+          "length_unit": "second",
+          "length_value": 1200,
+          "open_duration": false,
+          "target": {
+            "min": 45.0,
+            "max": 65.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "tp-2x15-300w",
+    "prompt": "Ciclismo: 2 por 15 minutos a 300 vatios.",
+    "expected_draft": {
+      "title": "Ciclismo 2x15 a 300 W",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "watt",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 2,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 900,
+              "open_duration": false,
+              "target": {
+                "min": 300.0,
+                "max": 300.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "tp-4h-zona2-sprints",
+    "prompt": "4 horas en zona 2. Con 6 sprints de 10 segundos recuperando 4 minutos.",
+    "expected_draft": {
+      "title": "4 horas zona 2 con sprints",
+      "sport": null,
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Zona 2",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 14400,
+          "open_duration": false,
+          "target": null,
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        },
+        {
+          "type": "repeat",
+          "repetitions": 6,
+          "steps": [
+            {
+              "name": "Sprint",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 10,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 240,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.08298755186721991,
+          "max": 0.08298755186721991
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "potencia-3x30-76-90",
+    "prompt": "Ciclismo: 3 por 30 minutos al 76–90% FTP.",
+    "expected_draft": {
+      "title": "Ciclismo 3x30 76-90% FTP",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 3,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 1800,
+              "open_duration": false,
+              "target": {
+                "min": 76.0,
+                "max": 90.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "potencia-4x2-140-150",
+    "prompt": "Ciclismo: 4 por 2 minutos al 140–150% FTP.",
+    "expected_draft": {
+      "title": "Ciclismo 4x2 140-150% FTP",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 4,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 120,
+              "open_duration": false,
+              "target": {
+                "min": 140.0,
+                "max": 150.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "potencia-3h-220-310w",
+    "prompt": "Ciclismo: 3 horas entre 220 y 310 vatios.",
+    "expected_draft": {
+      "title": "Ciclismo 3h 220-310 W",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "watt",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 10800,
+          "open_duration": false,
+          "target": {
+            "min": 220.0,
+            "max": 310.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "intervalos-4x7-100-110",
+    "prompt": "Ciclismo: 4 por 7 minutos al 100–110% FTP.",
+    "expected_draft": {
+      "title": "Ciclismo 4x7 100-110% FTP",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 4,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 420,
+              "open_duration": false,
+              "target": {
+                "min": 100.0,
+                "max": 110.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "intervalos-90m-rpe1-2",
+    "prompt": "Ciclismo: una hora y media con RPE 1–2.",
+    "expected_draft": {
+      "title": "Ciclismo 90 min RPE 1-2",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "rpe",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 5400,
+          "open_duration": false,
+          "target": {
+            "min": 1.0,
+            "max": 2.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "zonas-4x10-300w-rec5",
+    "prompt": "Ciclismo: 4 por 10 minutos a 300 vatios con 5 minutos de recuperación.",
+    "expected_draft": {
+      "title": "Ciclismo 4x10 300 W rec 5 min",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "watt",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 4,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 600,
+              "open_duration": false,
+              "target": {
+                "min": 300.0,
+                "max": 300.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 300,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.5,
+          "max": 0.5
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "zonas-8x5-300w-rec230",
+    "prompt": "Ciclismo: 8 por 5 minutos a 300 vatios con 2 minutos 30 de recuperación.",
+    "expected_draft": {
+      "title": "Ciclismo 8x5 300 W rec 2:30",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "watt",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 8,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 300,
+              "open_duration": false,
+              "target": {
+                "min": 300.0,
+                "max": 300.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 150,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.5,
+          "max": 0.5
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-8x20s-max-cada4m",
+    "prompt": "8 de 20 segundos a intensidad máxima, cada 4 minutos.",
+    "expected_draft": {
+      "title": "8x20 s máxima cada 4 min",
+      "sport": null,
+      "description": "8 de 20 segundos a intensidad máxima, cada 4 minutos.",
+      "primary_length": "duration",
+      "primary_intensity": "rpe",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 8,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": {
+                "min": 10.0,
+                "max": 10.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": 240,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 220,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 11.0,
+          "max": 11.0
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-2-bloques-12x10s",
+    "prompt": "2 bloques de 12 de 10 segundos esprintando con 20 segundos de recuperación.",
+    "expected_draft": {
+      "title": "2 bloques 12x10 s",
+      "sport": null,
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 12,
+          "steps": [
+            {
+              "name": "Esprint",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 10,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "repetitions": 12,
+          "steps": [
+            {
+              "name": "Esprint",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 10,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 1.9166666666666667,
+          "max": 1.9166666666666667
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "fuerza-8x1m-105-vam",
+    "prompt": "Carrera: 8 series de 1 minuto al 105% VAM recuperando 1 minuto.",
+    "expected_draft": {
+      "title": "Carrera 8x1 min 105% VAM",
+      "sport": "run",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 8,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 60,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 60,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 1.0,
+          "max": 1.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "1500-13x30s-rec15",
+    "prompt": "13 intervalos de 30 segundos con 15 segundos de recuperación.",
+    "expected_draft": {
+      "title": "13x30 s rec 15 s",
+      "sport": null,
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 13,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 30,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 15,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.5,
+          "max": 0.5
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "calor-50m-200w",
+    "prompt": "Ciclismo: 50 minutos a 200 vatios.",
+    "expected_draft": {
+      "title": "Ciclismo 50 min 200 W",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "watt",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 3000,
+          "open_duration": false,
+          "target": {
+            "min": 200.0,
+            "max": 200.0
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "run-4x500m-120-rec4m",
+    "prompt": "Carrera: 4 por 500 metros a 1:20 recuperando 4 minutos.",
+    "expected_draft": {
+      "title": "Carrera 4x500 m a 1:20",
+      "sport": "run",
+      "description": null,
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 4,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 500,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 80.0,
+                "max": 80.0
+              },
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 240,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 3.0,
+          "max": 3.0
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-5x400m-hrr-rec20s",
+    "prompt": "Natación: 5 de 400 metros al 75% de la frecuencia cardíaca de reserva con 20 segundos de recuperación.",
+    "expected_draft": {
+      "title": "Natación 5x400 m FC reserva",
+      "sport": "swim",
+      "description": null,
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 5,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 400,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "unavailable",
+        "reasons": [
+          "work meter duration missing"
+        ]
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-double-up-100-800",
+    "prompt": "Natación: 8 de 100, 4 de 200, 2 de 400 y 1 de 800 metros al 75% de la frecuencia cardíaca de reserva.",
+    "expected_draft": {
+      "title": "Natación double-up 100-800 m",
+      "sport": "swim",
+      "description": null,
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 8,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 100,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "repetitions": 4,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 200,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "repetitions": 2,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 400,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "step",
+          "name": "Trabajo",
+          "intensity_class": "active",
+          "length_unit": "meter",
+          "length_value": 800,
+          "open_duration": false,
+          "target": null,
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.0,
+          "max": 0.0
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-10x100-cada145",
+    "prompt": "Natación: 10 de 100 a 1:30, cada 1:45.",
+    "expected_draft": {
+      "title": "Natación 10x100 a 1:30 cada 1:45",
+      "sport": "swim",
+      "description": "Natación: 10 de 100 a 1:30, cada 1:45.",
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 10,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 100,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 90.0,
+                "max": 90.0
+              },
+              "send_off_seconds": 105,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 15,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.16666666666666666,
+          "max": 0.16666666666666666
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-5x200-rec15-cada315",
+    "prompt": "Natación: 5 de 200 a 3:00 recuperando 15 segundos cada 3:15.",
+    "expected_draft": {
+      "title": "Natación 5x200 a 3:00 cada 3:15",
+      "sport": "swim",
+      "description": "Natación: 5 de 200 a 3:00 recuperando 15 segundos cada 3:15.",
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 5,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 200,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 180.0,
+                "max": 180.0
+              },
+              "send_off_seconds": 195,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 15,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.08333333333333333,
+          "max": 0.08333333333333333
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-3x300-cada450",
+    "prompt": "Natación: 3 de 300 a 4:30 cada 4:50.",
+    "expected_draft": {
+      "title": "Natación 3x300 a 4:30 cada 4:50",
+      "sport": "swim",
+      "description": "Natación: 3 de 300 a 4:30 cada 4:50.",
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 3,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 300,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 270.0,
+                "max": 270.0
+              },
+              "send_off_seconds": 290,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.07407407407407407,
+          "max": 0.07407407407407407
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-combined-100-200-300",
+    "prompt": "Natación: 10 de 100 a 1:30 cada 1:45; 5 de 200 a 3:00 recuperando 15 segundos cada 3:15; 3 de 300 a 4:30 cada 4:50.",
+    "expected_draft": {
+      "title": "Natación 100/200/300",
+      "sport": "swim",
+      "description": "Natación: 10 de 100 a 1:30 cada 1:45; 5 de 200 a 3:00 recuperando 15 segundos cada 3:15; 3 de 300 a 4:30 cada 4:50.",
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 10,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 100,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 90.0,
+                "max": 90.0
+              },
+              "send_off_seconds": 105,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 15,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "repetitions": 5,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 200,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 180.0,
+                "max": 180.0
+              },
+              "send_off_seconds": 195,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 15,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        },
+        {
+          "type": "repeat",
+          "repetitions": 3,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 300,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": {
+                "min": 270.0,
+                "max": 270.0
+              },
+              "send_off_seconds": 290,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 20,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.10153256704980843,
+          "max": 0.10153256704980843
+        },
+        "estimated": true
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "metodos-10x100-bam-rec50m",
+    "prompt": "Natación: 10 de 100 al 95–100% BAM con 50 metros suave de recuperación.",
+    "expected_draft": {
+      "title": "Natación 10x100 BAM rec 50 m",
+      "sport": "swim",
+      "description": null,
+      "primary_length": "distance",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 10,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "meter",
+              "length_value": 100,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "meter",
+              "length_value": 50,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": "active"
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "unavailable",
+        "reasons": [
+          "meter duration missing"
+        ]
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "zones missing"
+        ]
+      }
+    }
+  },
+  {
+    "id": "carga-6x5-umbral-rec1m",
+    "prompt": "6 por 5 minutos a umbral, recuperando 1 minuto.",
+    "expected_draft": {
+      "title": "6x5 min umbral",
+      "sport": null,
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": null,
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 6,
+          "steps": [
+            {
+              "name": "Trabajo",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 300,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": "ant",
+              "recovery_kind": null
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 60,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": false,
+    "expected_metrics": {
+      "density": {
+        "status": "available",
+        "value": {
+          "min": 0.2,
+          "max": 0.2
+        },
+        "estimated": false
+      },
+      "eco": {
+        "status": "unavailable",
+        "reasons": [
+          "sport missing"
+        ]
+      }
+    }
+  }
+]

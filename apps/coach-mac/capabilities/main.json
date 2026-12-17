@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Invoke permissions for the main OpenPeaks Coach window only.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-trainingpeaks-status",
+    "allow-trainingpeaks-sign-in",
+    "allow-trainingpeaks-sign-out",
+    "allow-athlete-context",
+    "allow-model-status",
+    "allow-model-sign-in",
+    "allow-model-sign-out",
+    "allow-cancel-model-sign-in",
+    "allow-build-draft",
+    "allow-analyze-draft",
+    "allow-upload-workout",
+    "allow-whisper-status",
+    "allow-whisper-download",
+    "allow-whisper-cancel-download",
+    "allow-dictation-start",
+    "allow-dictation-stop",
+    "allow-dictation-cancel"
+  ]
+}

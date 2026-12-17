@@ -1,0 +1,27 @@
+const COMMANDS: &[&str] = &[
+    "trainingpeaks_status",
+    "trainingpeaks_sign_in",
+    "trainingpeaks_sign_out",
+    "athlete_context",
+    "model_status",
+    "model_sign_in",
+    "model_sign_out",
+    "cancel_model_sign_in",
+    "build_draft",
+    "analyze_draft",
+    "upload_workout",
+    "whisper_status",
+    "whisper_download",
+    "whisper_cancel_download",
+    "dictation_start",
+    "dictation_stop",
+    "dictation_cancel",
+];
+
+fn main() {
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("failed to run tauri-build");
+}
