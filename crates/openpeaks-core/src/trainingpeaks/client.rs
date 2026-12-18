@@ -15,7 +15,10 @@ use url::Url;
 
 use crate::error::CoreError;
 use crate::secret::{SecretStore, SecretString};
-use crate::workout::WorkoutDraft;
+use crate::workout::{
+    AthleteZone, AthleteZoneSet, IntensityMetric, Sport, TargetRange, WorkoutDraft, ZoneFamily,
+    normalize_zone_id,
+};
 
 use super::login::SESSION_COOKIE_NAME;
 use super::{Athlete, AthleteContext, TpOrigin, UploadReceipt, create_body};
@@ -133,6 +136,7 @@ impl TrainingPeaksClient {
             time_zone: time_zone.to_owned(),
             default_date,
             ftp_watts: parse_ftp_watts(&value),
+            zones: parse_athlete_zones(&value),
         })
     }
 
@@ -496,6 +500,104 @@ fn parse_ftp_watts(settings: &Value) -> Option<f64> {
     (threshold.is_finite() && threshold > 0.0).then_some(threshold)
 }
 
+/// Normalizes the settings `powerZones`, `heartrateZones`/`heartRateZones` and
+/// `speedZones` groups into numeric draft targets. Malformed groups or bands
+/// are skipped individually; nothing is invented.
+fn parse_athlete_zones(settings: &Value) -> Vec<AthleteZoneSet> {
+    let groups: [(&[&str], ZoneFamily, IntensityMetric); 3] = [
+        (
+            &["powerZones"],
+            ZoneFamily::Power,
+            IntensityMetric::PercentOfFtp,
+        ),
+        (
+            &["heartrateZones", "heartRateZones"],
+            ZoneFamily::HeartRate,
+            IntensityMetric::PercentOfThresholdHr,
+        ),
+        (
+            &["speedZones"],
+            ZoneFamily::Pace,
+            IntensityMetric::PercentOfThresholdPace,
+        ),
+    ];
+    let mut sets = Vec::new();
+    for (keys, family, metric) in groups {
+        let Some(array) = keys
+            .iter()
+            .find_map(|key| settings.get(*key).and_then(Value::as_array))
+        else {
+            continue;
+        };
+        for group in array {
+            let sport = match group.get("workoutTypeId").and_then(Value::as_u64) {
+                Some(0) => None,
+                Some(id) => match u32::try_from(id)
+                    .ok()
+                    .and_then(Sport::from_trainingpeaks_value)
+                {
+                    Some(sport) => Some(sport),
+                    None => continue,
+                },
+                None => continue,
+            };
+            let Some(threshold) = group
+                .get("threshold")
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0)
+            else {
+                continue;
+            };
+            let Some(bands) = group.get("zones").and_then(Value::as_array) else {
+                continue;
+            };
+            let zones: Vec<AthleteZone> = bands
+                .iter()
+                .filter_map(|band| parse_zone_band(band, family, threshold))
+                .collect();
+            sets.push(AthleteZoneSet {
+                sport,
+                family,
+                primary_intensity: metric,
+                zones,
+            });
+        }
+    }
+    sets
+}
+
+fn parse_zone_band(band: &Value, family: ZoneFamily, threshold: f64) -> Option<AthleteZone> {
+    let label = band.get("label").and_then(Value::as_str)?;
+    let id = normalize_zone_id(label)?;
+    let number = |key: &str| band.get(key).and_then(Value::as_f64);
+    let target = if family == ZoneFamily::Pace {
+        let lo = number("minimumAsDouble").or_else(|| number("minimum"))?;
+        let hi = number("maximumAsDouble").or_else(|| number("maximum"))?;
+        if !(lo.is_finite() && hi.is_finite() && lo > 0.0 && hi >= lo) {
+            return None;
+        }
+        TargetRange {
+            min: threshold / hi * 100.0,
+            max: threshold / lo * 100.0,
+        }
+    } else {
+        let lo = number("minimum")?;
+        let hi = number("maximum")?;
+        if !(lo.is_finite() && hi.is_finite() && lo >= 0.0 && hi >= lo) {
+            return None;
+        }
+        TargetRange {
+            min: lo / threshold * 100.0,
+            max: hi / threshold * 100.0,
+        }
+    };
+    Some(AthleteZone {
+        id,
+        label: label.to_owned(),
+        target,
+    })
+}
+
 fn parse_roster(value: &Value) -> Result<Vec<Athlete>, CoreError> {
     let athletes = value
         .get("user")
@@ -684,6 +786,175 @@ mod tests {
         assert!(
             matches!(parse_roster(&serde_json::json!({})), Err(CoreError::Schema { endpoint, .. }) if endpoint == "user")
         );
+    }
+
+    fn find_set(
+        sets: &[AthleteZoneSet],
+        family: ZoneFamily,
+        sport: Option<Sport>,
+    ) -> &AthleteZoneSet {
+        sets.iter()
+            .find(|set| set.family == family && set.sport == sport)
+            .unwrap_or_else(|| panic!("missing {family:?} {sport:?}"))
+    }
+
+    #[test]
+    fn athlete_zones_normalize_all_families() {
+        let settings = serde_json::json!({
+            "powerZones": [
+                {"workoutTypeId": 0, "threshold": 200, "zones": [
+                    {"label": "Zone 2", "minimum": 100, "maximum": 150}
+                ]},
+                {"workoutTypeId": 2, "threshold": 250, "zones": [
+                    {"label": "Zone 2: Aerobic", "minimum": 125, "maximum": 187.5},
+                    {"label": "Zona 3", "minimum": 187.5, "maximum": 225},
+                    {"label": "Zone 5A: SuperThreshold", "minimum": 250, "maximum": 275}
+                ]},
+                {"workoutTypeId": 9999, "threshold": 250, "zones": []}
+            ],
+            "heartRateZones": [
+                {"workoutTypeId": 3, "threshold": 160, "zones": [
+                    {"label": "Z2", "minimum": 128, "maximum": 144}
+                ]}
+            ],
+            "speedZones": [
+                {"workoutTypeId": 3, "threshold": 4, "zones": [
+                    {"label": "Zone 2", "minimumAsDouble": 2.5, "maximumAsDouble": 3.2,
+                     "minimum": 1, "maximum": 2},
+                    {"label": "Zone 3", "minimum": 3.2, "maximum": 4}
+                ]},
+                {"workoutTypeId": 0, "threshold": 4, "zones": []}
+            ]
+        });
+        let sets = parse_athlete_zones(&settings);
+        assert_eq!(sets.len(), 5);
+
+        let bike = find_set(&sets, ZoneFamily::Power, Some(Sport::Bike));
+        assert_eq!(bike.primary_intensity, IntensityMetric::PercentOfFtp);
+        assert_eq!(bike.zones.len(), 3);
+        assert_eq!(bike.zones[0].id, "2");
+        assert_eq!(bike.zones[0].label, "Zone 2: Aerobic");
+        assert_eq!(
+            bike.zones[0].target,
+            TargetRange {
+                min: 50.0,
+                max: 75.0
+            }
+        );
+        assert_eq!(bike.zones[1].id, "3");
+        assert_eq!(bike.zones[2].id, "5a");
+
+        let default_power = find_set(&sets, ZoneFamily::Power, None);
+        assert_eq!(
+            default_power.zones[0].target,
+            TargetRange {
+                min: 50.0,
+                max: 75.0
+            }
+        );
+
+        let hr = find_set(&sets, ZoneFamily::HeartRate, Some(Sport::Run));
+        assert_eq!(hr.primary_intensity, IntensityMetric::PercentOfThresholdHr);
+        assert_eq!(hr.zones[0].id, "2");
+        assert_eq!(
+            hr.zones[0].target,
+            TargetRange {
+                min: 80.0,
+                max: 90.0
+            }
+        );
+
+        let pace = find_set(&sets, ZoneFamily::Pace, Some(Sport::Run));
+        assert_eq!(
+            pace.primary_intensity,
+            IntensityMetric::PercentOfThresholdPace
+        );
+        // minimumAsDouble/maximumAsDouble win over minimum/maximum.
+        assert_eq!(
+            pace.zones[0].target,
+            TargetRange {
+                min: 125.0,
+                max: 160.0
+            }
+        );
+        // Numeric minimum/maximum fallback; bounds reverse through the reciprocal.
+        assert_eq!(
+            pace.zones[1].target,
+            TargetRange {
+                min: 100.0,
+                max: 125.0
+            }
+        );
+        assert!(find_set(&sets, ZoneFamily::Pace, None).zones.is_empty());
+    }
+
+    #[test]
+    fn athlete_zones_skip_invalid_groups_and_bands() {
+        let settings = serde_json::json!({
+            "powerZones": [
+                {"workoutTypeId": 2, "threshold": 0, "zones": [
+                    {"label": "Zone 1", "minimum": 0, "maximum": 100}
+                ]},
+                {"workoutTypeId": 1, "threshold": 250, "zones": [
+                    {"label": "Zone 1", "minimum": 0, "maximum": 100},
+                    {"label": "Zone 2", "minimum": 200, "maximum": 100},
+                    {"label": "Zone 3", "minimum": -5, "maximum": 100},
+                    {"label": "Zone 4", "minimum": 100},
+                    {"label": "", "minimum": 100, "maximum": 120},
+                    {"minimum": 100, "maximum": 120},
+                    {"label": "Zone", "minimum": 100, "maximum": 120}
+                ]},
+                {"workoutTypeId": 3, "threshold": 250},
+                {"workoutTypeId": 8, "threshold": 250, "zones": [
+                    {"label": "Zone 1", "minimum": 100, "maximum": 50}
+                ]}
+            ],
+            "heartrateZones": [
+                {"workoutTypeId": 0, "threshold": 150, "zones": [
+                    {"label": "Zone 2, easy", "minimum": 120, "maximum": 135},
+                    {"label": "Zone 2-3", "minimum": 120, "maximum": 135}
+                ]}
+            ],
+            "speedZones": [
+                {"workoutTypeId": 3, "threshold": 4, "zones": [
+                    {"label": "Zone 1", "minimum": 0, "maximum": 2},
+                    {"label": "Zone 2", "minimum": 3, "maximum": 2},
+                    {"label": "Zone 3", "minimum": 2, "maximum": f64::INFINITY},
+                    {"label": "Zone 5", "minimum": f64::NAN, "maximum": 3},
+                    {"label": "Zone 4", "minimum": 2.5, "maximum": 3.2}
+                ]}
+            ]
+        });
+        let sets = parse_athlete_zones(&settings);
+        let swim = find_set(&sets, ZoneFamily::Power, Some(Sport::Swim));
+        assert_eq!(swim.zones.len(), 1);
+        assert_eq!(swim.zones[0].id, "1");
+        // A valid group whose bands all fail is kept as an empty set.
+        assert!(
+            find_set(&sets, ZoneFamily::Power, Some(Sport::Mtb))
+                .zones
+                .is_empty()
+        );
+        assert_eq!(
+            sets.iter()
+                .filter(|s| s.family == ZoneFamily::Power)
+                .count(),
+            2
+        );
+        let hr = find_set(&sets, ZoneFamily::HeartRate, None);
+        assert_eq!(hr.zones.len(), 1);
+        assert_eq!(hr.zones[0].id, "2");
+        assert_eq!(
+            hr.zones[0].target,
+            TargetRange {
+                min: 80.0,
+                max: 90.0
+            }
+        );
+        let pace = find_set(&sets, ZoneFamily::Pace, Some(Sport::Run));
+        let ids: Vec<_> = pace.zones.iter().map(|z| z.id.as_str()).collect();
+        assert_eq!(ids, ["4"]);
+        assert!(parse_athlete_zones(&serde_json::json!({})).is_empty());
     }
 
     #[test]

@@ -176,7 +176,7 @@
       "sport": null,
       "description": null,
       "primary_length": "duration",
-      "primary_intensity": null,
+      "primary_intensity": "rpe",
       "blocks": [
         {
           "type": "step",
@@ -203,7 +203,10 @@
               "length_unit": "second",
               "length_value": 10,
               "open_duration": false,
-              "target": null,
+              "target": {
+                "min": 10.0,
+                "max": 10.0
+              },
               "cadence": null,
               "estimated_duration": null,
               "send_off_seconds": null,
@@ -807,7 +810,7 @@
       "sport": null,
       "description": null,
       "primary_length": "duration",
-      "primary_intensity": null,
+      "primary_intensity": "rpe",
       "blocks": [
         {
           "type": "repeat",
@@ -819,7 +822,10 @@
               "length_unit": "second",
               "length_value": 10,
               "open_duration": false,
-              "target": null,
+              "target": {
+                "min": 10.0,
+                "max": 10.0
+              },
               "cadence": null,
               "estimated_duration": null,
               "send_off_seconds": null,
@@ -853,7 +859,10 @@
               "length_unit": "second",
               "length_value": 10,
               "open_duration": false,
-              "target": null,
+              "target": {
+                "min": 10.0,
+                "max": 10.0
+              },
               "cadence": null,
               "estimated_duration": null,
               "send_off_seconds": null,
@@ -1774,5 +1783,332 @@
         ]
       }
     }
+  },
+  {
+    "id": "ciclismo-zonas-sprints",
+    "prompt": "ciclismo:\ncalentamiento:\n-10min zona 1\n-5x5s sprint (1 min)\nmain set:\n- rodada de 2 horas en zona 2\ncool down:\n- 10 min zona 1",
+    "athlete_zones": [
+      {
+        "sport": "bike",
+        "family": "power",
+        "primary_intensity": "percentOfFtp",
+        "zones": [
+          {
+            "id": "1",
+            "label": "Zone 1",
+            "target": {
+              "min": 40,
+              "max": 55
+            }
+          },
+          {
+            "id": "2",
+            "label": "Zone 2",
+            "target": {
+              "min": 56,
+              "max": 75
+            }
+          },
+          {
+            "id": "7",
+            "label": "Zone 7",
+            "target": {
+              "min": 151,
+              "max": 200
+            }
+          }
+        ]
+      }
+    ],
+    "athlete_ftp_watts": 250.0,
+    "expected_draft": {
+      "title": "Zonas con sprints",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Calentamiento zona 1",
+          "intensity_class": "warmUp",
+          "length_unit": "second",
+          "length_value": 600,
+          "open_duration": false,
+          "target": {
+            "min": 40,
+            "max": 55
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        },
+        {
+          "type": "repeat",
+          "repetitions": 5,
+          "steps": [
+            {
+              "name": "Sprint",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 5,
+              "open_duration": false,
+              "target": {
+                "min": 151,
+                "max": 200
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 60,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": false
+            }
+          ]
+        },
+        {
+          "type": "step",
+          "name": "Rodada zona 2",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 7200,
+          "open_duration": false,
+          "target": {
+            "min": 56,
+            "max": 75
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        },
+        {
+          "type": "step",
+          "name": "Vuelta a la calma zona 1",
+          "intensity_class": "coolDown",
+          "length_unit": "second",
+          "length_value": 600,
+          "open_duration": false,
+          "target": {
+            "min": 40,
+            "max": 55
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": null
+  },
+  {
+    "id": "all-outs-5x5s",
+    "prompt": "Ciclismo: 5 all-outs de 5 segundos, recuperando 1 minuto.",
+    "expected_draft": {
+      "title": "5 all-outs de 5 s",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "rpe",
+      "blocks": [
+        {
+          "type": "repeat",
+          "repetitions": 5,
+          "steps": [
+            {
+              "name": "All-out",
+              "intensity_class": "active",
+              "length_unit": "second",
+              "length_value": 5,
+              "open_duration": false,
+              "target": {
+                "min": 10.0,
+                "max": 10.0
+              },
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": false
+            },
+            {
+              "name": "Recuperación",
+              "intensity_class": "rest",
+              "length_unit": "second",
+              "length_value": 60,
+              "open_duration": false,
+              "target": null,
+              "cadence": null,
+              "estimated_duration": null,
+              "send_off_seconds": null,
+              "eco_zone": null,
+              "recovery_kind": null,
+              "is_default_recovery": false
+            }
+          ]
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": null
+  },
+  {
+    "id": "mixed-watts-rpe-zones",
+    "prompt": "Ciclismo: 10 minutos en zona 2, 5 minutos a 200 W y 5 minutos a RPE 4.",
+    "athlete_zones": [
+      {
+        "sport": "bike",
+        "family": "power",
+        "primary_intensity": "percentOfFtp",
+        "zones": [
+          {
+            "id": "1",
+            "label": "Zone 1",
+            "target": {
+              "min": 40,
+              "max": 55
+            }
+          },
+          {
+            "id": "2",
+            "label": "Zone 2",
+            "target": {
+              "min": 56,
+              "max": 75
+            }
+          },
+          {
+            "id": "3",
+            "label": "Zone 3",
+            "target": {
+              "min": 76,
+              "max": 90
+            }
+          },
+          {
+            "id": "4",
+            "label": "Zone 4",
+            "target": {
+              "min": 91,
+              "max": 105
+            }
+          },
+          {
+            "id": "5",
+            "label": "Zone 5",
+            "target": {
+              "min": 106,
+              "max": 120
+            }
+          },
+          {
+            "id": "6",
+            "label": "Zone 6",
+            "target": {
+              "min": 121,
+              "max": 150
+            }
+          },
+          {
+            "id": "7",
+            "label": "Zone 7",
+            "target": {
+              "min": 151,
+              "max": 200
+            }
+          }
+        ]
+      }
+    ],
+    "athlete_ftp_watts": 250.0,
+    "expected_draft": {
+      "title": "Zona 2, 200 W y RPE 4",
+      "sport": "bike",
+      "description": null,
+      "primary_length": "duration",
+      "primary_intensity": "percentOfFtp",
+      "blocks": [
+        {
+          "type": "step",
+          "name": "Zona 2",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 600,
+          "open_duration": false,
+          "target": {
+            "min": 56,
+            "max": 75
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        },
+        {
+          "type": "step",
+          "name": "200 W",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 300,
+          "open_duration": false,
+          "target": {
+            "min": 80,
+            "max": 80
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        },
+        {
+          "type": "step",
+          "name": "RPE 4",
+          "intensity_class": "active",
+          "length_unit": "second",
+          "length_value": 300,
+          "open_duration": false,
+          "target": {
+            "min": 76,
+            "max": 90
+          },
+          "cadence": null,
+          "estimated_duration": null,
+          "send_off_seconds": null,
+          "eco_zone": null,
+          "recovery_kind": null,
+          "is_default_recovery": false
+        }
+      ]
+    },
+    "expect_valid": true,
+    "expected_metrics": null
   }
 ]

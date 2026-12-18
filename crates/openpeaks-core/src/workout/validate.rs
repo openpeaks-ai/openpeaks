@@ -152,7 +152,10 @@ fn validate_step(
     }
 
     match &step.target {
-        None if step.intensity_class == IntensityClass::Rest => {}
+        None if matches!(
+            step.intensity_class,
+            IntensityClass::Rest | IntensityClass::WarmUp | IntensityClass::CoolDown
+        ) => {}
         None => issues.push(Issue::new(
             format!("{path}.target"),
             "every step requires an intensity target",
@@ -196,15 +199,34 @@ fn validate_target(
             "target min must not exceed target max",
         ));
     }
+    // Percentage ceilings are OpenPeaks sanity limits, not TrainingPeaks limits: the
+    // Workout Structure Object defines numeric percentages without a maximum.
+    //  - % FTP = 1000: elite track sprint cycling reports 1729-2282 W laboratory peak power
+    //    (https://www.tandfonline.com/doi/abs/10.1080/24748668.2005.11868345); even 2282 W
+    //    against a low 250 W FTP is 912.8%.
+    //  - % maximum HR = 100: the denominator is maximum heart rate by definition.
+    //  - % threshold HR = 150: LT2 measured at 90.6 +/- 2.5% HRmax in 165 runners
+    //    (https://pmc.ncbi.nlm.nih.gov/articles/PMC12354492/), so HRmax is about 110% of
+    //    threshold; 150 leaves substantial individual headroom.
+    //  - % threshold pace = 500: Bolt's world-record velocity was 12.32 m/s
+    //    (https://www.mdpi.com/2306-5354/10/11/1254) against a recreational LT2 speed of
+    //    about 3.8 m/s in the same Nuuttila study, a ratio of about 325%.
+    let percentage_limit = match metric {
+        Some(IntensityMetric::PercentOfFtp) => Some(("% FTP", 1000.0)),
+        Some(IntensityMetric::PercentOfMaxHr) => Some(("% maximum HR", 100.0)),
+        Some(IntensityMetric::PercentOfThresholdHr) => Some(("% threshold HR", 150.0)),
+        Some(IntensityMetric::PercentOfThresholdPace) => Some(("% threshold pace", 500.0)),
+        _ => None,
+    };
+    if let Some((label, limit)) = percentage_limit
+        && target.max > limit
+    {
+        issues.push(Issue::new(
+            format!("{path}.target"),
+            format!("{label} target must not exceed {limit}"),
+        ));
+    }
     match metric {
-        Some(m) if m.is_percentage() => {
-            if target.max > 300.0 {
-                issues.push(Issue::new(
-                    format!("{path}.target"),
-                    "percentage target must not exceed 300",
-                ));
-            }
-        }
         Some(IntensityMetric::Watt) => {
             if target.max > 4000.0 {
                 issues.push(Issue::new(

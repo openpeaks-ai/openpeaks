@@ -20,7 +20,7 @@ use crate::workout::{DraftAnalysis, WorkoutDraft};
 pub use anthropic::AnthropicClient;
 pub use codex::CodexClient;
 pub use oauth::{OAuthManager, OAuthRecord, ProviderAccess};
-pub use rules::generation_rules;
+pub use rules::{generation_rules, prompt_with_athlete_data};
 pub use service::ModelService;
 
 pub const ANTHROPIC_MODEL_ID: &str = "claude-opus-5-5";

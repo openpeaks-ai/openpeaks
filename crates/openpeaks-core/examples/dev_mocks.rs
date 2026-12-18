@@ -562,7 +562,11 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
                 &json!({
                     "athleteId": athlete_id,
                     "timeZone": "Europe/Madrid",
-                    "powerZones": [{"workoutTypeId": 2, "threshold": 250}]
+                    "powerZones": [{
+                        "workoutTypeId": 2,
+                        "threshold": 250,
+                        "zones": [{"label": "Zone 2: Endurance", "minimum": 125, "maximum": 187.5}]
+                    }]
                 }),
             );
         }

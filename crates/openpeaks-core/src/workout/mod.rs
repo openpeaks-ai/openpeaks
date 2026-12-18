@@ -10,6 +10,7 @@ mod recovery;
 mod schema;
 mod structure;
 mod validate;
+mod zones;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,7 @@ pub use schema::workout_draft_schema;
 pub use structure::{
     ExpandedStep, MAX_EXPANDED_STEPS, structure_differences, to_trainingpeaks_structure,
 };
+pub use zones::{AthleteZone, AthleteZoneSet, ZoneFamily, normalize_zone_id};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkoutDraft {
@@ -115,18 +117,6 @@ pub enum IntensityMetric {
     PercentOfThresholdPace,
     Rpe,
     Watt,
-}
-
-impl IntensityMetric {
-    pub fn is_percentage(self) -> bool {
-        matches!(
-            self,
-            IntensityMetric::PercentOfFtp
-                | IntensityMetric::PercentOfMaxHr
-                | IntensityMetric::PercentOfThresholdHr
-                | IntensityMetric::PercentOfThresholdPace
-        )
-    }
 }
 
 /// Top-level block. Repeats contain steps only; nested repeats cannot be represented.

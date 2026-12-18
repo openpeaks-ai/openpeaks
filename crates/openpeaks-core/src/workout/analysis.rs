@@ -419,6 +419,47 @@ mod tests {
         )
     }
 
+    #[test]
+    fn targetless_warmup_and_cooldown_validate_but_active_still_requires_target() {
+        let ok = bike_ftp(vec![
+            Block::Step(step(
+                "Warm",
+                IntensityClass::WarmUp,
+                LengthUnit::Second,
+                600,
+                None,
+            )),
+            Block::Step(step(
+                "Main",
+                IntensityClass::Active,
+                LengthUnit::Second,
+                600,
+                range(80.0, 90.0),
+            )),
+            Block::Step(step(
+                "Cool",
+                IntensityClass::CoolDown,
+                LengthUnit::Second,
+                600,
+                None,
+            )),
+        ]);
+        assert!(ok.validate().is_empty(), "{:?}", ok.validate());
+
+        let bad = bike_ftp(vec![Block::Step(step(
+            "Main",
+            IntensityClass::Active,
+            LengthUnit::Second,
+            600,
+            None,
+        ))]);
+        assert!(
+            bad.validate()
+                .iter()
+                .any(|issue| issue.message == "every step requires an intensity target")
+        );
+    }
+
     fn available_range(value: &MetricValue) -> (f64, f64, bool) {
         match value {
             MetricValue::Available {

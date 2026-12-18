@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::error::CoreError;
-use crate::workout::{LengthMetric, WorkoutDraft};
+use crate::workout::{AthleteZoneSet, LengthMetric, WorkoutDraft};
 
 pub use client::TrainingPeaksClient;
 pub use login::{
@@ -36,6 +36,7 @@ pub struct AthleteContext {
     pub time_zone: String,
     pub default_date: NaiveDate,
     pub ftp_watts: Option<f64>,
+    pub zones: Vec<AthleteZoneSet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

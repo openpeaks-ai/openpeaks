@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use openpeaks_core::model::{
     ModelEndpoints, ModelProvider, ModelService, OAuthManager, WorkoutModel,
+    prompt_with_athlete_data,
 };
 use openpeaks_core::secret::{KeychainSecretStore, SecretAccounts};
 use openpeaks_core::workout::{
-    Block, DraftAnalysis, MetricRange, MetricValue, SessionMetrics, WorkoutDraft,
+    AthleteZoneSet, Block, DraftAnalysis, MetricRange, MetricValue, SessionMetrics, WorkoutDraft,
 };
 use serde::Deserialize;
 
@@ -23,6 +24,10 @@ const TOLERANCE: f64 = 1e-6;
 struct Fixture {
     id: String,
     prompt: String,
+    #[serde(default)]
+    athlete_zones: Vec<AthleteZoneSet>,
+    #[serde(default)]
+    athlete_ftp_watts: Option<f64>,
     expected_draft: WorkoutDraft,
     expect_valid: bool,
     expected_metrics: Option<SessionMetrics>,
@@ -306,7 +311,7 @@ fn row_evaluation_mismatches(
 #[test]
 fn fixtures_are_self_consistent() {
     let fixtures = load_fixtures();
-    assert_eq!(fixtures.len(), 24, "expected 24 Granola-derived rows");
+    assert_eq!(fixtures.len(), 27, "expected 27 fixture rows");
 
     let mut seen_ids = HashSet::new();
     let mut failures = Vec::new();
@@ -414,7 +419,13 @@ async fn live_provider_eval() {
     let fixtures = load_fixtures();
     let mut failures = Vec::new();
     for fixture in &fixtures {
-        match service.complete_workout(provider, &fixture.prompt).await {
+        let prompt = prompt_with_athlete_data(
+            &fixture.prompt,
+            &fixture.athlete_zones,
+            fixture.athlete_ftp_watts,
+        )
+        .expect("fixture athlete data serializes");
+        match service.complete_workout(provider, &prompt).await {
             Ok(result) => {
                 let mismatches =
                     row_evaluation_mismatches(fixture, &result.draft, &result.analysis);

@@ -576,7 +576,16 @@ async fn roster_and_settings_mapping() {
         ("GET", "/users/v3/user") => roster_reply(),
         ("GET", "/fitness/v1/athletes/42/settings") => MockReply::json(
             200,
-            json!({"athleteId": 42, "timeZone": "Europe/Madrid", "firstName": "Ana"}),
+            json!({
+                "athleteId": 42,
+                "timeZone": "Europe/Madrid",
+                "firstName": "Ana",
+                "powerZones": [{
+                    "workoutTypeId": 2,
+                    "threshold": 250,
+                    "zones": [{"label": "Zone 2: Endurance", "minimum": 125, "maximum": 187.5}]
+                }]
+            }),
         ),
         ("GET", "/fitness/v1/athletes/43/settings") => {
             MockReply::json(200, json!({"athleteId": 43, "timeZone": "Mars/Olympus"}))
@@ -598,7 +607,14 @@ async fn roster_and_settings_mapping() {
     assert_eq!(context.athlete_id, 42);
     assert_eq!(context.time_zone, "Europe/Madrid");
     assert_eq!(context.default_date, expected_date);
-    assert_eq!(context.ftp_watts, None);
+    assert_eq!(context.ftp_watts, Some(250.0));
+    assert_eq!(context.zones.len(), 1);
+    let set = &context.zones[0];
+    assert_eq!(set.sport, Some(openpeaks_core::workout::Sport::Bike));
+    assert_eq!(set.zones[0].id, "2");
+    assert_eq!(set.zones[0].label, "Zone 2: Endurance");
+    assert_eq!(set.zones[0].target.min, 50.0);
+    assert_eq!(set.zones[0].target.max, 75.0);
 
     assert!(matches!(
         client.athlete_context(43).await,

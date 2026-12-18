@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::NaiveDate;
 use openpeaks_core::error::CoreError;
+use openpeaks_core::model::prompt_with_athlete_data;
 use openpeaks_core::model::{
     ModelAccountStatus, ModelEndpoints, ModelProvider, ModelService, OAuthManager, WorkoutModel,
 };
@@ -14,7 +15,7 @@ use openpeaks_core::trainingpeaks::login::{
 use openpeaks_core::trainingpeaks::{
     Athlete, AthleteContext, TpOrigin, TrainingPeaksClient, UploadReceipt,
 };
-use openpeaks_core::workout::{DraftAnalysis, WorkoutDraft};
+use openpeaks_core::workout::{AthleteZoneSet, DraftAnalysis, WorkoutDraft};
 use tauri::webview::NewWindowResponse;
 use tauri::{
     AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -345,8 +346,11 @@ async fn cancel_model_sign_in(state: State<'_, AppState>) -> Result<(), CoreErro
 async fn build_draft(
     provider: ModelProvider,
     prompt: String,
+    athlete_zones: Vec<AthleteZoneSet>,
+    athlete_ftp_watts: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<openpeaks_core::model::DraftResult, CoreError> {
+    let prompt = prompt_with_athlete_data(&prompt, &athlete_zones, athlete_ftp_watts)?;
     state.model.complete_workout(provider, &prompt).await
 }
 

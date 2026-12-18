@@ -3,7 +3,9 @@ use serde_json::{Map, Value, json};
 
 use crate::error::CoreError;
 
-use super::{Block, IntensityMetric, Issue, LengthUnit, Step, TargetRange, WorkoutDraft};
+use super::{
+    Block, IntensityClass, IntensityMetric, Issue, LengthUnit, Step, TargetRange, WorkoutDraft,
+};
 
 pub const MAX_EXPANDED_STEPS: usize = 1000;
 
@@ -117,8 +119,34 @@ fn valid_watt_ftp(metric: IntensityMetric, ftp_watts: Option<f64>) -> Result<Opt
     }
 }
 
+/// TrainingPeaks' zone-1 default for a warm-up or cool-down step with no stated target.
+fn tp_warmup_cooldown_default(step: &Step, metric: IntensityMetric) -> Option<TargetRange> {
+    if step.target.is_some()
+        || !matches!(
+            step.intensity_class,
+            IntensityClass::WarmUp | IntensityClass::CoolDown
+        )
+    {
+        return None;
+    }
+    let (min, max) = match metric {
+        IntensityMetric::PercentOfFtp | IntensityMetric::Watt => (40.0, 50.0),
+        IntensityMetric::PercentOfMaxHr => (50.0, 60.0),
+        IntensityMetric::PercentOfThresholdHr => (80.0, 85.0),
+        IntensityMetric::PercentOfThresholdPace => (110.0, 120.0),
+        IntensityMetric::Rpe => (1.0, 2.0),
+    };
+    Some(TargetRange { min, max })
+}
+
 fn inner_step(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> Value {
     let mut targets = Vec::new();
+    if let Some(default) = tp_warmup_cooldown_default(step, metric) {
+        let mut entry = Map::new();
+        entry.insert("minValue".to_owned(), number(default.min));
+        entry.insert("maxValue".to_owned(), number(default.max));
+        targets.push(Value::Object(entry));
+    }
     if let Some(target) = step.target {
         let (min, max) = match (metric, ftp_watts) {
             // Unit-less wire targets: watt drafts convert to percentOfFtp only here.
@@ -158,6 +186,12 @@ fn inner_step(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> V
 }
 
 fn polyline_intensity(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> f64 {
+    if let Some(default) = tp_warmup_cooldown_default(step, metric) {
+        return match metric {
+            IntensityMetric::Rpe => default.max / 10.0,
+            _ => default.max / 100.0,
+        };
+    }
     let max = step.target.map(|target| target.max).unwrap_or(0.0);
     match (metric, ftp_watts) {
         (IntensityMetric::Rpe, _) => max / 10.0,
@@ -561,22 +595,30 @@ pub fn structure_differences(
                 first_target = Some(target);
             }
         }
-        match (is_watt, watt_ftp) {
-            (true, Some(ftp)) => compare_watt_range(
-                "target",
-                step_number,
-                step.target,
-                first_target,
-                ftp,
-                &mut differences,
-            ),
-            _ => compare_range(
-                "target",
-                step_number,
-                step.target,
-                first_target,
-                &mut differences,
-            ),
+        // TrainingPeaks fills in its zone-1 default for targetless warm-up/cool-down steps.
+        let defer_to_server_target = step.target.is_none()
+            && matches!(
+                step.intensity_class,
+                IntensityClass::WarmUp | IntensityClass::CoolDown
+            );
+        if !defer_to_server_target {
+            match (is_watt, watt_ftp) {
+                (true, Some(ftp)) => compare_watt_range(
+                    "target",
+                    step_number,
+                    step.target,
+                    first_target,
+                    ftp,
+                    &mut differences,
+                ),
+                _ => compare_range(
+                    "target",
+                    step_number,
+                    step.target,
+                    first_target,
+                    &mut differences,
+                ),
+            }
         }
         compare_range(
             "cadence",
@@ -1039,7 +1081,7 @@ mod tests {
                 .any(|i| i.path == "primary_intensity")
         );
 
-        // Watt above 4000 (an extra issue beyond the watt upload block) and percentage above 300.
+        // Watt above 4000 (an extra issue beyond the watt upload block).
         let watt = draft(
             Some(Sport::Bike),
             LengthMetric::Duration,
@@ -1053,24 +1095,6 @@ mod tests {
             ))],
         );
         assert!(watt.validate().iter().any(|i| i.path == "blocks[0].target"));
-        let percent = draft(
-            Some(Sport::Bike),
-            LengthMetric::Duration,
-            Some(IntensityMetric::PercentOfFtp),
-            vec![Block::Step(step(
-                "Too hard",
-                IntensityClass::Active,
-                LengthUnit::Second,
-                600,
-                target(250.0, 301.0),
-            ))],
-        );
-        assert!(
-            percent
-                .validate()
-                .iter()
-                .any(|i| i.path == "blocks[0].target")
-        );
 
         // Cadence rejected for swim, accepted for bike, no sport-cadence issue without sport.
         let mut swim_step = step(
@@ -1138,6 +1162,59 @@ mod tests {
         let paths: Vec<String> = zero.validate().into_iter().map(|i| i.path).collect();
         assert!(paths.contains(&"blocks[0].repetitions".to_owned()));
         assert!(paths.contains(&"blocks[0].steps[0].length_value".to_owned()));
+    }
+
+    #[test]
+    fn percentage_targets_are_limited_per_metric() {
+        let single = |metric: IntensityMetric, min: f64, max: f64| {
+            draft(
+                Some(Sport::Bike),
+                LengthMetric::Duration,
+                Some(metric),
+                vec![Block::Step(step(
+                    "Hard",
+                    IntensityClass::Active,
+                    LengthUnit::Second,
+                    600,
+                    target(min, max),
+                ))],
+            )
+        };
+        let cases = [
+            (IntensityMetric::PercentOfFtp, "% FTP", 1000.0),
+            (IntensityMetric::PercentOfMaxHr, "% maximum HR", 100.0),
+            (
+                IntensityMetric::PercentOfThresholdHr,
+                "% threshold HR",
+                150.0,
+            ),
+            (
+                IntensityMetric::PercentOfThresholdPace,
+                "% threshold pace",
+                500.0,
+            ),
+        ];
+        for (metric, label, limit) in cases {
+            assert!(
+                single(metric, limit, limit).validate().is_empty(),
+                "{label} at its limit must be valid"
+            );
+            let issues = single(metric, limit + 1.0, limit + 1.0).validate();
+            let expected = format!("{label} target must not exceed {limit}");
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.path == "blocks[0].target" && i.message == expected),
+                "{label} above its limit must be rejected: {issues:?}"
+            );
+        }
+
+        let sentinel = single(IntensityMetric::PercentOfFtp, 121.5, 1075.27).validate();
+        assert!(
+            sentinel.iter().any(|i| i.path == "blocks[0].target"
+                && i.message == "% FTP target must not exceed 1000"),
+            "{sentinel:?}"
+        );
     }
 
     #[test]
@@ -1320,6 +1397,141 @@ mod tests {
             differences
                 .iter()
                 .any(|d| d.contains("primaryIntensityMetric"))
+        );
+    }
+
+    fn targetless_tp_draft(metric: IntensityMetric) -> WorkoutDraft {
+        draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(metric),
+            vec![
+                Block::Step(step(
+                    "Warm up",
+                    IntensityClass::WarmUp,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                )),
+                Block::Step(step(
+                    "Main",
+                    IntensityClass::Active,
+                    LengthUnit::Second,
+                    600,
+                    target(80.0, 90.0),
+                )),
+                Block::Step(step(
+                    "Cool down",
+                    IntensityClass::CoolDown,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                )),
+            ],
+        )
+    }
+
+    #[test]
+    fn warmup_cooldown_default_covers_every_metric() {
+        let warm = step("w", IntensityClass::WarmUp, LengthUnit::Second, 60, None);
+        let cool = step("c", IntensityClass::CoolDown, LengthUnit::Second, 60, None);
+        let cases = [
+            (IntensityMetric::PercentOfFtp, 40.0, 50.0),
+            (IntensityMetric::Watt, 40.0, 50.0),
+            (IntensityMetric::PercentOfMaxHr, 50.0, 60.0),
+            (IntensityMetric::PercentOfThresholdHr, 80.0, 85.0),
+            (IntensityMetric::PercentOfThresholdPace, 110.0, 120.0),
+            (IntensityMetric::Rpe, 1.0, 2.0),
+        ];
+        for (metric, min, max) in cases {
+            for s in [&warm, &cool] {
+                let range = tp_warmup_cooldown_default(s, metric).unwrap();
+                assert_eq!((range.min, range.max), (min, max), "{metric:?}");
+            }
+        }
+        let active = step("a", IntensityClass::Active, LengthUnit::Second, 60, None);
+        assert!(tp_warmup_cooldown_default(&active, IntensityMetric::PercentOfFtp).is_none());
+        let explicit = step(
+            "w",
+            IntensityClass::WarmUp,
+            LengthUnit::Second,
+            60,
+            target(60.0, 70.0),
+        );
+        assert!(tp_warmup_cooldown_default(&explicit, IntensityMetric::PercentOfFtp).is_none());
+    }
+
+    #[test]
+    fn targetless_warmup_cooldown_upload_zone_one_defaults() {
+        for (metric, ftp, min, max, level) in [
+            (IntensityMetric::PercentOfFtp, None, 40.0, 50.0, 0.5),
+            (IntensityMetric::Watt, Some(250.0), 40.0, 50.0, 0.5),
+            (IntensityMetric::Rpe, None, 1.0, 2.0, 0.2),
+        ] {
+            let mut d = targetless_tp_draft(metric);
+            if metric == IntensityMetric::Rpe {
+                d.blocks[1] = Block::Step(step(
+                    "Main",
+                    IntensityClass::Active,
+                    LengthUnit::Second,
+                    600,
+                    target(6.0, 7.0),
+                ));
+            }
+            if metric == IntensityMetric::Watt {
+                d.blocks[1] = Block::Step(step(
+                    "Main",
+                    IntensityClass::Active,
+                    LengthUnit::Second,
+                    600,
+                    target(200.0, 225.0),
+                ));
+            }
+            let structure = to_trainingpeaks_structure(&d, ftp).unwrap();
+            for index in [0, 2] {
+                let target = &structure["structure"][index]["steps"][0]["targets"][0];
+                assert_eq!(target["minValue"], number(min), "{metric:?}");
+                assert_eq!(target["maxValue"], number(max), "{metric:?}");
+            }
+            assert_eq!(structure["polyline"][1][1], number(level), "{metric:?}");
+            assert_eq!(structure["polyline"][9][1], number(level), "{metric:?}");
+        }
+    }
+
+    #[test]
+    fn structure_differences_tolerates_server_default_on_targetless_warmup_cooldown() {
+        let d = targetless_tp_draft(IntensityMetric::PercentOfFtp);
+        let mut server = to_trainingpeaks_structure(&d, None).unwrap();
+        assert!(structure_differences(&d, &server, None).is_empty());
+        server["structure"][0]["steps"][0]["targets"][0]["minValue"] = json!(45.0);
+        server["structure"][0]["steps"][0]["targets"][0]["maxValue"] = json!(55.0);
+        server["structure"][2]["steps"][0]["targets"] = json!([]);
+        assert!(structure_differences(&d, &server, None).is_empty());
+
+        // The active step still reports an unexpected server target.
+        let active = draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfFtp),
+            vec![Block::Step(step(
+                "Open",
+                IntensityClass::Active,
+                LengthUnit::Second,
+                600,
+                None,
+            ))],
+        );
+        let mut server =
+            to_trainingpeaks_structure(&targetless_tp_draft(IntensityMetric::PercentOfFtp), None)
+                .unwrap();
+        server["structure"] = json!([server["structure"][0].clone()]);
+        server["structure"][0]["steps"][0]["intensityClass"] = json!("active");
+        let differences = structure_differences(&active, &server, None);
+        assert!(
+            differences
+                .iter()
+                .any(|d| d.contains("target unexpected on server")),
+            "{differences:?}"
         );
     }
 
