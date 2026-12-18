@@ -126,7 +126,7 @@ p {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 14px 10px;
+  padding: 52px 10px 14px;
   background: var(--sidebar);
   border-right: 1px solid var(--border);
   overflow-y: auto;
@@ -137,7 +137,7 @@ p {
 .sidebar-collapsed .sidebar {
   width: var(--sidebar-width-collapsed);
   max-width: var(--sidebar-width-collapsed);
-  padding: 14px 8px;
+  padding: 52px 8px 14px;
 }
 
 .sidebar-head {
@@ -1006,6 +1006,286 @@ label.field {
   font-size: 12px;
 }
 
+/* ---------- Minimal Workout Builder ---------- */
+
+#builder-tab {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  gap: 0;
+}
+
+#builder-tab .panel {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+/* .panel sets display:flex, which would otherwise defeat the hidden attribute. */
+#builder-tab .panel[hidden] {
+  display: none;
+}
+
+#builder-tab #athlete-section {
+  gap: 12px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+#builder-tab #prompt-section {
+  gap: 16px;
+  padding: 28px 0 32px;
+}
+
+#builder-tab #draft-section {
+  gap: 20px;
+  padding: 28px 0;
+  border-top: 1px solid var(--border);
+}
+
+#builder-tab #upload-section {
+  gap: 12px;
+  padding: 20px 0 0;
+  border-top: 1px solid var(--border);
+}
+
+#athlete-section .form-grid {
+  grid-template-columns: minmax(180px, 1.6fr) repeat(2, minmax(120px, 1fr));
+  gap: 12px;
+}
+
+#athlete-tz,
+#athlete-error {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+#builder-tab .field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+#builder-tab input,
+#builder-tab select {
+  min-height: 34px;
+  border-radius: 6px;
+  background: transparent;
+}
+
+#builder-tab #prompt-input {
+  min-height: 132px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 17px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+#builder-tab #prompt-input::placeholder {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.prompt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.prompt-build-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+#build-provider {
+  border-color: transparent;
+  background: transparent;
+  padding-left: 0;
+  color: var(--muted);
+}
+
+#dictation-status {
+  font-size: 12px;
+  max-width: 220px;
+}
+
+#build-draft {
+  min-height: 34px;
+  border-radius: 6px;
+  padding: 7px 14px;
+}
+
+#draft-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+#draft-editor .card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+
+#draft-editor .draft-meta {
+  gap: 16px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+#draft-editor .blocks,
+#draft-editor .steps {
+  gap: 0;
+}
+
+#draft-editor .block {
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+}
+
+#draft-editor .block:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+#draft-editor .steps .step {
+  padding: 16px 0;
+  border-top: 1px solid var(--border);
+}
+
+#draft-editor .block > .step {
+  padding: 0;
+  border: 0;
+}
+
+.block-kind,
+.step-kind {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.block-controls,
+.step-controls {
+  gap: 2px;
+}
+
+.block-controls .icon-btn,
+.step-controls .icon-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+
+.block-controls .icon-btn:hover:not(:disabled),
+.step-controls .icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border);
+}
+
+#draft-editor .step-grid {
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+}
+
+#draft-editor .analytics-grid,
+#draft-editor .add-blocks {
+  border-top: 0;
+  padding-top: 12px;
+}
+
+#builder-tab .analysis {
+  border-top: 0;
+  padding-top: 0;
+  gap: 16px;
+}
+
+#builder-tab .analysis-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+
+#builder-tab .stat {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  gap: 0;
+}
+
+#builder-tab .stat-label {
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+#builder-tab .stat-value {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#builder-tab .metric-card,
+#builder-tab .metric-info {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+
+#builder-tab .metrics-grid {
+  gap: 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+#builder-tab .metric-value {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+#builder-tab .issues-box:has(.ok-text) {
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+#confirm-panel,
+#upload-result {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--border);
+}
+
+#confirm-panel.hidden,
+#upload-result:empty {
+  border-top: 0;
+  padding: 0;
+}
+
 /* ---------- Narrow widths ---------- */
 
 @media (max-width: 760px) {
@@ -1014,6 +1294,25 @@ label.field {
   }
   .panel {
     padding: 14px 16px;
+  }
+  #builder-tab {
+    max-width: none;
+  }
+  #builder-tab .panel {
+    padding: 0;
+  }
+  #athlete-section .form-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  #athlete-section .field:first-child {
+    grid-column: 1 / -1;
+  }
+  #builder-tab #prompt-input {
+    min-height: 120px;
+  }
+  .prompt-actions,
+  .prompt-build-actions {
+    flex-wrap: wrap;
   }
 }
 

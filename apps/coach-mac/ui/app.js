@@ -79,6 +79,8 @@ const state = {
     date: "",
     startTime: "",
     timeZone: "",
+    zones: [],
+    ftpWatts: null,
     pickedDates: {},
     loadingContext: false
   },
@@ -713,16 +715,22 @@ function invalidateUploadForContextChange() {
 async function setAthlete(id) {
   state.athlete.id = id;
   state.athlete.timeZone = "";
+  state.athlete.zones = [];
+  state.athlete.ftpWatts = null;
   state.athlete.date = id !== null ? state.athlete.pickedDates[id] || "" : "";
   state.athleteError = null;
   state.athlete.loadingContext = id !== null;
   invalidateUploadForContextChange();
   renderAthlete();
+  renderPromptState();
   if (id === null) return;
   try {
     const context = await invokeCore("athlete_context", { athleteId: id });
     if (state.athlete.id !== id) return;
     state.athlete.timeZone = context && context.time_zone ? context.time_zone : "";
+    state.athlete.zones = context && Array.isArray(context.zones) ? context.zones : [];
+    state.athlete.ftpWatts =
+      context && typeof context.ftp_watts === "number" ? context.ftp_watts : null;
     if (!state.athlete.pickedDates[id]) {
       state.athlete.date =
         context && typeof context.default_date === "string" ? context.default_date : "";
@@ -736,6 +744,7 @@ async function setAthlete(id) {
     if (state.athlete.id === id) state.athlete.loadingContext = false;
   }
   renderAthlete();
+  renderPromptState();
   updateUploadState();
 }
 
@@ -963,6 +972,9 @@ async function onModelSignOut(provider) {
 
 function canBuildDraft() {
   return (
+    !(state.athlete.id !== null && state.athlete.loadingContext) &&
+    !state.confirmOpen &&
+    !state.upload.running &&
     !state.build.running &&
     !state.speech.recording &&
     !state.speech.transcribing &&
@@ -984,10 +996,13 @@ async function onBuildDraft() {
   state.build.running = true;
   state.build.error = null;
   renderPromptState();
+  updateUploadState();
   try {
     const result = await invokeCore("build_draft", {
       provider: state.models.selected,
-      prompt: state.prompt
+      prompt: state.prompt,
+      athleteZones: state.athlete.zones,
+      athleteFtpWatts: state.athlete.ftpWatts
     });
     if (state.analyzeTimer) {
       clearTimeout(state.analyzeTimer);
@@ -1136,12 +1151,18 @@ function makeRangeInputs(path, initialRange, onUpdate) {
 function renderEditor() {
   const editor = document.getElementById("draft-editor");
   const empty = document.getElementById("draft-empty");
+  const draftSection = document.getElementById("draft-section");
+  const uploadSection = document.getElementById("upload-section");
   if (!state.draft) {
+    draftSection.hidden = true;
+    uploadSection.hidden = true;
     editor.replaceChildren();
     editor.classList.add("hidden");
     empty.classList.remove("hidden");
     return;
   }
+  draftSection.hidden = false;
+  uploadSection.hidden = false;
   empty.classList.add("hidden");
   editor.classList.remove("hidden");
   const draft = state.draft;
@@ -1558,10 +1579,11 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     }
   );
 
-  const isRest = step.intensity_class === "rest";
   const isWatt = Boolean(state.draft && state.draft.primary_intensity === "watt");
   const targetUnit = isWatt ? " W" : "";
-  const targetOptional = isRest ? " (optional)" : "";
+  const targetOptional = ["rest", "warmUp", "coolDown"].includes(step.intensity_class)
+    ? " (optional)"
+    : "";
   const targetMinLabel = `Target min${targetUnit}${targetOptional}`;
   const targetMaxLabel = `Target max${targetUnit}${targetOptional}`;
 
@@ -1756,14 +1778,10 @@ function renderAnalysis() {
     totalText = isDistance ? `${analysis.total_length} m` : formatHms(analysis.total_length);
   }
   const count = expandedCount();
-  const precisionLabel = isDistance ? "Distance (meters)" : "Duration (seconds)";
-  const intensityLabel = intensityMetricLabel(draft.primary_intensity);
 
   const summary = h("div", { class: "analysis-summary" });
   summary.appendChild(statBlock("Total length", totalText));
   summary.appendChild(statBlock("Expanded steps", count === null ? "—" : String(count)));
-  summary.appendChild(statBlock("Primary length", precisionLabel));
-  summary.appendChild(statBlock("Primary intensity", intensityLabel));
   container.appendChild(summary);
 
   if (state.analysisError) {
@@ -1854,14 +1872,6 @@ function statBlock(label, value) {
   );
 }
 
-function intensityMetricLabel(metric) {
-  if (!metric) return "Unspecified";
-  for (const option of INTENSITY_METRIC_OPTIONS) {
-    if (option[0] === metric) return option[1];
-  }
-  return humanize(metric);
-}
-
 /* ---------- Upload ---------- */
 
 function uploadReady() {
@@ -1876,7 +1886,11 @@ function uploadReady() {
     state.analysisFresh &&
     issues !== null &&
     issues.length === 0 &&
-    !state.upload.running
+    !state.upload.running &&
+    !state.build.running &&
+    !state.speech.recording &&
+    !state.speech.transcribing &&
+    !state.speech.busy
   );
 }
 
@@ -1898,8 +1912,19 @@ function updateUploadState() {
     reason = "Analyzing draft…";
   } else if (issues.length > 0) {
     reason = "Resolve validation issues before uploading.";
+  } else if (state.build.running) {
+    reason = "Finish building the current draft before uploading.";
+  } else if (state.speech.recording || state.speech.transcribing || state.speech.busy) {
+    reason = "Finish dictation before uploading.";
   }
-  const ready = reason === "" && !state.upload.running && !state.confirmOpen;
+  const ready =
+    reason === "" &&
+    !state.upload.running &&
+    !state.confirmOpen &&
+    !state.build.running &&
+    !state.speech.recording &&
+    !state.speech.transcribing &&
+    !state.speech.busy;
   button.disabled = !ready;
   if (reason) {
     hint.textContent = reason;
@@ -2106,6 +2131,7 @@ function renderUpload() {
       state.confirmMeta = null;
       renderUpload();
       updateUploadState();
+      renderPromptState();
     });
     actions.appendChild(confirmBtn);
     actions.appendChild(cancelBtn);
@@ -2127,6 +2153,35 @@ function renderUpload() {
   }
 }
 
+function resetBuilderForNewWorkout() {
+  if (state.analyzeTimer !== null) {
+    clearTimeout(state.analyzeTimer);
+    state.analyzeTimer = null;
+  }
+  state.analyzeSeq += 1;
+  state.prompt = "";
+  state.build.error = null;
+  state.draft = null;
+  state.analysis = null;
+  state.analysisFresh = false;
+  state.analysisError = null;
+  state.confirmOpen = false;
+  state.confirmMeta = null;
+  state.upload.receipt = null;
+  state.upload.receiptMeta = null;
+  state.upload.error = null;
+  state.upload.failureMeta = null;
+  state.athlete.startTime = "";
+  const promptInput = document.getElementById("prompt-input");
+  if (promptInput) promptInput.value = "";
+  renderAthlete();
+  renderPromptState();
+  renderEditor();
+  renderAnalysis();
+  renderUpload();
+  updateUploadState();
+}
+
 function onUploadClick() {
   if (!uploadReady() || state.confirmOpen) return;
   state.confirmOpen = true;
@@ -2137,6 +2192,7 @@ function onUploadClick() {
   state.confirmMeta = snapshotMeta();
   renderUpload();
   updateUploadState();
+  renderPromptState();
 }
 
 async function onConfirmUpload() {
@@ -2153,10 +2209,10 @@ async function onConfirmUpload() {
   state.upload.failureMeta = null;
   renderUpload();
   updateUploadState();
+  renderPromptState();
   try {
-    const receipt = await invokeCore("upload_workout", args);
-    state.upload.receipt = receipt;
-    state.upload.receiptMeta = meta;
+    await invokeCore("upload_workout", args);
+    resetBuilderForNewWorkout();
   } catch (error) {
     state.upload.error = error;
     state.upload.failureMeta = meta;
@@ -2166,6 +2222,7 @@ async function onConfirmUpload() {
     state.confirmMeta = null;
     renderUpload();
     updateUploadState();
+    renderPromptState();
   }
 }
 
@@ -2431,6 +2488,7 @@ function appendDictatedText(text) {
 }
 
 async function onDictationButtonClick() {
+  if (state.confirmOpen || state.upload.running) return;
   const speech = state.speech;
   if (speech.busy) return;
   if (speech.recording) {

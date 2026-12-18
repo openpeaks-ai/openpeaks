@@ -9,8 +9,8 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <aside class="sidebar" aria-label="Navigation">
-      <div class="sidebar-head">
+    <aside class="sidebar" aria-label="Navigation" data-tauri-drag-region>
+      <div class="sidebar-head" data-tauri-drag-region>
         <div class="brand">
           <img class="brand-mark" src="brand/mark.svg" width="24" height="24" alt="OpenPeaks">
           <span class="wordmark">open<span class="wordmark-peaks">peaks</span></span>
@@ -32,9 +32,7 @@
     <main class="main-content">
       <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder">
         <section id="athlete-section" class="panel" aria-labelledby="athlete-heading">
-          <div class="section-head">
-            <h2 id="athlete-heading">Athlete and day</h2>
-          </div>
+          <h2 id="athlete-heading" class="sr-only">Athlete and day</h2>
           <div class="form-grid">
             <label class="field" for="athlete-select">
               <span class="field-label">Athlete</span>
@@ -56,49 +54,43 @@
         </section>
 
         <section id="prompt-section" class="panel" aria-labelledby="prompt-heading">
-          <div class="section-head">
-            <h2 id="prompt-heading">Workout prompt</h2>
-          </div>
+          <h2 id="prompt-heading" class="sr-only">Workout prompt</h2>
           <label class="field" for="prompt-input">
-            <span class="field-label">Describe the workout in natural language</span>
-            <textarea id="prompt-input" rows="4" placeholder="Ciclismo: 3 por 30 minutos a 250–300 W."></textarea>
+            <span class="field-label sr-only">Workout description</span>
+            <textarea id="prompt-input" rows="4" placeholder="Describe your workout…"></textarea>
           </label>
           <p class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
-          <div class="row dictation-row">
-            <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
-            <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
-            <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
-            <span id="dictation-status" class="muted" role="status"></span>
-          </div>
-          <div class="row">
+          <div class="prompt-actions">
             <select id="build-provider" aria-label="Provider for building drafts">
               <option value="anthropic">Claude Opus 5.5</option>
               <option value="openai-codex">GPT-6.2 Sol</option>
             </select>
-            <button id="build-draft" class="btn primary" type="button" disabled>
-              <span class="btn-icon" data-icon="workout"></span>
-              <span class="btn-label">Build workout</span>
-            </button>
+            <div class="prompt-build-actions">
+              <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
+              <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
+              <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
+              <span id="dictation-status" class="muted" role="status"></span>
+              <button id="build-draft" class="btn primary" type="button" disabled>
+                <span class="btn-label">Build workout</span>
+              </button>
+            </div>
           </div>
           <p id="build-error" class="error" role="alert"></p>
         </section>
 
-        <section id="draft-section" class="panel" aria-labelledby="draft-heading">
+        <section id="draft-section" class="panel" aria-labelledby="draft-heading" hidden>
           <div class="section-head">
-            <h2 id="draft-heading">Structured draft</h2>
+            <h2 id="draft-heading">Draft</h2>
           </div>
           <p id="draft-empty" class="muted">No draft yet. Describe a workout above and choose Build workout.</p>
           <div id="draft-editor" class="hidden"></div>
           <div id="analysis" class="analysis hidden"></div>
         </section>
 
-        <section id="upload-section" class="panel" aria-labelledby="upload-heading">
-          <div class="section-head">
-            <h2 id="upload-heading">Upload</h2>
-          </div>
+        <section id="upload-section" class="panel" aria-labelledby="upload-heading" hidden>
+          <h2 id="upload-heading" class="sr-only">Upload</h2>
           <div class="row">
-            <button id="upload-button" class="btn primary" type="button" disabled>
-              <span class="btn-icon" data-icon="upload"></span>
+            <button id="upload-button" class="btn" type="button" disabled>
               <span class="btn-label">Upload to TrainingPeaks</span>
             </button>
           </div>
