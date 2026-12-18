@@ -65,9 +65,11 @@ const SIDEBAR_STORAGE_KEY = "openpeaks.sidebarCollapsed";
 const state = {
   activeTab: "builder",
   sidebarCollapsed: false,
-  tp: { loaded: false, signedIn: false, athletes: [], busy: false },
+  tp: { loaded: false, signedIn: false, athletes: [], busy: false, failed: false },
   tpError: null,
   models: {
+    loaded: false,
+    checkFailed: false,
     statuses: [],
     pending: null,
     cancelling: false,
@@ -175,7 +177,10 @@ function appendChildren(parent, children) {
 
 function setText(id, text) {
   const node = document.getElementById(id);
-  if (node) node.textContent = text == null ? "" : String(text);
+  if (!node) return;
+  const next = text == null ? "" : String(text);
+  // Rewriting identical text re-announces role="alert" regions to screen readers.
+  if (node.textContent !== next) node.textContent = next;
 }
 
 const ICON_PATHS = {
@@ -261,17 +266,11 @@ function humanize(value) {
 }
 
 function providerLabel(provider) {
-  if (provider === "anthropic") return PROVIDER_INFO.anthropic.label;
+  if (provider === "anthropic") return PROVIDER_INFO.anthropic.signInLabel;
   if (provider === "openai-codex" || provider === "openai_codex") {
-    return PROVIDER_INFO["openai-codex"].label;
+    return PROVIDER_INFO["openai-codex"].signInLabel;
   }
   return provider ? humanize(provider) : "provider";
-}
-
-function formatIssue(issue) {
-  if (!issue || typeof issue !== "object") return String(issue);
-  const path = issue.path ? `${issue.path}: ` : "";
-  return `${path}${issue.message || "invalid"}`;
 }
 
 function formatPrimitive(value) {
@@ -284,24 +283,140 @@ function formatPrimitive(value) {
   }
   if (typeof value === "object") {
     return Object.keys(value)
-      .map((key) => `${humanize(key)}=${formatPrimitive(value[key])}`)
+      .map((key) => `${humanize(key)}: ${formatPrimitive(value[key])}`)
       .join(", ");
   }
   return String(value);
 }
 
-function describeReason(reason) {
-  if (reason === null || reason === undefined) return "unknown reason";
-  if (typeof reason === "string") return humanize(reason);
-  if (typeof reason === "object") {
-    const label = humanize(reason.type || reason.kind || "failure");
-    if (reason.detail !== undefined && reason.detail !== null) {
-      const detail = formatPrimitive(reason.detail);
-      return detail ? `${label}: ${detail}` : label;
-    }
-    return label;
+function stripTrailingPunctuation(text) {
+  return String(text == null ? "" : text).replace(/[.\s]+$/, "");
+}
+
+function formatWait(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const total = Math.max(1, Math.ceil(value));
+  if (total < 60) return `${total} second${total === 1 ? "" : "s"}`;
+  if (total < 3600) {
+    const minutes = Math.ceil(total / 60);
+    return `${minutes} minute${minutes === 1 ? "" : "s"}`;
   }
-  return String(reason);
+  const hours = Math.ceil(total / 3600);
+  return `${hours} hour${hours === 1 ? "" : "s"}`;
+}
+
+function errorSourceLabel(endpoint) {
+  const name = String(endpoint == null ? "" : endpoint).toLowerCase();
+  if (name.includes("anthropic") || name.includes("claude")) return PROVIDER_INFO.anthropic.signInLabel;
+  if (name.includes("codex") || name.includes("openai")) {
+    return PROVIDER_INFO["openai-codex"].signInLabel;
+  }
+  if (
+    name.includes("trainingpeaks") ||
+    name.includes("fitness") ||
+    name.includes("users") ||
+    name === "user" ||
+    name === "athlete-settings" ||
+    name === "create-workout" ||
+    name === "token-exchange"
+  ) {
+    return "TrainingPeaks";
+  }
+  return "OpenPeaks";
+}
+
+function reasonType(reason) {
+  if (reason && typeof reason === "object") return String(reason.type || reason.kind || "");
+  if (typeof reason === "string") return reason;
+  return "";
+}
+
+function describeTransportFailure(reason) {
+  const token = String(reason == null ? "" : reason).trim();
+  switch (token.toLowerCase()) {
+    case "timeout":
+      return "the connection timed out";
+    case "connect":
+      return "the connection could not be established";
+    case "body":
+    case "decode":
+      return "the connection dropped mid-response";
+    case "redirect":
+      return "the server redirected unexpectedly";
+    case "request":
+      return "the request could not be completed";
+    default:
+      return token ? humanize(token) : "the connection failed";
+  }
+}
+
+function describeOAuthFailure(reason) {
+  const type = reasonType(reason);
+  const detail = reason && typeof reason === "object" ? reason.detail : null;
+  switch (type) {
+    case "port_in_use": {
+      const port = detail && detail.port != null ? detail.port : "?";
+      return `A local sign-in port (${port}) is already in use. Close any other sign-in window and try again.`;
+    }
+    case "timeout":
+      return "Sign-in timed out. Try again.";
+    case "denied":
+      return "Access was denied in the browser. Try again and approve the request.";
+    case "already_pending":
+      return "Another sign-in is already in progress. Finish or cancel it first.";
+    case "browser_open":
+      return "The browser could not be opened. Check that a default browser is available and try again.";
+    case "token_endpoint": {
+      const status = detail && detail.status != null ? detail.status : null;
+      const raw = detail && detail.error ? String(detail.error) : "";
+      if (status === 400 && /invalid_grant/i.test(raw)) {
+        return "The sign-in code was rejected. Try again.";
+      }
+      const bits = [];
+      if (status !== null) bits.push(`HTTP ${status}`);
+      if (raw) bits.push(humanize(raw));
+      const suffix = bits.length ? ` (${bits.join(", ")})` : "";
+      return `The provider rejected the sign-in${suffix}. Try again.`;
+    }
+    case "token_schema":
+      return "The provider returned an unexpected sign-in response. Try again.";
+    case "invalid_grant":
+      return "The stored sign-in is no longer valid. Try again.";
+    case "account_on_hold":
+      return "The provider put this account on hold. Check your account with the provider.";
+    default:
+      return "The sign-in did not finish. Try again.";
+  }
+}
+
+function describeModelFailure(reason) {
+  const type = reasonType(reason);
+  const detail = reason && typeof reason === "object" ? reason.detail : null;
+  switch (type) {
+    case "refusal":
+      return "The model declined the request. Rephrase the workout or choose another provider.";
+    case "max_tokens":
+      return "The reply was too long to finish. Shorten the description and try again.";
+    case "no_tool_call":
+      return "The reply contained text instead of a draft. Rephrase the description or try again.";
+    case "multiple_tool_calls":
+      return "The reply contained more than one draft. Try again.";
+    case "wrong_tool_name":
+      return "The reply was not a workout draft. Try again.";
+    case "unexpected_stop_reason":
+      return `The reply stopped early (${humanize(detail || "unknown")}). Try again.`;
+    case "schema_invalid":
+      return "The generated draft did not match the workout format. Rephrase the description or try again.";
+    case "malformed":
+      return "The generated draft could not be read. Try again.";
+    case "stream_failed":
+      return "The connection ended before the draft finished. Try again.";
+    case "timeout":
+      return "The model took too long to answer. Try again.";
+    default:
+      return "The model did not return a usable draft. Try again.";
+  }
 }
 
 function formatError(error) {
@@ -311,92 +426,109 @@ function formatError(error) {
   const kind = error.kind || "";
   const detail = error.detail;
   switch (kind) {
-    case "validation": {
-      const issues = Array.isArray(detail) ? detail : [];
-      if (!issues.length) return "Draft validation failed.";
-      return `Draft validation failed: ${issues.map(formatIssue).join("; ")}`;
+    case "config": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text
+        ? `OpenPeaks is not set up correctly: ${text}.`
+        : "OpenPeaks is not set up correctly. Check the app setup and restart OpenPeaks.";
     }
-    case "config":
-      return `Invalid configuration: ${formatPrimitive(detail)}`;
     case "credential_expired":
-      return "TrainingPeaks sign-in expired. Please sign in again.";
+      return "TrainingPeaks sign-in expired. Sign in to TrainingPeaks again in Settings.";
     case "training_peaks_signed_out":
-      return "Not signed in to TrainingPeaks.";
+      return "Not signed in to TrainingPeaks. Sign in to TrainingPeaks in Settings.";
     case "login_refused": {
       if (detail && typeof detail === "object") {
-        return `TrainingPeaks login refused ${detail.scheme || "?"}://${detail.host || "?"}: ${detail.reason || "refused"}`;
+        const where = detail.host
+          ? `${detail.scheme || "https"}://${detail.host}`
+          : "the sign-in page";
+        const why = detail.reason ? humanize(detail.reason) : "refused";
+        return `TrainingPeaks sign-in was blocked at ${where} (${why}). Try signing in again.`;
       }
-      return "TrainingPeaks login was refused.";
+      return "TrainingPeaks sign-in was refused. Try again.";
     }
-    case "login_cancelled":
-      return "TrainingPeaks sign-in cancelled.";
     case "rate_limited": {
-      const retry = detail && detail.retry_after_seconds;
-      if (retry !== undefined && retry !== null) {
-        return `TrainingPeaks rate limited the request; retry after ${retry} seconds.`;
-      }
-      return "TrainingPeaks rate limited the request.";
+      const wait = formatWait(detail && detail.retry_after_seconds);
+      return wait
+        ? `TrainingPeaks is limiting requests right now. Try again in about ${wait}.`
+        : "TrainingPeaks is limiting requests right now. Try again shortly.";
     }
     case "request": {
       if (detail && typeof detail === "object") {
-        return `${detail.endpoint || "request"} returned HTTP ${detail.status}`;
+        const source = errorSourceLabel(detail.endpoint);
+        const status = detail.status;
+        if (status === 401) {
+          if (source === "TrainingPeaks") {
+            return "TrainingPeaks sign-in expired. Sign in to TrainingPeaks again in Settings.";
+          }
+          return `${source} rejected the sign-in (HTTP 401). Sign in again in Settings.`;
+        }
+        if (status === 403) {
+          return `${source} refused the request (HTTP 403). Check your account permissions and try again.`;
+        }
+        if (status == null) {
+          return `${source} rejected the request. Try again shortly.`;
+        }
+        return `${source} returned HTTP ${status}. Try again shortly.`;
       }
-      return `Request failed: ${formatPrimitive(detail)}`;
+      return "The request failed. Try again shortly.";
     }
     case "schema": {
       if (detail && typeof detail === "object") {
-        return `Unexpected response from ${detail.endpoint || "endpoint"}: ${detail.reason || "schema mismatch"}`;
+        const source = errorSourceLabel(detail.endpoint);
+        const reasonText = detail.reason ? String(detail.reason) : "unexpected response";
+        return `${source} sent a response OpenPeaks could not read (${reasonText}). Try again.`;
       }
-      return `Unexpected response: ${formatPrimitive(detail)}`;
+      return "OpenPeaks received a response it could not read. Try again.";
     }
     case "transport": {
       if (detail && typeof detail === "object") {
-        return `Network failure calling ${detail.endpoint || "endpoint"}: ${detail.reason || "transport error"}`;
+        const source = errorSourceLabel(detail.endpoint);
+        return `${source} could not be reached: ${describeTransportFailure(detail.reason)}. Check your connection and try again.`;
       }
-      return `Network failure: ${formatPrimitive(detail)}`;
+      return "The network request failed. Check your connection and try again.";
     }
     case "origin_refused": {
       const origin = detail && typeof detail === "object" ? detail.origin : detail;
-      return `Refused request to an unconfigured origin ${origin || ""}`.trim();
+      return origin
+        ? `OpenPeaks blocked a request to an address that is not configured (${origin}).`
+        : "OpenPeaks blocked a request to an address that is not configured.";
     }
-    case "readback_mismatch": {
-      if (detail && typeof detail === "object") {
-        const diffs = Array.isArray(detail.differences) ? detail.differences : [];
-        const suffix = diffs.length ? ` (${diffs.join("; ")})` : "";
-        return `Workout ${detail.workout_id} was created but its readback differs from the draft${suffix}`;
-      }
-      return "Workout was created but its readback differs from the draft.";
+    case "secret": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text
+        ? `Could not access the macOS Keychain: ${text}. Try again, or restart OpenPeaks.`
+        : "Could not access the macOS Keychain. Try again, or restart OpenPeaks.";
     }
-    case "created_unverified": {
-      if (detail && typeof detail === "object") {
-        const id = detail.workout_id == null ? "with an unknown ID" : `${detail.workout_id}`;
-        return `Workout ${id} was created but could not be verified (${detail.reason || "readback failed"})`;
-      }
-      return "Workout was created but could not be verified.";
-    }
-    case "secret":
-      return `Secret store failure: ${formatPrimitive(detail)}`;
     case "model_signed_out": {
       const provider = detail && typeof detail === "object" ? detail.provider : detail;
-      return `Not signed in to ${providerLabel(provider)}.`;
+      const label = providerLabel(provider);
+      return `Not signed in to ${label}. Sign in to ${label} in Settings.`;
     }
     case "oauth": {
       const provider = detail && typeof detail === "object" ? detail.provider : null;
       const reason = detail && typeof detail === "object" ? detail.reason : null;
-      return `${providerLabel(provider)} sign-in failed: ${describeReason(reason)}`;
+      return `${providerLabel(provider)} sign-in failed. ${describeOAuthFailure(reason)}`;
     }
     case "model": {
       const provider = detail && typeof detail === "object" ? detail.provider : null;
       const reason = detail && typeof detail === "object" ? detail.reason : null;
-      return `${providerLabel(provider)} did not return a usable workout draft: ${describeReason(reason)}`;
+      if (reason && typeof reason === "object" && reason.type === "rate_limited") {
+        const wait = formatWait(reason.detail && reason.detail.retry_after_seconds);
+        return wait
+          ? `${providerLabel(provider)} has reached its usage limit. Try again in about ${wait}, or choose another provider.`
+          : `${providerLabel(provider)} has reached its usage limit. Try again shortly, or choose another provider.`;
+      }
+      return `${providerLabel(provider)} did not return a usable workout draft. ${describeModelFailure(reason)}`;
     }
     default: {
       const label = humanize(kind || "error");
-      if (detail !== undefined && detail !== null) {
-        const detailText = formatPrimitive(detail);
-        return detailText ? `${label}: ${detailText}` : label;
-      }
-      return label;
+      const detailText =
+        detail !== undefined && detail !== null
+          ? stripTrailingPunctuation(formatPrimitive(detail))
+          : "";
+      return detailText
+        ? `Something went wrong (${label}: ${detailText}). Try again.`
+        : `Something went wrong (${label}). Try again.`;
     }
   }
 }
@@ -428,24 +560,11 @@ function parseOptionalU32(raw) {
   return Math.max(0, Math.min(4294967295, Math.trunc(value)));
 }
 
-function readRangeInputs(minInput, maxInput) {
-  const minRaw = minInput.value.trim();
-  const maxRaw = maxInput.value.trim();
-  if (minRaw === "" && maxRaw === "") return null;
-  const minValue = Number(minRaw);
-  const maxValue = Number(maxRaw);
-  const hasMin = minRaw !== "" && Number.isFinite(minValue);
-  const hasMax = maxRaw !== "" && Number.isFinite(maxValue);
-  if (hasMin && hasMax) return { min: minValue, max: maxValue };
-  if (hasMin) return { min: minValue, max: minValue };
-  if (hasMax) return { min: maxValue, max: maxValue };
-  return null;
-}
-
+// Display only: two decimals; the draft keeps the exact value.
 function rangeToInput(range, key) {
   if (!range || typeof range !== "object") return "";
   const value = range[key];
-  return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+  return typeof value === "number" && Number.isFinite(value) ? String(Math.round(value * 100) / 100) : "";
 }
 
 function formatHms(totalSeconds) {
@@ -465,6 +584,24 @@ function formatMmSs(totalSeconds) {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 }
 
+// h:mm:ss from one hour up, mm:ss below; one convention for every duration shown.
+function formatDuration(totalSeconds) {
+  // Round once so 3599.6 s reads 1:00:00, not 60:00.
+  const rounded = Math.round(Number(totalSeconds) || 0);
+  return rounded >= 3600 ? formatHms(rounded) : formatMmSs(rounded);
+}
+
+function formatDistance(meters) {
+  const value = Math.max(0, Number(meters) || 0);
+  return value >= 1000 ? `${Math.round(value / 10) / 100} km` : `${Math.round(value)} m`;
+}
+
+// Exact metres, with kilometres alongside once they are useful.
+function formatDistanceExact(meters) {
+  const value = Math.max(0, Math.round(Number(meters) || 0));
+  return value >= 1000 ? `${value} m (${formatDistance(value)})` : `${value} m`;
+}
+
 function formatDensityRange(min, max) {
   if (Math.abs(min - max) < 1e-12) return `1:${min.toFixed(2)}`;
   return `1:${min.toFixed(2)}–1:${max.toFixed(2)}`;
@@ -478,6 +615,1076 @@ function formatEcoRange(min, max) {
 function cloneValue(value) {
   if (typeof structuredClone === "function") return structuredClone(value);
   return JSON.parse(JSON.stringify(value));
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const TIMELINE_MAX_STEPS = 400;
+const TIMELINE_VIEW_WIDTH = 1000;
+const TIMELINE_VIEW_HEIGHT = 180;
+const TIMELINE_LANE_TOP = 4;
+const TIMELINE_PLOT_TOP = 28;
+const TIMELINE_PLOT_BOTTOM = 164;
+// Minimum pointer/focus target in rendered CSS pixels; converted to SVG units per render.
+const TIMELINE_HIT_PX = 16;
+const TIMELINE_MIN_BAND = 2;
+// Bands thinner than this are drawn at this width, centred on their true position.
+const TIMELINE_MIN_BAND_WIDTH = 1.5;
+// Off-scale caps sit inside the lane so they do not share an edge with outlines.
+const TIMELINE_OVERFLOW_CAP_Y = TIMELINE_LANE_TOP + 6;
+const TIMELINE_BLANK_HEIGHT = 10;
+const TIMELINE_TOOLTIP_MAX_STEPS = 8;
+const TIMELINE_TOOLTIP_MAX_ISSUES = 5;
+// Mirrors tp_zone_one_default in crates/openpeaks-core/src/workout/structure.rs. Its watt
+// entry is 40-50 % of FTP on the wire, so the plot converts it with the athlete's FTP.
+const TIMELINE_ZONE_ONE_DEFAULTS = {
+  percentOfFtp: [40, 50],
+  watt: [40, 50],
+  percentOfMaxHr: [50, 60],
+  percentOfThresholdHr: [80, 85],
+  percentOfThresholdPace: [110, 120],
+  rpe: [1, 2]
+};
+
+function draftTimelineSteps(draft) {
+  const entries = [];
+  if (!draft || !Array.isArray(draft.blocks)) return entries;
+  draft.blocks.forEach((block, blockIndex) => {
+    if (!block || entries.length >= TIMELINE_MAX_STEPS) return;
+    if (block.type === "step") {
+      entries.push({
+        step: block,
+        blockIndex,
+        stepIndex: null,
+        repetition: null,
+        repetitions: null,
+        path: `blocks[${blockIndex}]`
+      });
+    } else if (block.type === "repeat" && Array.isArray(block.steps)) {
+      // An empty repeat adds nothing; skipping it also avoids looping a huge repetition count.
+      if (block.steps.length === 0) return;
+      const repetitions = Math.max(0, Math.floor(block.repetitions || 0));
+      for (let rep = 1; rep <= repetitions; rep += 1) {
+        for (let stepIndex = 0; stepIndex < block.steps.length; stepIndex += 1) {
+          if (entries.length >= TIMELINE_MAX_STEPS) return;
+          entries.push({
+            step: block.steps[stepIndex],
+            blockIndex,
+            stepIndex,
+            repetition: rep,
+            repetitions,
+            path: `blocks[${blockIndex}].steps[${stepIndex}]`
+          });
+        }
+      }
+    }
+  });
+  return entries;
+}
+
+// Steps the timeline would plot if the entry cap did not apply.
+function draftTimelineStepCount(draft) {
+  let count = 0;
+  if (!draft || !Array.isArray(draft.blocks)) return count;
+  for (const block of draft.blocks) {
+    if (!block) continue;
+    if (block.type === "step") count += 1;
+    else if (block.type === "repeat" && Array.isArray(block.steps)) {
+      count += Math.max(0, Math.floor(block.repetitions || 0)) * block.steps.length;
+    }
+  }
+  return count;
+}
+
+function estimatedSeconds(step) {
+  const est = step.estimated_duration;
+  if (!est || typeof est !== "object") return null;
+  const lo = Number(est.min);
+  const hi = Number(est.max);
+  // Same shape the analysis accepts: non-negative, ordered bounds with a positive midpoint.
+  if (!(lo >= 0) || !(hi >= lo)) return null;
+  const mid = (lo + hi) / 2;
+  return Number.isFinite(mid) && mid > 0 ? mid : null;
+}
+
+// What the chart's width axis measures: seconds, metres when every step is
+// distance-based, seconds with distance steps estimated when each has an estimate,
+// otherwise "mixed" (incomparable: equal widths, no total).
+function timelineBasis(entries) {
+  let seconds = 0;
+  let meters = 0;
+  let unestimated = 0;
+  for (const entry of entries) {
+    // Steps without a positive length do not decide what the axis measures.
+    if (!(Number(entry.step.length_value) > 0)) continue;
+    if (entry.step.length_unit === "meter") {
+      meters += 1;
+      if (estimatedSeconds(entry.step) === null) unestimated += 1;
+    } else {
+      seconds += 1;
+    }
+  }
+  if (meters === 0) return { kind: "time", estimated: false };
+  if (seconds === 0) return { kind: "distance", estimated: false };
+  if (unestimated === 0) return { kind: "time", estimated: true };
+  return { kind: "mixed", estimated: false };
+}
+
+// Zero stays zero in the arithmetic; thin or empty steps are given visibility by
+// the drawing code, not by inflating the total.
+function stepTimelineWeight(step, basis) {
+  if (basis.kind === "mixed") return 1;
+  const length = Number(step.length_value);
+  if (!(length > 0)) return 0;
+  if (basis.kind === "time" && step.length_unit === "meter") {
+    const est = estimatedSeconds(step);
+    return est !== null ? est : 0;
+  }
+  return length;
+}
+
+function timelineTargetRange(step, primaryIntensity) {
+  const target = step.target;
+  if (target && typeof target === "object") {
+    const a = Number(target.min);
+    const b = Number(target.max);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return { min: Math.max(0, Math.min(a, b)), max: Math.max(0, Math.max(a, b)), isDefault: false };
+  }
+  if (target === null || target === undefined) {
+    if (!["warmUp", "rest", "coolDown"].includes(step.intensity_class)) return null;
+    const def = primaryIntensity ? TIMELINE_ZONE_ONE_DEFAULTS[primaryIntensity] : null;
+    if (!def) return null;
+    if (primaryIntensity === "watt") {
+      // Without the athlete's FTP the percentage cannot be drawn on a watt axis.
+      const ftp = state.athlete.ftpWatts;
+      if (!(typeof ftp === "number" && ftp > 0)) return null;
+      return { min: (def[0] * ftp) / 100, max: (def[1] * ftp) / 100, isDefault: true };
+    }
+    return { min: def[0], max: def[1], isDefault: true };
+  }
+  return null;
+}
+
+function timelineNiceCeiling(value) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  for (const factor of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+    if (factor * magnitude >= value) return factor * magnitude;
+  }
+  return 10 * magnitude;
+}
+
+// Outliers may be cut off the scale only while they are a small part of the workout:
+// a long hard main set is the workout, not an outlier.
+const TIMELINE_OUTLIER_MAX_SHARE = 0.25;
+
+function timelineIntensityScale(entries, draft) {
+  const basis = timelineBasis(entries);
+  const byPath = new Map();
+  let total = 0;
+  for (const entry of entries) {
+    const weight = stepTimelineWeight(entry.step, basis);
+    total += weight;
+    const range = timelineTargetRange(entry.step, draft.primary_intensity || null);
+    if (!range) continue;
+    const item = byPath.get(entry.path) || { max: range.max, weight: 0 };
+    item.weight += weight;
+    byPath.set(entry.path, item);
+  }
+  const items = [...byPath.values()].sort((a, b) => b.max - a.max);
+  if (items.length === 0) return { axisMax: null, clipped: false };
+  // The first big drop (> 3x) from the top separates the outliers, however many there
+  // are, from the targets the scale should be fitted to.
+  let outlierWeight = 0;
+  for (let i = 0; i + 1 < items.length; i += 1) {
+    outlierWeight += items[i].weight;
+    if (items[i + 1].max > 0 && items[i].max > 3 * items[i + 1].max) {
+      if (total > 0 && outlierWeight / total > TIMELINE_OUTLIER_MAX_SHARE) break;
+      const axisMax = timelineNiceCeiling(items[i + 1].max * 1.25);
+      return { axisMax, clipped: axisMax < items[0].max };
+    }
+  }
+  return { axisMax: timelineNiceCeiling(items[0].max), clipped: false };
+}
+
+function svgEl(tag, attrs) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const key of Object.keys(attrs || {})) {
+    if (attrs[key] !== null && attrs[key] !== undefined) node.setAttribute(key, String(attrs[key]));
+  }
+  return node;
+}
+
+function hideWorkoutTooltip() {
+  for (const node of document.querySelectorAll("body > .timeline-tooltip")) node.remove();
+}
+
+// The tooltip is position:fixed, so a resize would strand it at stale coordinates.
+window.addEventListener("resize", () => {
+  if (timelineResizeTooltip) timelineResizeTooltip();
+});
+
+// Hit-target size and clustering depend on the rendered chart width, so the timeline
+// is re-rendered whenever the editor width changes (window resize, sidebar toggle).
+function watchTimelineWidth() {
+  const host = document.getElementById("draft-editor");
+  if (!host || typeof ResizeObserver !== "function") return;
+  let observedWidth = host.clientWidth;
+  let timer = null;
+  new ResizeObserver(() => {
+    const width = host.clientWidth;
+    if (Math.abs(width - observedWidth) < 2) return;
+    observedWidth = width;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (state.draft && width > 0) refreshWorkoutTimeline();
+    }, 120);
+  }).observe(host);
+}
+
+// Set by the current timeline render; keeps a keyboard-anchored tooltip on its
+// segment while the page scrolls, and hides it once the segment is off screen.
+let timelineRelayout = null;
+let timelineRefreshTooltip = null;
+let timelineResizeTooltip = null;
+// Escape dismissal survives a resize-driven re-render until the user moves to another segment.
+let timelineDismissedKey = null;
+let timelineRestoringFocus = false;
+// The entry the user actually focused; kept across resize-driven regroupings.
+let timelineFocusKey = null;
+window.addEventListener("scroll", () => timelineRelayout && timelineRelayout(), true);
+
+function timelineStepLength(step) {
+  if (step.length_unit === "meter") return `${step.length_value} m`;
+  const secs = Number(step.length_value);
+  return `${step.length_value} s (${formatDuration(secs)})`;
+}
+
+function optionLabel(options, value) {
+  const found = options.find((option) => option[0] === value);
+  return found ? found[1] : humanize(value);
+}
+
+function timelineNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : String(value);
+}
+
+function timelineTargetText(step, draft, range) {
+  const unit = optionLabel(INTENSITY_METRIC_OPTIONS, draft.primary_intensity || null);
+  const formatRange = (min, max) => {
+    const lo = timelineNumber(min);
+    const hi = timelineNumber(max);
+    const text = lo === hi ? lo : `${lo}–${hi}`;
+    return draft.primary_intensity ? `${text} ${unit}` : text;
+  };
+  if (range && range.isDefault) return `${formatRange(range.min, range.max)} (zone-1 default on upload)`;
+  const target = step.target;
+  if (target && typeof target === "object") return formatRange(target.min, target.max);
+  if (["rest", "warmUp", "coolDown"].includes(step.intensity_class)) {
+    return draft.primary_intensity === "watt"
+      ? "None (zone-1 default on upload; not plotted without athlete FTP)"
+      : "None (zone-1 default on upload)";
+  }
+  return "None";
+}
+
+function timelineRow(label, value, extraClass) {
+  return h(
+    "div",
+    { class: extraClass ? `tooltip-row ${extraClass}` : "tooltip-row" },
+    h("span", { class: "tooltip-label", text: label }),
+    h("span", { text: value })
+  );
+}
+
+// Comma-separated for screen-reader labels; the tooltip passes " · ".
+function timelineStepSummary(entry, draft, axisMax, separator = ", ") {
+  const step = entry.step;
+  const range = timelineTargetRange(step, draft.primary_intensity || null);
+  const parts = [
+    optionLabel(INTENSITY_CLASS_OPTIONS, step.intensity_class || "other"),
+    timelineStepLength(step),
+    timelineTargetText(step, draft, range)
+  ];
+  if (range && axisMax && range.max > axisMax) parts.push("off\u2011scale");
+  return parts.join(separator);
+}
+
+// Sum of the plotted entries in the cluster, in the chart's width unit. When the
+// plotting cap cuts a repeat short this is the plotted part, not the full repeat.
+function timelineClusterTotalText(entries, basis) {
+  if (basis.kind === "mixed") return null;
+  const total = entries.reduce((sum, entry) => sum + stepTimelineWeight(entry.step, basis), 0);
+  if (basis.kind === "distance") return formatDistanceExact(total);
+  const converted = basis.estimated && entries.some((entry) => entry.step.length_unit === "meter");
+  return `${converted ? "≈ " : ""}${Math.round(total)} s (${formatDuration(total)})`;
+}
+
+// True when the plotting cap cut this repeat short (its pattern size comes from the block).
+function timelineClusterPartial(entries, draft) {
+  const first = entries[0];
+  if (first.repetition === null) return false;
+  const block = draft && Array.isArray(draft.blocks) ? draft.blocks[first.blockIndex] : null;
+  const patternSize = block && Array.isArray(block.steps) ? block.steps.length : 0;
+  return entries.length !== patternSize * first.repetitions;
+}
+
+function timelineMoreRow(count, noun) {
+  return h("div", { class: "tooltip-more", text: `+${count} more ${noun}${count === 1 ? "" : "s"}` });
+}
+
+function timelineClusterDetails(entries, draft, axisMax, basis, stepCap = TIMELINE_TOOLTIP_MAX_STEPS) {
+  const first = entries[0];
+  const pattern = entries.filter((entry) => entry.repetition === first.repetition);
+  const block = draft && Array.isArray(draft.blocks) ? draft.blocks[first.blockIndex] : null;
+  const patternSize =
+    first.repetition !== null && block && Array.isArray(block.steps) ? block.steps.length : pattern.length;
+  const rows = [
+    first.repetition === null
+      ? timelineRow("Short steps", String(pattern.length))
+      : timelineRow(
+          "Repeat",
+          `${first.repetitions} × ${patternSize} step${patternSize === 1 ? "" : "s"}${
+            timelineClusterPartial(entries, draft) ? " (partly plotted)" : ""
+          }`
+        )
+  ];
+  const totalText = timelineClusterTotalText(entries, basis);
+  if (totalText) rows.push(timelineRow("Total", totalText));
+  for (const entry of pattern.slice(0, stepCap)) {
+    rows.push(
+      h(
+        "div",
+        { class: "tooltip-cluster-step" },
+        h("span", { class: "tooltip-cluster-name", text: entry.step.name || "Unnamed step" }),
+        h("span", { class: "tooltip-cluster-summary", text: timelineStepSummary(entry, draft, axisMax, " · ") })
+      )
+    );
+  }
+  if (pattern.length > stepCap) rows.push(timelineMoreRow(pattern.length - stepCap, "step"));
+  return rows;
+}
+
+// Name plus position, so duplicate or empty names stay distinguishable.
+function timelineIssueSubject(draft, path) {
+  const match = /^blocks\[(\d+)\](?:\.steps\[(\d+)\])?/.exec(path);
+  const block = match && draft && Array.isArray(draft.blocks) ? draft.blocks[Number(match[1])] : null;
+  if (!block) return path;
+  const blockNumber = Number(match[1]) + 1;
+  if (block.type === "repeat" && match[2] === undefined) return `Repeat block ${blockNumber}`;
+  const isRepeatStep = block.type === "repeat";
+  const step = isRepeatStep ? (block.steps || [])[Number(match[2])] : block;
+  const name = step && step.name ? step.name : "Unnamed step";
+  return isRepeatStep
+    ? `${name} (block ${blockNumber}, step ${Number(match[2]) + 1})`
+    : `${name} (block ${blockNumber})`;
+}
+
+function timelineIssueTexts(draft, paths) {
+  const issues =
+    state.analysis && !analysisPathsStale && Array.isArray(state.analysis.issues) ? state.analysis.issues : [];
+  return issues
+    .filter((issue) => issue && issue.path && paths.some((path) => pathOverlaps(issue.path, path)))
+    .map((issue) => `${timelineIssueSubject(draft, issue.path)}: ${issue.message || "invalid"}`);
+}
+
+function timelineIssueRows(draft, paths, cap = TIMELINE_TOOLTIP_MAX_ISSUES) {
+  const texts = timelineIssueTexts(draft, paths);
+  const rows = texts
+    .slice(0, cap)
+    .map((text, index) => timelineRow("Issue", text, index === 0 ? "tooltip-issue tooltip-issue-first" : "tooltip-issue"));
+  if (texts.length > cap) rows.push(timelineMoreRow(texts.length - cap, "issue"));
+  return rows;
+}
+
+function timelineStepDetails(entry, draft, axisMax) {
+  const step = entry.step;
+  const range = timelineTargetRange(step, draft.primary_intensity || null);
+  const row = timelineRow;
+  const block = draft && Array.isArray(draft.blocks) ? draft.blocks[entry.blockIndex] : null;
+  const blockLabel = `${block && block.type === "repeat" ? "Repeat block" : "Step block"} ${entry.blockIndex + 1}`;
+  const rows = [
+    row("Step", step.name || "Unnamed step"),
+    row("Block", blockLabel),
+    row("Class", optionLabel(INTENSITY_CLASS_OPTIONS, step.intensity_class || "other")),
+    row("Length", timelineStepLength(step) + (step.open_duration ? " · Open duration" : ""))
+  ];
+  if (entry.repetition !== null) rows.push(row("Repetition", `${entry.repetition} of ${entry.repetitions}`));
+  rows.push(row("Target", timelineTargetText(step, draft, range)));
+  if (step.cadence && typeof step.cadence === "object") {
+    const cadLo = timelineNumber(step.cadence.min);
+    const cadHi = timelineNumber(step.cadence.max);
+    rows.push(row("Cadence", `${cadLo === cadHi ? cadLo : `${cadLo}–${cadHi}`} per min`));
+  }
+  if (step.recovery_kind) {
+    rows.push(row("Recovery kind", step.recovery_kind.charAt(0).toUpperCase() + step.recovery_kind.slice(1)));
+  }
+  if (step.is_default_recovery) rows.push(row("Default recovery", "Yes"));
+  if (range && axisMax && range.max > axisMax) {
+    rows.push(row("Display", `Off-scale (above ${timelineNumber(axisMax)} on the chart)`));
+  }
+  return rows;
+}
+
+function renderWorkoutTimeline(draft) {
+  hideWorkoutTooltip();
+  timelineRelayout = null;
+  timelineRefreshTooltip = null;
+  timelineResizeTooltip = null;
+  const heading = h("h3", { class: "timeline-heading", text: "Workout timeline" });
+  const entries = draftTimelineSteps(draft);
+  if (entries.length === 0) {
+    return h(
+      "section",
+      { id: "workout-timeline", class: "workout-timeline", "aria-label": "Workout steps" },
+      heading,
+      h("p", { class: "muted", text: "No steps yet." })
+    );
+  }
+
+  const tooltip = h("div", { class: "timeline-tooltip", role: "tooltip", hidden: true });
+  document.body.appendChild(tooltip);
+  const placeTooltip = (clientX, clientY, anchorRect) => {
+    // Measure from the origin so the previous position cannot squeeze the width.
+    tooltip.style.left = "0px";
+    tooltip.style.top = "0px";
+    const width = tooltip.offsetWidth;
+    const height = tooltip.offsetHeight;
+    let left;
+    let top;
+    if (anchorRect) {
+      // Keyboard focus: keep the plot and axis readable by going under the whole
+      // panel, else under the chart (covering only legend/caption), else beside the
+      // segment, else above the chart.
+      const chartRect = svg.parentElement.getBoundingClientRect();
+      const panelRect = svg.closest(".workout-timeline").getBoundingClientRect();
+      const panelBelow = panelRect.bottom + 8;
+      const chartBelow = chartRect.bottom + 8;
+      const fitsRight = anchorRect.right + 8 + width <= window.innerWidth - 8;
+      const fitsLeft = anchorRect.left - 8 - width >= 8;
+      if (panelBelow + height <= window.innerHeight - 8) {
+        left = anchorRect.left;
+        top = panelBelow;
+      } else if (chartBelow + height <= window.innerHeight - 8) {
+        left = anchorRect.left;
+        top = chartBelow;
+      } else if (fitsRight || fitsLeft) {
+        left = fitsRight ? anchorRect.right + 8 : anchorRect.left - width - 8;
+        top = anchorRect.top;
+      } else {
+        left = anchorRect.left;
+        top = chartRect.top - height - 8;
+      }
+    } else {
+      // Pointer: flip to the other side of the cursor before clamping so the
+      // tooltip does not slide over the segment being inspected.
+      left = clientX + 14;
+      if (left + width > window.innerWidth - 8) left = clientX - width - 14;
+      top = clientY + 16;
+      if (top + height > window.innerHeight - 8) top = clientY - height - 12;
+    }
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    top = Math.max(8, Math.min(top, window.innerHeight - height - 8));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  };
+
+  const basis = timelineBasis(entries);
+  let weights = entries.map((entry) => stepTimelineWeight(entry.step, basis));
+  let total = weights.reduce((sum, w) => sum + w, 0);
+  // Incomparable or unset lengths: equal widths, and no time/distance total or axis.
+  const equalWidths = !(total > 0);
+  if (equalWidths) {
+    weights = entries.map(() => 1);
+    total = entries.length;
+  }
+  const hasAxis = !equalWidths && basis.kind !== "mixed";
+  const stepCount = draftTimelineStepCount(draft);
+  // Pointer targets are sized in rendered pixels, so convert via the editor width.
+  const host = document.getElementById("draft-editor");
+  const chartPx = Math.max(240, (host && host.clientWidth ? host.clientWidth : 720) - 84);
+  const clusterWidth = (TIMELINE_VIEW_WIDTH * TIMELINE_HIT_PX) / chartPx;
+  const { axisMax, clipped } = timelineIntensityScale(entries, draft);
+  // The overflow lane is only reserved when something is off-scale.
+  const plotTop = clipped ? TIMELINE_PLOT_TOP : TIMELINE_LANE_TOP;
+  const plotHeight = TIMELINE_PLOT_BOTTOM - plotTop;
+  const yOf = (value) => TIMELINE_PLOT_BOTTOM - (Math.min(value, axisMax) / axisMax) * plotHeight;
+  const svg = svgEl("svg", {
+    viewBox: `0 0 ${TIMELINE_VIEW_WIDTH} ${TIMELINE_VIEW_HEIGHT}`,
+    preserveAspectRatio: "none",
+    role: "list",
+    "aria-label": "Workout timeline",
+    "aria-describedby": "timeline-keyboard-hint"
+  });
+  // No scale, no gridlines: the empty state keeps the box height, baseline and time axis only.
+  for (const y of axisMax ? [plotTop, (plotTop + TIMELINE_PLOT_BOTTOM) / 2, TIMELINE_PLOT_BOTTOM] : [TIMELINE_PLOT_BOTTOM]) {
+    svg.appendChild(
+      svgEl("line", { class: "timeline-grid-line", x1: 0, x2: TIMELINE_VIEW_WIDTH, y1: y, y2: y })
+    );
+  }
+  // Widths are strictly proportional so the time axis is honest; thin steps get a
+  // wider hit column instead of a wider band.
+  const widths = weights.map((w) => (w / total) * TIMELINE_VIEW_WIDTH);
+  // Repeats whose steps are too narrow to point at, and runs of adjacent narrow
+  // standalone steps, become one hover/focus target.
+  const units = [];
+  const xs = [];
+  let cursor = 0;
+  entries.forEach((entry, index) => {
+    const prev = units[units.length - 1];
+    const x = cursor;
+    xs.push(x);
+    cursor += widths[index];
+    const repeated = entry.repetition !== null;
+    const joinsRepeat = repeated && prev && prev.repeated && prev.blockIndex === entry.blockIndex;
+    const joinsNarrowRun =
+      !repeated &&
+      prev &&
+      !prev.repeated &&
+      widths[index] < clusterWidth &&
+      widths[prev.indices[prev.indices.length - 1]] < clusterWidth;
+    if (joinsRepeat || joinsNarrowRun) {
+      prev.indices.push(index);
+      prev.width += widths[index];
+      return;
+    }
+    units.push({ blockIndex: entry.blockIndex, repeated, indices: [index], x, width: widths[index] });
+  });
+  for (const unit of units) {
+    unit.cluster = unit.repeated
+      ? unit.indices.some((i) => widths[i] < clusterWidth)
+      : unit.indices.length > 1;
+  }
+  const hitGroups = [];
+  const showers = new Map();
+  let descIndex = 0;
+  // Escape hides the keyboard tooltip until focus moves; lastShown re-renders the
+  // open tooltip when analysis results change underneath it.
+  let dismissed = false;
+  let hiddenByScroll = false;
+  let lastShown = null;
+  // How the open tooltip is anchored: scroll re-anchors only keyboard tooltips, and
+  // refreshes re-render pointer tooltips at the latest pointer position.
+  let anchorMode = null;
+  let anchorGroup = null;
+  const pointer = { x: 0, y: 0 };
+  const overlayRects = [];
+  const buildBand = (group, entry, trueX, trueWidth) => {
+    const step = entry.step;
+    const cls = step.intensity_class || "other";
+    const range = axisMax ? timelineTargetRange(step, draft.primary_intensity || null) : null;
+    const width = Math.max(trueWidth, TIMELINE_MIN_BAND_WIDTH);
+    const x = Math.min(Math.max(trueX + trueWidth / 2 - width / 2, 0), TIMELINE_VIEW_WIDTH - width);
+    if (!range) {
+      // Targetless: a neutral outline just above the baseline, inset from the
+      // issue/focus outlines so it stays readable beneath them.
+      const inset = width > 8 ? 2 : 0;
+      group.appendChild(
+        svgEl("rect", {
+          class: "timeline-blank",
+          x: (x + inset).toFixed(2),
+          y: TIMELINE_PLOT_BOTTOM - TIMELINE_BLANK_HEIGHT - 4,
+          width: Math.max(width - 2 * inset, 1).toFixed(2),
+          height: TIMELINE_BLANK_HEIGHT,
+          rx: 1
+        })
+      );
+      return;
+    }
+    const offScale = range.max > axisMax;
+    let bandY;
+    let bandHeight;
+    if (offScale) {
+      const bottom = range.min >= axisMax ? plotTop : yOf(range.min);
+      bandY = TIMELINE_OVERFLOW_CAP_Y - 1.5;
+      bandHeight = bottom - bandY;
+    } else if (range.max > range.min) {
+      bandHeight = Math.max(TIMELINE_MIN_BAND, yOf(range.min) - yOf(range.max));
+      bandY = Math.min(yOf(range.max), TIMELINE_PLOT_BOTTOM - bandHeight);
+    } else {
+      bandHeight = TIMELINE_MIN_BAND;
+      bandY = Math.min(
+        Math.max(yOf(range.max) - bandHeight / 2, plotTop),
+        TIMELINE_PLOT_BOTTOM - bandHeight
+      );
+    }
+    group.appendChild(
+      svgEl("rect", {
+        class: `timeline-band timeline-segment-${cls}${range.isDefault ? " timeline-band-default" : ""}`,
+        x: x.toFixed(2),
+        y: bandY.toFixed(2),
+        width: width.toFixed(2),
+        height: bandHeight.toFixed(2),
+        rx: 1
+      })
+    );
+    if (offScale) {
+      group.appendChild(
+        svgEl("line", {
+          class: "timeline-overflow",
+          x1: x.toFixed(2),
+          x2: (x + width).toFixed(2),
+          y1: TIMELINE_OVERFLOW_CAP_Y,
+          y2: TIMELINE_OVERFLOW_CAP_Y
+        })
+      );
+    }
+  };
+  const allParts = [];
+  for (const unit of units) {
+    if (unit.cluster) {
+      allParts.push({ indices: unit.indices, x: unit.x, width: unit.width, cluster: true });
+    } else {
+      for (const i of unit.indices) allParts.push({ indices: [i], x: xs[i], width: widths[i], cluster: false });
+    }
+  }
+  // Narrow targets get a wider hit column centred on them. Segments stay in
+  // chronological DOM order (screen readers), so overlaps are resolved by
+  // trimming the neighbour's hit interval instead of by paint order.
+  for (const part of allParts) {
+    const hitWidth = Math.max(part.width, clusterWidth);
+    part.narrow = part.width < clusterWidth;
+    part.hit0 = Math.min(Math.max(part.x + part.width / 2 - hitWidth / 2, 0), TIMELINE_VIEW_WIDTH - hitWidth);
+    part.hit1 = part.hit0 + hitWidth;
+  }
+  for (let i = 0; i + 1 < allParts.length; i += 1) {
+    const a = allParts[i];
+    const b = allParts[i + 1];
+    if (a.hit1 <= b.hit0) continue;
+    if (a.narrow && b.narrow) {
+      a.hit1 = b.x;
+      b.hit0 = b.x;
+    } else if (a.narrow) {
+      b.hit0 = a.hit1;
+    } else {
+      a.hit1 = b.hit0;
+    }
+  }
+  // Independent trimming of both sides can invert a crowded part's interval; such a part
+  // falls back to its own bounds so every step stays reachable.
+  for (const part of allParts) {
+    if (part.hit1 - part.hit0 < 1) {
+      part.hit0 = part.x;
+      part.hit1 = part.x + Math.max(part.width, 1);
+    }
+  }
+  for (const part of allParts) {
+    const unitEntries = part.indices.map((i) => entries[i]);
+    const entry = unitEntries[0];
+    const step = entry.step;
+    const patternEntries = unitEntries.filter((e) => e.repetition === entry.repetition);
+    const label = part.cluster
+      ? `${entry.repetition !== null ? `${entry.repetitions} repetitions of` : `${unitEntries.length} short steps:`} ${patternEntries
+          .map((e) => `${e.step.name || "Unnamed step"} (${timelineStepSummary(e, draft, axisMax)})`)
+          .join(", ")}`
+      : `${step.name || "Unnamed step"}, ${timelineStepSummary(entry, draft, axisMax)}${
+          entry.repetition !== null ? `, repetition ${entry.repetition} of ${entry.repetitions}` : ""
+        }`;
+    const issuePaths = unitEntries.map((e) => e.path);
+    if (part.cluster && entry.repetition !== null) issuePaths.push(`blocks[${entry.blockIndex}]`);
+    const descId = `timeline-desc-${descIndex}`;
+    descIndex += 1;
+    const group = svgEl("g", {
+      class: "timeline-segment",
+      "data-path": part.cluster ? `blocks[${entry.blockIndex}]` : entry.path,
+      "data-paths": part.cluster
+        ? entry.repetition !== null
+          ? `blocks[${entry.blockIndex}]`
+          : unitEntries.map((e) => e.path).join(" ")
+        : null,
+      "data-label": label,
+      "data-key": `${entry.path}#${entry.repetition === null ? 0 : entry.repetition}`,
+      "data-keys": unitEntries.map((e) => `${e.path}#${e.repetition === null ? 0 : e.repetition}`).join(" "),
+      tabindex: "-1",
+      role: "listitem",
+      "aria-label": label,
+      "aria-describedby": descId
+    });
+    // Cluster total and named issues for assistive tech; refreshed when analysis lands.
+    const descNode = svgEl("desc", { id: descId });
+    group.appendChild(descNode);
+    group.updateDescription = () => {
+      const bits = [];
+      const totalText = part.cluster ? timelineClusterTotalText(unitEntries, basis) : null;
+      if (totalText) bits.push(`Total ${totalText}${timelineClusterPartial(unitEntries, draft) ? ", partly plotted" : ""}`);
+      for (const text of timelineIssueTexts(draft, issuePaths)) bits.push(`Issue: ${text}`);
+      descNode.textContent = bits.join(". ");
+    };
+    group.updateDescription();
+    // The hit lane spans the full plot height whether or not the overflow lane is drawn.
+    const hitTop = TIMELINE_LANE_TOP;
+    const hitGeometry = {
+      x: part.hit0.toFixed(2),
+      y: hitTop,
+      width: (part.hit1 - part.hit0).toFixed(2),
+      height: TIMELINE_PLOT_BOTTOM - hitTop
+    };
+    // Outlines follow the part's own bounds (not the hit interval trimmed by
+    // neighbours). Wide parts are outlined just outside so edge bands stay visible;
+    // thin parts get a ~6 px ring centred on them.
+    // A wide part does not spill its outline into a thin neighbour (whose bands it
+    // would cover); it is inflated only on sides that border another wide part or the chart edge.
+    const pxUnit = TIMELINE_VIEW_WIDTH / chartPx;
+    const partIndex = allParts.indexOf(part);
+    const inflateLeft = allParts[partIndex - 1] && allParts[partIndex - 1].narrow ? 0 : pxUnit;
+    const inflateRight = allParts[partIndex + 1] && allParts[partIndex + 1].narrow ? 0 : pxUnit;
+    const outlineWidth = part.narrow
+      ? Math.max(part.width, 6 * pxUnit)
+      : part.width + inflateLeft + inflateRight;
+    const outlineX = part.narrow
+      ? Math.min(Math.max(part.x + part.width / 2 - outlineWidth / 2, 0), TIMELINE_VIEW_WIDTH - outlineWidth)
+      : part.x - inflateLeft;
+    const outlineGeometry = Object.assign({}, hitGeometry, {
+      x: outlineX.toFixed(2),
+      width: outlineWidth.toFixed(2)
+    });
+    group.appendChild(svgEl("rect", Object.assign({ class: "timeline-hit-area" }, hitGeometry)));
+    for (const i of part.indices) buildBand(group, entries[i], xs[i], widths[i]);
+    // Issue and focus outlines live in a final overlay (below) so no later band paints
+    // over them, and focus is a separate layer from the validation outline.
+    const outlineRect = svgEl("rect", Object.assign({ class: "timeline-outline" }, outlineGeometry));
+    const focusRect = svgEl(
+      "rect",
+      Object.assign({ class: "timeline-focus-ring" }, outlineGeometry, {
+        x: (outlineX - 2.5 * pxUnit).toFixed(2),
+        y: hitTop - 3,
+        width: (outlineWidth + 5 * pxUnit).toFixed(2),
+        height: TIMELINE_PLOT_BOTTOM - hitTop + 6
+      })
+    );
+    overlayRects.push(outlineRect, focusRect);
+    group.outlineRect = outlineRect;
+
+    const show = (event, anchorRect) => {
+      const paint = (stepCap, issueCap, withHint) => {
+        const rows = part.cluster
+          ? timelineClusterDetails(unitEntries, draft, axisMax, basis, stepCap)
+          : timelineStepDetails(entry, draft, axisMax);
+        rows.push(...timelineIssueRows(draft, issuePaths, issueCap));
+        if (anchorRect && withHint) {
+          rows.push(h("div", { class: "tooltip-hint", text: "←/→ move between segments · Home/End first/last · Esc closes" }));
+        }
+        tooltip.style.left = "0px";
+        tooltip.style.top = "0px";
+        tooltip.replaceChildren(...rows);
+        tooltip.hidden = false;
+      };
+      // Shed detail explicitly ("+N more") instead of clipping it: steps first,
+      // then the key hint, then issues (never below one).
+      const limit = window.innerHeight - 16;
+      let stepCap = TIMELINE_TOOLTIP_MAX_STEPS;
+      let issueCap = TIMELINE_TOOLTIP_MAX_ISSUES;
+      paint(stepCap, issueCap, true);
+      // scrollHeight, not offsetHeight: CSS caps the box, the content height is what must fit.
+      while (part.cluster && tooltip.scrollHeight > limit && stepCap > 1) {
+        stepCap -= 1;
+        paint(stepCap, issueCap, true);
+      }
+      if (tooltip.scrollHeight > limit) paint(stepCap, issueCap, false);
+      while (tooltip.scrollHeight > limit && issueCap > 1) {
+        issueCap -= 1;
+        paint(stepCap, issueCap, false);
+      }
+      anchorMode = anchorRect ? "keyboard" : "pointer";
+      anchorGroup = group;
+      if (event) {
+        pointer.x = event.clientX;
+        pointer.y = event.clientY;
+      }
+      lastShown = () =>
+        anchorRect
+          ? show(null, group.getBoundingClientRect())
+          : show({ clientX: pointer.x, clientY: pointer.y }, null);
+      placeTooltip(pointer.x, pointer.y, anchorRect);
+    };
+    showers.set(group, show);
+    group.addEventListener("mouseenter", (event) => show(event, null));
+    group.addEventListener("mousemove", (event) => {
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      // Keyboard navigation may have replaced the tooltip since mouseenter.
+      if (anchorGroup !== group || anchorMode !== "pointer") show(event, null);
+      else placeTooltip(event.clientX, event.clientY, null);
+    });
+    group.addEventListener("mouseleave", () => {
+      // Leaving a hovered segment must not dismiss the keyboard-focused segment's details.
+      const active = document.activeElement;
+      const focusedShow = showers.get(active);
+      if (focusedShow && !dismissed && active.matches(":focus-visible")) {
+        focusedShow(null, active.getBoundingClientRect());
+      } else {
+        tooltip.hidden = true;
+      }
+    });
+    group.addEventListener("focus", () => {
+      dismissed =
+        timelineRestoringFocus &&
+        (group.getAttribute("data-keys") || "").split(" ").includes(timelineDismissedKey);
+      if (!timelineRestoringFocus) timelineFocusKey = group.getAttribute("data-key");
+      if (!dismissed) timelineDismissedKey = null;
+      for (const other of hitGroups) other.setAttribute("tabindex", other === group ? "0" : "-1");
+      if (group.matches(":focus-visible")) {
+        focusRect.classList.add("focus");
+        const rect = group.getBoundingClientRect();
+        if (!dismissed && timelineRestoringFocus && (rect.bottom < 0 || rect.top > window.innerHeight)) {
+          // Restored while scrolled away: stay hidden until the segment returns to view.
+          anchorMode = "keyboard";
+          anchorGroup = group;
+          hiddenByScroll = true;
+        } else if (!dismissed) {
+          show(null, rect);
+        }
+      }
+    });
+    group.addEventListener("blur", () => {
+      focusRect.classList.remove("focus");
+      tooltip.hidden = true;
+      // Clear the anchor so the next pointer movement over a segment shows its tooltip again.
+      anchorMode = null;
+      anchorGroup = null;
+    });
+    hitGroups.push(group);
+    svg.appendChild(group);
+  }
+  const overlay = svgEl("g", { class: "timeline-overlay", "aria-hidden": "true" });
+  overlay.append(...overlayRects);
+  svg.appendChild(overlay);
+  timelineRelayout = () => {
+    if (dismissed || anchorMode !== "keyboard" || !anchorGroup) return;
+    if (tooltip.hidden && !hiddenByScroll) return;
+    const rect = anchorGroup.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > window.innerHeight) {
+      tooltip.hidden = true;
+      hiddenByScroll = true;
+    } else {
+      hiddenByScroll = false;
+      showers.get(anchorGroup)(null, rect);
+    }
+  };
+  timelineRefreshTooltip = () => {
+    if (!tooltip.hidden && lastShown) lastShown();
+  };
+  // Pointer tooltips would sit at stale coordinates after a resize; a keyboard tooltip
+  // is re-anchored to its (moved) segment unless Escape dismissed it.
+  timelineResizeTooltip = () => {
+    if (anchorMode === "keyboard" && !dismissed && anchorGroup) {
+      // Same visibility decision as scrolling: hide when off screen, restore when back.
+      timelineRelayout();
+      return;
+    }
+    if (tooltip.hidden) return;
+    {
+      tooltip.hidden = true;
+      // Drop a stale pointer anchor so the next movement over a segment shows it again.
+      if (anchorMode === "pointer") {
+        anchorMode = null;
+        anchorGroup = null;
+      }
+    }
+  };
+  hitGroups[0].setAttribute("tabindex", "0");
+  svg.addEventListener("keydown", (event) => {
+    const current = hitGroups.indexOf(document.activeElement);
+    if (current < 0) return;
+    if (event.key === "Escape") {
+      dismissed = true;
+      timelineDismissedKey = timelineFocusKey;
+      tooltip.hidden = true;
+      return;
+    }
+    let next = current;
+    if (event.key === "ArrowRight") next = Math.min(hitGroups.length - 1, current + 1);
+    else if (event.key === "ArrowLeft") next = Math.max(0, current - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = hitGroups.length - 1;
+    else return;
+    event.preventDefault();
+    hitGroups[next].focus();
+  });
+
+  const axis = h("div", { class: "timeline-axis", "aria-hidden": "true" });
+  const children = [heading];
+  const unitLabel = optionLabel(INTENSITY_METRIC_OPTIONS, draft.primary_intensity || null);
+  if (draft.primary_intensity) {
+    heading.append(h("span", { class: "timeline-unit", text: ` · ${unitLabel}` }));
+  }
+  // Under 4 s the quarter ticks would round to repeated labels, so show tenths of a second.
+  const formatTime =
+    total < 4
+      ? (value) => `${Math.round(value * 10) / 10} s`
+      : Math.round(total) >= 3600
+        ? formatHms
+        : formatMmSs;
+  // One unit for the whole distance axis (exact metres stay in the tooltips).
+  const formatTick =
+    basis.kind === "distance"
+      ? (value) =>
+          total >= 1000
+            ? `${Math.round(value / 10) / 100} km`
+            : total < 4
+              ? `${Math.round(value * 10) / 10} m`
+              : `${Math.round(value)} m`
+      : formatTime;
+  let durationText;
+  if (stepCount > entries.length) durationText = ` · First ${entries.length} of ${stepCount} steps`;
+  else if (equalWidths) durationText = " · No step lengths set";
+  else if (basis.kind === "mixed") durationText = " · Mixed time and distance";
+  else if (basis.kind === "time") durationText = ` · Total ${formatDuration(total)}${basis.estimated ? " (est.)" : ""}`;
+  else durationText = ` · Total ${formatDistance(total)}`;
+  heading.append(h("span", { class: "timeline-unit timeline-duration", text: durationText }));
+  children.push(
+    h("p", {
+      id: "timeline-keyboard-hint",
+      class: "sr-only",
+      text:
+        "Use left and right arrow keys to move between segments. Narrow repeats and adjacent short steps may be grouped into one segment. Home and End jump to the first and last segment. Escape closes the details."
+    })
+  );
+  let emptyNote = null;
+  const axisLabel = (cls, top, text) => {
+    const node = h("span", { class: `timeline-axis-label ${cls}`, text });
+    if (top !== null) node.style.top = `${top}px`;
+    return node;
+  };
+  if (axisMax) {
+    axis.append(
+      axisLabel("timeline-axis-top", plotTop, timelineNumber(axisMax)),
+      axisLabel("timeline-axis-mid", (plotTop + TIMELINE_PLOT_BOTTOM) / 2, timelineNumber(axisMax / 2)),
+      axisLabel("timeline-axis-bottom", TIMELINE_PLOT_BOTTOM, "0")
+    );
+    if (clipped) axis.append(axisLabel("timeline-axis-lane", null, `>${timelineNumber(axisMax)}`));
+  } else {
+    // Inside the fixed-height chart box, so the first target never shifts the editor.
+    emptyNote = h("p", { class: "muted timeline-empty-note", text: "No intensity targets to plot." });
+  }
+  const timeAxis = h("div", { class: "timeline-time-axis", "aria-hidden": "true" });
+  for (const fraction of hasAxis ? [0, 0.25, 0.5, 0.75, 1] : []) {
+    const label = h("span", { text: formatTick(total * fraction) });
+    label.style.left = `${fraction * 100}%`;
+    timeAxis.append(label);
+  }
+  children.push(h("div", { class: "timeline-chart" }, axis, svg, timeAxis, ...(emptyNote ? [emptyNote] : [])));
+  // Always rendered so the editor below does not move when clipping toggles.
+  let noteText = "";
+  if (clipped) {
+    const offScale = new Set();
+    let offScaleEntries = 0;
+    for (const entry of entries) {
+      const range = timelineTargetRange(entry.step, draft.primary_intensity || null);
+      if (range && range.max > axisMax) {
+        offScale.add(entry.path);
+        offScaleEntries += 1;
+      }
+    }
+    const n = offScale.size;
+    const limit = `${timelineNumber(axisMax)}${draft.primary_intensity ? ` ${unitLabel}` : ""}`;
+    const tail = "shown above the scale";
+    if (n === 1 && offScaleEntries > 1) {
+      noteText = `1 repeated step (×${offScaleEntries}) exceeds ${limit}; ${tail}.`;
+    } else if (n > 1 && offScaleEntries > n) {
+      noteText = `${n} steps (${offScaleEntries} including repetitions) exceed ${limit}; ${tail}.`;
+    } else {
+      noteText = `${n} step${n === 1 ? "" : "s"} exceed${n === 1 ? "s" : ""} ${limit}; ${tail}.`;
+    }
+  }
+  const noteNode = h("p", { class: `timeline-note${clipped ? "" : " timeline-note-empty"}`, text: noteText });
+  const legendClasses = [];
+  let hasDefault = false;
+  let hasBlank = false;
+  for (const entry of entries) {
+    const cls = entry.step.intensity_class || "other";
+    if (!legendClasses.includes(cls)) legendClasses.push(cls);
+    const range = axisMax ? timelineTargetRange(entry.step, draft.primary_intensity || null) : null;
+    if (range && range.isDefault) hasDefault = true;
+    // A watt zone-1 default without athlete FTP is unplotted but not "no target".
+    const pendingDefault =
+      draft.primary_intensity === "watt" &&
+      !entry.step.target &&
+      ["rest", "warmUp", "coolDown"].includes(entry.step.intensity_class);
+    if (!range && !pendingDefault) hasBlank = true;
+  }
+  const legend = h("div", { class: "timeline-legend", "aria-hidden": "true" });
+  for (const cls of legendClasses) {
+    legend.append(
+      h(
+        "span",
+        { class: "timeline-legend-item" },
+        h("span", { class: `timeline-legend-swatch timeline-segment-${cls}` }),
+        optionLabel(INTENSITY_CLASS_OPTIONS, cls)
+      )
+    );
+  }
+  // State keys always occupy their own row (hidden when unused), so editing the last
+  // default/blank target never changes the legend's height and unused keys leave no gaps
+  // between the class keys.
+  const stateRow = h("div", { class: "timeline-legend-states" });
+  legend.append(stateRow);
+  {
+    stateRow.append(
+      h(
+        "span",
+        { class: `timeline-legend-item timeline-legend-state${hasDefault ? "" : " is-off"}` },
+        h(
+          "span",
+          { class: "timeline-legend-default-pair" },
+          h("span", { class: "timeline-legend-swatch timeline-legend-chip" }),
+          h("span", { class: "timeline-legend-swatch timeline-legend-chip timeline-legend-default" })
+        ),
+        "Faded = zone-1 default on upload"
+      )
+    );
+  }
+  {
+    stateRow.append(
+      h(
+        "span",
+        { class: `timeline-legend-item timeline-legend-state${hasBlank ? "" : " is-off"}` },
+        h("span", { class: "timeline-legend-swatch timeline-legend-blank" }),
+        "Blank = no target"
+      )
+    );
+  }
+  // Shown by applyIssueHighlights while the draft has validation issues.
+  stateRow.append(
+    h(
+      "span",
+      { class: "timeline-legend-item timeline-legend-state timeline-legend-issue is-off" },
+      h("span", { class: "timeline-legend-swatch timeline-legend-issue-swatch" }),
+      "Validation issue"
+    )
+  );
+  // The caption is reserved below the legend so the legend stays attached to the chart.
+  children.push(legend, noteNode);
+
+  return h(
+    "section",
+    { id: "workout-timeline", class: "workout-timeline", "aria-label": "Workout steps" },
+    ...children
+  );
+}
+
+function refreshWorkoutTimeline() {
+  hideWorkoutTooltip();
+  const existing = document.getElementById("workout-timeline");
+  if (!existing || !state.draft) return;
+  // A resize re-renders the timeline; keep keyboard focus on the same segment.
+  const active = document.activeElement;
+  const focusKey =
+    active && active.classList && active.classList.contains("timeline-segment") ? timelineFocusKey : null;
+  existing.replaceWith(renderWorkoutTimeline(state.draft));
+  applyIssueHighlights();
+  if (focusKey) {
+    // The focused entry may now sit inside a grouped segment, so match any of its keys.
+    const next = [...document.querySelectorAll(".timeline-segment")].find((node) =>
+      (node.getAttribute("data-keys") || "").split(" ").includes(focusKey)
+    );
+    if (next) {
+      timelineRestoringFocus = true;
+      next.focus({ preventScroll: true });
+      timelineRestoringFocus = false;
+    }
+  }
 }
 
 function allStepsOf(draft) {
@@ -602,25 +1809,82 @@ function renderTp() {
   const statusEl = document.getElementById("tp-status");
   const signInBtn = document.getElementById("tp-sign-in");
   const signOutBtn = document.getElementById("tp-sign-out");
+  const retryBtn = document.getElementById("tp-retry");
+  const actions = document.getElementById("tp-actions");
+  const busyHint = document.getElementById("tp-busy-hint");
+  const failed = Boolean(state.tp.failed) && state.tp.loaded && !state.tp.busy;
   if (state.tp.busy) {
     statusEl.textContent = "Working…";
   } else if (!state.tp.loaded) {
     statusEl.textContent = "Checking…";
+  } else if (failed) {
+    statusEl.textContent = "Couldn't check";
   } else if (state.tp.signedIn) {
     const count = state.tp.athletes.length;
     statusEl.textContent = `Signed in (${count} athlete${count === 1 ? "" : "s"})`;
   } else {
     statusEl.textContent = "Not signed in";
   }
-  signInBtn.disabled = state.tp.busy || state.tp.signedIn;
+  statusEl.className = failed
+    ? "badge badge-default"
+    : state.tp.loaded && state.tp.signedIn && !state.tp.busy
+      ? "badge badge-ok"
+      : "badge";
+  signInBtn.disabled = state.tp.busy || state.tp.signedIn || !state.tp.loaded || failed;
   signOutBtn.disabled = state.tp.busy || !state.tp.signedIn;
+  signInBtn.classList.toggle("hidden", state.tp.signedIn || !state.tp.loaded || failed);
+  signOutBtn.classList.toggle("hidden", !state.tp.signedIn || !state.tp.loaded || failed);
+  if (actions) actions.classList.toggle("hidden", !state.tp.loaded);
+  if (retryBtn) {
+    retryBtn.classList.toggle("hidden", !failed);
+    retryBtn.disabled = state.tp.busy;
+  }
+  if (busyHint) busyHint.classList.toggle("hidden", !(state.tp.busy && !state.tp.signedIn));
   setText("tp-error", state.tpError || "");
+}
+
+let tpResyncInFlight = false;
+
+function isTpAuthError(error) {
+  return Boolean(
+    error &&
+      typeof error === "object" &&
+      (error.kind === "credential_expired" || error.kind === "training_peaks_signed_out")
+  );
+}
+
+function isModelAuthError(error) {
+  if (!error || typeof error !== "object") return false;
+  return error.kind === "model_signed_out" || error.kind === "oauth";
+}
+
+async function resyncAuthAfter(error) {
+  if (!error || typeof error !== "object") return;
+  if (isTpAuthError(error)) {
+    if (tpResyncInFlight) return;
+    tpResyncInFlight = true;
+    try {
+      await loadTpStatus();
+      renderTp();
+      renderAthlete();
+      updateUploadState();
+      renderUpload();
+    } finally {
+      tpResyncInFlight = false;
+    }
+    return;
+  }
+  if (isModelAuthError(error)) {
+    await refreshModelStatus();
+  }
 }
 
 async function loadTpStatus() {
   try {
     const roster = await invokeCore("trainingpeaks_status", {});
     state.tp.loaded = true;
+    state.tp.failed = false;
+    state.tpError = null;
     if (Array.isArray(roster)) {
       state.tp.signedIn = true;
       state.tp.athletes = roster;
@@ -638,6 +1902,7 @@ async function loadTpStatus() {
     }
   } catch (error) {
     state.tp.loaded = true;
+    state.tp.failed = true;
     state.tp.signedIn = false;
     state.tp.athletes = [];
     state.tpError = formatError(error);
@@ -649,14 +1914,35 @@ async function loadTpStatus() {
   renderUpload();
 }
 
+async function onTpRetry() {
+  if (state.tp.busy) return;
+  const fromButton = document.activeElement === document.getElementById("tp-retry");
+  state.tp.loaded = false;
+  state.tp.failed = false;
+  renderTp();
+  await loadTpStatus();
+  if (fromButton) {
+    const target = state.tp.failed
+      ? document.getElementById("tp-retry")
+      : state.tp.signedIn
+        ? document.getElementById("tp-sign-out")
+        : document.getElementById("tp-sign-in");
+    if (target && !target.classList.contains("hidden")) target.focus();
+  }
+}
+
 async function onTpSignIn() {
   if (state.tp.busy) return;
+  const fromButton = document.activeElement === document.getElementById("tp-sign-in");
   state.tp.busy = true;
+  state.tp.failed = false;
   state.tpError = null;
   renderTp();
+  if (fromButton) document.getElementById("tp-status").focus();
   try {
     const roster = await invokeCore("trainingpeaks_sign_in", {});
     state.tp.loaded = true;
+    state.tp.failed = false;
     state.tp.signedIn = true;
     state.tp.athletes = Array.isArray(roster) ? roster : [];
     const keepId =
@@ -668,21 +1954,35 @@ async function onTpSignIn() {
           : null;
     await setAthlete(keepId);
   } catch (error) {
-    state.tpError = formatError(error);
+    if (!isCancellationError(error)) {
+      state.tpError = formatError(error);
+    }
   } finally {
     state.tp.busy = false;
     renderTp();
     renderAthlete();
     updateUploadState();
     renderUpload();
+    const activeEl = document.activeElement;
+    const statusEl = document.getElementById("tp-status");
+    const focusLost = !activeEl || activeEl === document.body || activeEl === statusEl;
+    if (fromButton && focusLost) {
+      const next = state.tp.signedIn
+        ? document.getElementById("tp-sign-out")
+        : document.getElementById("tp-sign-in");
+      if (next && !next.classList.contains("hidden")) next.focus();
+    }
   }
 }
 
 async function onTpSignOut() {
   if (state.tp.busy) return;
+  const fromButton = document.activeElement === document.getElementById("tp-sign-out");
   state.tp.busy = true;
+  state.tp.failed = false;
   state.tpError = null;
   renderTp();
+  if (fromButton) document.getElementById("tp-status").focus();
   try {
     await invokeCore("trainingpeaks_sign_out", {});
     state.tp.signedIn = false;
@@ -690,24 +1990,39 @@ async function onTpSignOut() {
     state.athlete.pickedDates = {};
     await setAthlete(null);
   } catch (error) {
-    state.tpError = formatError(error);
+    if (!isCancellationError(error)) {
+      state.tpError = formatError(error);
+    }
   } finally {
     state.tp.busy = false;
     renderTp();
     renderAthlete();
     updateUploadState();
     renderUpload();
+    const activeEl = document.activeElement;
+    const statusEl = document.getElementById("tp-status");
+    const focusLost = !activeEl || activeEl === document.body || activeEl === statusEl;
+    if (fromButton && focusLost) {
+      const next = state.tp.signedIn
+        ? document.getElementById("tp-sign-out")
+        : document.getElementById("tp-sign-in");
+      if (next && !next.classList.contains("hidden")) next.focus();
+    }
   }
 }
 
 /* ---------- Athlete / date / start time ---------- */
 
-function invalidateUploadForContextChange() {
+function invalidateUploadForContextChange(options) {
+  const keepGuard =
+    Boolean(options && options.keepCreatedGuard) && maybeCreatedUploadError(state.upload.error);
   state.confirmOpen = false;
   state.upload.receipt = null;
   state.upload.receiptMeta = null;
-  state.upload.error = null;
-  state.upload.failureMeta = null;
+  if (!keepGuard) {
+    state.upload.error = null;
+    state.upload.failureMeta = null;
+  }
   renderUpload();
   updateUploadState();
 }
@@ -717,6 +2032,7 @@ async function setAthlete(id) {
   state.athlete.timeZone = "";
   state.athlete.zones = [];
   state.athlete.ftpWatts = null;
+  refreshWorkoutTimeline();
   state.athlete.date = id !== null ? state.athlete.pickedDates[id] || "" : "";
   state.athleteError = null;
   state.athlete.loadingContext = id !== null;
@@ -739,10 +2055,17 @@ async function setAthlete(id) {
     }
   } catch (error) {
     if (state.athlete.id !== id) return;
-    state.athleteError = formatError(error);
+    const message = formatError(error);
+    state.athleteError = message;
+    await resyncAuthAfter(error);
+    // Re-apply only when the resync signed out (the overlay explains the empty select).
+    if (!state.athleteError && (state.athlete.id === null || !state.tp.signedIn)) {
+      state.athleteError = message;
+    }
   } finally {
     if (state.athlete.id === id) state.athlete.loadingContext = false;
   }
+  refreshWorkoutTimeline();
   renderAthlete();
   renderPromptState();
   updateUploadState();
@@ -752,11 +2075,18 @@ function renderAthlete() {
   const select = document.getElementById("athlete-select");
   const dateInput = document.getElementById("athlete-date");
   const startInput = document.getElementById("athlete-start-time");
+  const busy = state.build.running;
   const options = [];
   if (!state.tp.signedIn || state.tp.athletes.length === 0) {
     const placeholder = document.createElement("option");
     placeholder.value = "";
-    placeholder.textContent = state.tp.signedIn ? "No athletes found" : "Sign in to TrainingPeaks";
+    placeholder.textContent = !state.tp.loaded
+      ? "Checking TrainingPeaks…"
+      : state.tp.failed
+        ? "TrainingPeaks check failed — Settings"
+        : state.tp.signedIn
+          ? "No athletes found"
+          : "Sign in to TrainingPeaks";
     options.push(placeholder);
   } else {
     const placeholder = document.createElement("option");
@@ -772,20 +2102,36 @@ function renderAthlete() {
   }
   select.replaceChildren(...options);
   select.value = state.athlete.id !== null ? String(state.athlete.id) : "";
-  select.disabled = !state.tp.signedIn || state.tp.athletes.length === 0;
-  const hasAthlete = state.tp.signedIn && state.athlete.id !== null;
-  dateInput.disabled = !hasAthlete;
-  startInput.disabled = !hasAthlete;
+  select.disabled =
+    busy || !state.tp.loaded || !state.tp.signedIn || state.tp.athletes.length === 0;
+  const hasAthlete = state.tp.loaded && state.tp.signedIn && state.athlete.id !== null;
+  dateInput.disabled = busy || !hasAthlete;
+  startInput.disabled = busy || !hasAthlete;
   dateInput.value = state.athlete.date || "";
   startInput.value = state.athlete.startTime || "";
-  let tzText = "";
+  startInput.classList.toggle("has-value", Boolean(state.athlete.startTime));
+  const tzParts = [];
   if (state.athlete.timeZone) {
-    tzText = `Time zone: ${state.athlete.timeZone}`;
-  } else if (state.athlete.loadingContext) {
+    tzParts.push(`Athlete time zone: ${state.athlete.timeZone}`);
+  }
+  if (hasAthlete && !state.athlete.startTime) {
+    tzParts.push("No start time set");
+  }
+  let tzText = "";
+  if (state.athlete.loadingContext && !state.athlete.timeZone) {
     tzText = "Loading athlete time zone…";
+  } else if (tzParts.length) {
+    tzText = tzParts.join(" · ");
   }
   setText("athlete-tz", tzText);
   setText("athlete-error", state.athleteError || "");
+  const retryBtn = document.getElementById("athlete-retry");
+  if (retryBtn) {
+    retryBtn.classList.toggle(
+      "hidden",
+      !(state.athleteError && state.athlete.id !== null && !state.athlete.loadingContext)
+    );
+  }
 }
 
 function onAthleteSelectChange() {
@@ -793,10 +2139,23 @@ function onAthleteSelectChange() {
   const value = select.value;
   const id = value === "" ? null : Number(value);
   if (id !== null && !Number.isFinite(id)) return;
-  if (id === state.athlete.id) return;
+  if (id === state.athlete.id && !(id !== null && state.athleteError)) return;
   setAthlete(id).then(() => {
     renderAthlete();
     updateUploadState();
+  });
+}
+
+function onAthleteRetry() {
+  if (state.athlete.id === null || state.athlete.loadingContext) return;
+  const select = document.getElementById("athlete-select");
+  const fromButton = document.activeElement === document.getElementById("athlete-retry");
+  if (fromButton && select) select.focus();
+  setAthlete(state.athlete.id).then(() => {
+    renderAthlete();
+    updateUploadState();
+    const retryBtn = document.getElementById("athlete-retry");
+    if (fromButton && retryBtn && !retryBtn.classList.contains("hidden")) retryBtn.focus();
   });
 }
 
@@ -811,79 +2170,131 @@ function onDateChange() {
     }
   }
   invalidateUploadForContextChange();
+  renderPromptState();
 }
 
 function onStartTimeChange() {
   const startInput = document.getElementById("athlete-start-time");
   state.athlete.startTime = startInput.value;
-  invalidateUploadForContextChange();
+  invalidateUploadForContextChange({ keepCreatedGuard: true });
+  renderAthlete();
+  renderPromptState();
 }
 
 /* ---------- Model accounts ---------- */
+
+function organizationRepeatsEmail(organization, email) {
+  if (!organization || !email) return false;
+  return String(organization).toLowerCase().includes(String(email).toLowerCase());
+}
+
+function formatOrganization(organization, provider) {
+  const text = String(organization || "").trim();
+  if (!text) return "";
+  if (provider === "openai-codex" && /^[a-z][a-z0-9_-]*$/.test(text)) {
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)} plan`;
+  }
+  return text;
+}
 
 function renderModel() {
   const pending = state.models.pending;
   const cancelBtn = document.getElementById("model-cancel-sign-in");
   const pendingEl = document.getElementById("model-pending");
+  const loaded = state.models.loaded || state.models.statuses.length > 0;
+  const checkFailed = Boolean(state.models.checkFailed);
   if (pending) {
     cancelBtn.classList.remove("hidden");
     cancelBtn.disabled = state.models.cancelling;
     pendingEl.classList.remove("hidden");
-    pendingEl.textContent = `Waiting for browser sign-in to ${PROVIDER_INFO[pending].label}. Complete the flow in your browser, or cancel here.`;
+    pendingEl.textContent = `Waiting for browser sign-in to ${PROVIDER_INFO[pending].signInLabel}. Complete the flow in your browser, or cancel here.`;
   } else {
     cancelBtn.classList.add("hidden");
     pendingEl.classList.add("hidden");
     pendingEl.textContent = "";
   }
+  const modelActions = document.getElementById("model-actions");
+  if (modelActions) modelActions.classList.toggle("hidden", !loaded || checkFailed);
+  const retryBtn = document.getElementById("model-retry");
+  if (retryBtn) {
+    retryBtn.classList.toggle("hidden", !(loaded && checkFailed));
+    retryBtn.disabled = Boolean(pending) || state.models.cancelling;
+  }
   for (const provider of PROVIDERS) {
     const info = PROVIDER_INFO[provider];
     const btn = document.getElementById(`model-${info.rowId}-sign-in`);
-    if (btn) btn.disabled = Boolean(pending) || state.models.cancelling;
+    if (!btn) continue;
+    const signedIn = !checkFailed && isSignedIn(provider);
+    btn.disabled = Boolean(pending) || state.models.cancelling || !loaded || checkFailed;
+    btn.classList.toggle("primary", !signedIn);
+    setButtonLabel(
+      btn,
+      signedIn ? `Reconnect ${info.signInLabel}` : `Continue with ${info.signInLabel}`
+    );
   }
 
   const accounts = document.getElementById("model-accounts");
+  const active = document.activeElement;
+  const restoreFocusId = active && active.id && accounts.contains(active) ? active.id : null;
   const rows = [];
   for (const provider of PROVIDERS) {
     const info = PROVIDER_INFO[provider];
     const status =
       state.models.statuses.find((item) => item && item.provider === provider) || null;
-    const signedIn = Boolean(status && status.signed_in);
+    const signedIn = !checkFailed && Boolean(status && status.signed_in);
     const row = h("div", { class: "account-row" });
     const left = h("div", { class: "account-main" });
     left.appendChild(
       h(
         "div",
         { class: "account-name" },
-        h("span", { class: "account-model", text: info.label }),
+        h("span", { class: "account-model", text: info.signInLabel }),
         h("span", {
-          class: `badge ${signedIn ? "badge-ok" : "badge-muted"}`,
-          text: signedIn ? "Signed in" : "Not signed in"
+          class: `badge ${
+            loaded && signedIn ? "badge-ok" : checkFailed ? "badge-default" : "badge-muted"
+          }`,
+          text: !loaded
+            ? "Checking…"
+            : checkFailed
+              ? "Couldn't check"
+              : signedIn
+                ? "Signed in"
+                : "Not signed in"
         })
       )
     );
     if (signedIn && status) {
       const identityBits = [];
       if (status.email) identityBits.push(status.email);
-      if (status.organization) identityBits.push(status.organization);
+      if (status.organization && !organizationRepeatsEmail(status.organization, status.email)) {
+        identityBits.push(formatOrganization(status.organization, provider));
+      }
       if (identityBits.length) {
         left.appendChild(h("div", { class: "account-meta", text: identityBits.join(" · ") }));
       }
     }
-    const signOutBtn = h("button", {
-      type: "button",
-      class: "btn small",
-      id: `model-${info.rowId}-sign-out`,
-      text: "Sign out"
-    });
-    signOutBtn.disabled = !signedIn || Boolean(pending) || state.models.cancelling;
-    signOutBtn.addEventListener("click", () => {
-      onModelSignOut(provider);
-    });
     row.appendChild(left);
-    row.appendChild(signOutBtn);
+    if (signedIn) {
+      const signOutBtn = h("button", {
+        type: "button",
+        class: "btn small",
+        id: `model-${info.rowId}-sign-out`,
+        "aria-label": `Sign out of ${info.signInLabel}`,
+        text: "Sign out"
+      });
+      signOutBtn.disabled = Boolean(pending) || state.models.cancelling;
+      signOutBtn.addEventListener("click", () => {
+        onModelSignOut(provider);
+      });
+      row.appendChild(signOutBtn);
+    }
     rows.push(row);
   }
   accounts.replaceChildren(...rows);
+  if (restoreFocusId) {
+    const focused = document.getElementById(restoreFocusId);
+    if (focused) focused.focus();
+  }
 
   const providerSelect = document.getElementById("build-provider");
   if (providerSelect) {
@@ -891,14 +2302,16 @@ function renderModel() {
       const info = PROVIDER_INFO[provider];
       const option = providerSelect.querySelector(`option[value="${provider}"]`);
       if (!option) continue;
-      const signedIn = isSignedIn(provider);
+      const signedIn = !checkFailed && isSignedIn(provider);
       option.disabled = !signedIn;
-      option.textContent = `${info.label}${signedIn ? "" : " (not signed in)"}`;
+      option.textContent = info.label;
     }
     providerSelect.value = state.models.selected;
     providerSelect.disabled =
       Boolean(pending) ||
       state.models.cancelling ||
+      !loaded ||
+      checkFailed ||
       !PROVIDERS.some((provider) => isSignedIn(provider));
   }
   setText("model-error", state.models.error || "");
@@ -908,23 +2321,49 @@ function renderModel() {
 async function refreshModelStatus() {
   try {
     const list = await invokeCore("model_status", {});
+    state.models.loaded = true;
+    state.models.checkFailed = false;
     state.models.statuses = Array.isArray(list) ? list : [];
+    state.models.error = null;
     if (!isSignedIn(state.models.selected)) {
       const fallback = PROVIDERS.find((provider) => isSignedIn(provider));
       if (fallback) state.models.selected = fallback;
     }
   } catch (error) {
+    state.models.loaded = true;
+    state.models.checkFailed = true;
     state.models.error = formatError(error);
   }
   renderModel();
   updateUploadState();
 }
 
+async function onModelRetry() {
+  if (state.models.pending || state.models.cancelling) return;
+  const fromButton = document.activeElement === document.getElementById("model-retry");
+  state.models.loaded = false;
+  state.models.checkFailed = false;
+  renderModel();
+  await refreshModelStatus();
+  if (fromButton) {
+    const target = state.models.checkFailed
+      ? document.getElementById("model-retry")
+      : document.getElementById(`model-${PROVIDER_INFO[state.models.selected].rowId}-sign-in`);
+    if (target && !target.classList.contains("hidden")) target.focus();
+  }
+}
+
 async function onModelSignIn(provider) {
   if (state.models.pending) return;
+  const signInBtn = document.getElementById(`model-${PROVIDER_INFO[provider].rowId}-sign-in`);
+  const fromButton = document.activeElement === signInBtn;
   state.models.pending = provider;
   state.models.error = null;
   renderModel();
+  if (fromButton) {
+    const cancelBtn = document.getElementById("model-cancel-sign-in");
+    if (cancelBtn) cancelBtn.focus();
+  }
   try {
     await invokeCore("model_sign_in", { provider });
     await refreshModelStatus();
@@ -937,6 +2376,13 @@ async function onModelSignIn(provider) {
     state.models.cancelling = false;
     renderModel();
     updateUploadState();
+    const activeEl = document.activeElement;
+    const cancelBtn = document.getElementById("model-cancel-sign-in");
+    const focusLost = !activeEl || activeEl === document.body || activeEl === cancelBtn;
+    if (fromButton && focusLost) {
+      const next = document.getElementById(`model-${PROVIDER_INFO[provider].rowId}-sign-in`);
+      if (next && !next.disabled) next.focus();
+    }
   }
 }
 
@@ -957,6 +2403,8 @@ async function onCancelModelSignIn() {
 
 async function onModelSignOut(provider) {
   if (state.models.pending) return;
+  const signOutId = `model-${PROVIDER_INFO[provider].rowId}-sign-out`;
+  const fromButton = document.activeElement && document.activeElement.id === signOutId;
   state.models.error = null;
   renderModel();
   try {
@@ -965,6 +2413,11 @@ async function onModelSignOut(provider) {
   } catch (error) {
     state.models.error = formatError(error);
     renderModel();
+  } finally {
+    if (fromButton && document.activeElement === document.body) {
+      const next = document.getElementById(`model-${PROVIDER_INFO[provider].rowId}-sign-in`);
+      if (next && !next.disabled) next.focus();
+    }
   }
 }
 
@@ -980,30 +2433,102 @@ function canBuildDraft() {
     !state.speech.transcribing &&
     !state.speech.busy &&
     state.prompt.trim().length > 0 &&
+    state.models.loaded &&
+    !state.models.checkFailed &&
     isSignedIn(state.models.selected)
   );
 }
 
+function buildDisabledHint() {
+  if (state.build.running) return "";
+  if (!state.models.loaded) return "";
+  if (state.models.checkFailed) return "Couldn't check model accounts — see Settings.";
+  if (!isSignedIn(state.models.selected)) {
+    return "Sign in to a model account in Settings to build a workout.";
+  }
+  if (state.speech.recording) return "Finish recording before building.";
+  if (state.speech.transcribing) return "Wait for transcription to finish before building.";
+  if (state.speech.busy) return "Wait for dictation to finish before building.";
+  return "";
+}
+
+function autoGrowPrompt() {
+  const promptInput = document.getElementById("prompt-input");
+  if (!promptInput || promptInput.offsetParent === null) return;
+  const minHeight = parseFloat(getComputedStyle(promptInput).minHeight) || 132;
+  const cap = 420;
+  promptInput.style.height = "auto";
+  const next = Math.max(minHeight, Math.min(promptInput.scrollHeight, cap));
+  promptInput.style.height = `${next}px`;
+  promptInput.style.overflowY = promptInput.scrollHeight > cap ? "auto" : "hidden";
+}
+
+// Rewrapped text changes the height needed at the same character count, so
+// re-measure whenever the prompt column width changes (window resize, sidebar,
+// settings tab).
+function watchPromptWidth() {
+  const host = document.getElementById("prompt-section");
+  if (!host || typeof ResizeObserver !== "function") return;
+  let observedWidth = host.clientWidth;
+  new ResizeObserver(() => {
+    const width = host.clientWidth;
+    if (Math.abs(width - observedWidth) < 2) return;
+    observedWidth = width;
+    autoGrowPrompt();
+  }).observe(host);
+}
+
 function renderPromptState() {
   const buildBtn = document.getElementById("build-draft");
-  buildBtn.disabled = !canBuildDraft();
-  setButtonLabel(buildBtn, state.build.running ? "Building…" : "Build workout");
+  const running = state.build.running;
+  if (running) {
+    // Keep focus on the button while building; aria-disabled blocks re-entry.
+    buildBtn.disabled = false;
+    buildBtn.setAttribute("aria-disabled", "true");
+  } else {
+    buildBtn.removeAttribute("aria-disabled");
+    buildBtn.disabled = !canBuildDraft();
+  }
+  buildBtn.setAttribute("aria-busy", running ? "true" : "false");
+  const promptSection = document.getElementById("prompt-section");
+  if (promptSection) promptSection.setAttribute("aria-busy", running ? "true" : "false");
+  const promptInput = document.getElementById("prompt-input");
+  if (promptInput) promptInput.readOnly = running;
+  const providerSelect = document.getElementById("build-provider");
+  if (providerSelect) {
+    providerSelect.disabled =
+      running ||
+      !state.models.loaded ||
+      state.models.checkFailed ||
+      Boolean(state.models.pending) ||
+      state.models.cancelling ||
+      !PROVIDERS.some((provider) => isSignedIn(provider));
+  }
+  setButtonLabel(buildBtn, running ? "Building…" : "Build workout");
+  setText("build-status", running ? "Building workout…" : "");
   setText("build-error", state.build.error || "");
+  setText("build-hint", buildDisabledHint());
+  autoGrowPrompt();
+  renderSpeech();
 }
 
 async function onBuildDraft() {
   if (!canBuildDraft()) return;
+  const startFocus = document.activeElement;
+  const request = {
+    provider: state.models.selected,
+    prompt: state.prompt,
+    athleteZones: state.athlete.zones,
+    athleteFtpWatts: state.athlete.ftpWatts
+  };
   state.build.running = true;
   state.build.error = null;
+  renderAthlete();
+  renderSpeech();
   renderPromptState();
   updateUploadState();
   try {
-    const result = await invokeCore("build_draft", {
-      provider: state.models.selected,
-      prompt: state.prompt,
-      athleteZones: state.athlete.zones,
-      athleteFtpWatts: state.athlete.ftpWatts
-    });
+    const result = await invokeCore("build_draft", request);
     if (state.analyzeTimer) {
       clearTimeout(state.analyzeTimer);
       state.analyzeTimer = null;
@@ -1016,32 +2541,55 @@ async function onBuildDraft() {
     state.confirmOpen = false;
     state.upload.receipt = null;
     state.upload.receiptMeta = null;
-    state.upload.error = null;
-    state.upload.failureMeta = null;
+    if (!maybeCreatedUploadError(state.upload.error)) {
+      state.upload.error = null;
+      state.upload.failureMeta = null;
+    }
     renderEditor();
     renderAnalysis();
     renderUpload();
   } catch (error) {
     state.build.error = formatError(error);
+    await resyncAuthAfter(error);
   } finally {
     state.build.running = false;
+    renderAthlete();
+    renderSpeech();
     renderPromptState();
     updateUploadState();
+    const focusStillHome =
+      document.activeElement === startFocus || document.activeElement === document.body;
+    if (focusStillHome && !state.build.error && state.draft) {
+      const target = document.getElementById("draft-heading");
+      if (target) {
+        target.setAttribute("tabindex", "-1");
+        target.focus();
+      }
+    }
   }
 }
 
 /* ---------- Draft editing ---------- */
 
+// Issue paths are positional, so an edit that shifts blocks or steps (a rerender)
+// makes the previous result unusable until the new validation lands.
+let analysisPathsStale = false;
+
 function draftEdited(options) {
   const opts = options || {};
+  const keepGuard = maybeCreatedUploadError(state.upload.error);
   state.confirmOpen = false;
   state.upload.receipt = null;
   state.upload.receiptMeta = null;
-  state.upload.error = null;
-  state.upload.failureMeta = null;
+  if (!keepGuard) {
+    state.upload.error = null;
+    state.upload.failureMeta = null;
+  }
   state.analysisFresh = false;
   state.analysisError = null;
+  if (opts.rerender) analysisPathsStale = true;
   if (opts.rerender && state.draft) renderEditor();
+  else if (state.draft) refreshWorkoutTimeline();
   renderAnalysis();
   renderUpload();
   updateUploadState();
@@ -1129,41 +2677,112 @@ function makeRangeInputs(path, initialRange, onUpdate) {
   const minInput = h("input", {
     type: "number",
     step: "any",
-    placeholder: "min",
+    placeholder: "—",
     value: rangeToInput(initialRange, "min"),
-    "data-path": path
+    "data-path": `${path}.min`
   });
   const maxInput = h("input", {
     type: "number",
     step: "any",
-    placeholder: "max",
+    placeholder: "—",
     value: rangeToInput(initialRange, "max"),
-    "data-path": path
+    "data-path": `${path}.max`
   });
-  const sync = () => {
-    onUpdate(readRangeInputs(minInput, maxInput));
+  // Inputs display rounded values, so each bound is tracked exactly here rather than
+  // read back from the other input's text. A lone bound mirrors into both (a point
+  // target); an empty pair clears the range.
+  const finiteNumber = (value) => typeof value === "number" && Number.isFinite(value);
+  const bounds = {
+    min: initialRange && finiteNumber(initialRange.min) ? initialRange.min : null,
+    max: initialRange && finiteNumber(initialRange.max) ? initialRange.max : null
   };
-  minInput.addEventListener("input", sync);
-  maxInput.addEventListener("input", sync);
+  // A lone bound mirrors into both draft values; point validation at the input
+  // that actually supplied the value, not at the empty one.
+  const syncPaths = () => {
+    const lone = (bounds.min === null) !== (bounds.max === null);
+    const supplier = bounds.min !== null ? minInput : maxInput;
+    const empty = supplier === minInput ? maxInput : minInput;
+    minInput.setAttribute("data-path", `${path}.min`);
+    maxInput.setAttribute("data-path", `${path}.max`);
+    minInput.removeAttribute("data-paths");
+    maxInput.removeAttribute("data-paths");
+    if (lone) {
+      supplier.setAttribute("data-paths", `${path}.min ${path}.max`);
+      empty.setAttribute("data-path", `${path}.unset`);
+    }
+  };
+  syncPaths();
+  const handlerFor = (key, input) => () => {
+    // A partial entry the browser cannot parse (`-`, `1e`) reads as "" but is not a cleared field.
+    if (input.validity && input.validity.badInput) return;
+    const raw = input.value.trim();
+    if (raw === "") {
+      bounds[key] = null;
+    } else {
+      const value = Number(raw);
+      if (!Number.isFinite(value)) return;
+      bounds[key] = value;
+    }
+    syncPaths();
+    const { min, max } = bounds;
+    if (min !== null && max !== null) onUpdate({ min, max });
+    else if (min !== null || max !== null) onUpdate({ min: min !== null ? min : max, max: min !== null ? min : max });
+    else onUpdate(null);
+  };
+  const reformat = (key, input) => () => {
+    if (bounds[key] !== null) input.value = rangeToInput(bounds, key);
+  };
+  minInput.addEventListener("input", handlerFor("min", minInput));
+  maxInput.addEventListener("input", handlerFor("max", maxInput));
+  minInput.addEventListener("blur", reformat("min", minInput));
+  maxInput.addEventListener("blur", reformat("max", maxInput));
   return [minInput, maxInput];
+}
+
+// A structural edit rebuilds the editor; remember where keyboard focus was so it is not dropped.
+let pendingEditorFocus = null;
+
+function editorActionButton(labelText, ariaLabel, focusKey, onClick, options, attrs) {
+  const button = actionButton(labelText, onClick, Object.assign({}, options, { ariaLabel }));
+  if (ariaLabel && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", ariaLabel);
+  button.setAttribute("data-focus-key", focusKey);
+  if (attrs) {
+    for (const key of Object.keys(attrs)) button.setAttribute(key, attrs[key]);
+  }
+  return button;
+}
+
+function restoreEditorFocus(editor, request, activeKey, activePath) {
+  let target = null;
+  if (request && request.key) target = editor.querySelector(`[data-focus-key="${request.key}"]`);
+  if (!target && request && request.path) target = editor.querySelector(`[data-path="${request.path}"]`);
+  if (!target && activeKey) target = editor.querySelector(`[data-focus-key="${activeKey}"]`);
+  if (!target && activePath) target = editor.querySelector(`[data-path="${activePath}"]`);
+  if (target && (target.disabled || target.getAttribute("aria-disabled") === "true")) {
+    const group = target.closest(".block-controls, .step-controls");
+    target = group ? group.querySelector("button:not(:disabled):not([aria-disabled='true'])") : null;
+  }
+  if (!target && (request || activeKey)) {
+    target = editor.querySelector('[data-focus-key="add-step-block"]');
+  }
+  if (target && typeof target.focus === "function") target.focus();
 }
 
 function renderEditor() {
   const editor = document.getElementById("draft-editor");
-  const empty = document.getElementById("draft-empty");
   const draftSection = document.getElementById("draft-section");
   const uploadSection = document.getElementById("upload-section");
   if (!state.draft) {
     draftSection.hidden = true;
     uploadSection.hidden = true;
+    hideWorkoutTooltip();
     editor.replaceChildren();
     editor.classList.add("hidden");
-    empty.classList.remove("hidden");
     return;
   }
   draftSection.hidden = false;
   uploadSection.hidden = false;
-  empty.classList.add("hidden");
+  hideWorkoutTooltip();
   editor.classList.remove("hidden");
   const draft = state.draft;
   const nodes = [];
@@ -1210,7 +2829,10 @@ function renderEditor() {
     { "data-path": "primary_intensity" },
     (value) => {
       draft.primary_intensity = value;
-      draftEdited();
+      // Step cards carry the unit in their headings and aria-labels, so rebuild them.
+      draftEdited({ rerender: true });
+      const next = document.querySelector('[data-path="primary_intensity"]');
+      if (next) next.focus();
     }
   );
 
@@ -1233,6 +2855,7 @@ function renderEditor() {
     field("Primary intensity", primaryIntensitySelect)
   );
   nodes.push(h("div", { class: "card draft-meta" }, metaGrid, field("Description", descriptionInput)));
+  nodes.push(renderWorkoutTimeline(draft));
 
   const blocksContainer = h("div", { class: "blocks" });
   const blocks = Array.isArray(draft.blocks) ? draft.blocks : [];
@@ -1255,6 +2878,7 @@ function renderEditor() {
     },
     { icon: "add" }
   );
+  addStepBtn.setAttribute("data-focus-key", "add-step-block");
   const addRepeatBtn = actionButton(
     "Add repeat block",
     () => {
@@ -1267,23 +2891,31 @@ function renderEditor() {
     },
     { icon: "add" }
   );
+  addRepeatBtn.setAttribute("data-focus-key", "add-repeat-block");
   nodes.push(h("div", { class: "row add-blocks" }, addStepBtn, addRepeatBtn));
 
+  const active = document.activeElement;
+  const activeKey = active && editor.contains(active) ? active.getAttribute("data-focus-key") : null;
+  const activePath = active && editor.contains(active) ? active.getAttribute("data-path") : null;
+  const focusRequest = pendingEditorFocus;
+  pendingEditorFocus = null;
   editor.replaceChildren(...nodes);
   applyIssueHighlights();
+  restoreEditorFocus(editor, focusRequest, activeKey, activePath);
 }
 
 function renderBlockCard(draft, block, blockIndex) {
   const isRepeat = block.type === "repeat";
+  const blockTitle = `${isRepeat ? "Repeat block" : "Step block"} ${blockIndex + 1}`;
   const card = h("div", {
-    class: "card block",
-    "data-path": `blocks[${blockIndex}]`
+    class: isRepeat ? "card block repeat-block" : "card block",
+    "data-path": `blocks[${blockIndex}]`,
+    role: "group",
+    "aria-label": blockTitle
   });
 
   const head = h("div", { class: "block-head" });
-  head.appendChild(
-    h("span", { class: "block-kind", text: isRepeat ? "Repeat block" : "Step block" })
-  );
+  head.appendChild(h("span", { class: "block-kind", text: blockTitle }));
 
   if (isRepeat) {
     const repsInput = h("input", {
@@ -1296,8 +2928,12 @@ function renderBlockCard(draft, block, blockIndex) {
       class: "repeat-count"
     });
     repsInput.addEventListener("input", () => {
-      block.repetitions = parseU32(repsInput.value, 1);
+      block.repetitions = Math.max(1, Math.min(100, parseU32(repsInput.value, 1)));
       draftEdited();
+    });
+    // The draft stores whole numbers; show what is stored once editing ends.
+    repsInput.addEventListener("blur", () => {
+      repsInput.value = String(block.repetitions == null ? 1 : block.repetitions);
     });
     head.appendChild(
       h(
@@ -1311,77 +2947,81 @@ function renderBlockCard(draft, block, blockIndex) {
 
   const controls = h("div", { class: "row compact block-controls" });
   controls.appendChild(
-    actionButton(
+    editorActionButton(
       "Move up",
+      `Move ${blockTitle} up`,
+      `block:${blockIndex}:move-up`,
       () => {
         if (blockIndex <= 0) return;
         const blocks = draft.blocks;
         const moved = blocks[blockIndex - 1];
         blocks[blockIndex - 1] = blocks[blockIndex];
         blocks[blockIndex] = moved;
+        pendingEditorFocus = { key: `block:${blockIndex - 1}:move-up` };
         draftEdited({ rerender: true });
       },
       { icon: "up", iconOnly: true, disabled: blockIndex === 0 }
     )
   );
   controls.appendChild(
-    actionButton(
+    editorActionButton(
       "Move down",
+      `Move ${blockTitle} down`,
+      `block:${blockIndex}:move-down`,
       () => {
         const blocks = draft.blocks;
         if (blockIndex >= blocks.length - 1) return;
         const moved = blocks[blockIndex + 1];
         blocks[blockIndex + 1] = blocks[blockIndex];
         blocks[blockIndex] = moved;
+        pendingEditorFocus = { key: `block:${blockIndex + 1}:move-down` };
         draftEdited({ rerender: true });
       },
       { icon: "down", iconOnly: true, disabled: blockIndex === draft.blocks.length - 1 }
     )
   );
   controls.appendChild(
-    actionButton(
+    editorActionButton(
       "Duplicate",
+      `Duplicate ${blockTitle}`,
+      `block:${blockIndex}:duplicate`,
       () => {
         const copy = cloneValue(block);
         draft.blocks.splice(blockIndex + 1, 0, copy);
+        pendingEditorFocus = { key: `block:${blockIndex + 1}:duplicate` };
         draftEdited({ rerender: true });
       },
       { icon: "duplicate", iconOnly: true }
     )
   );
-  controls.appendChild(
-    actionButton(
-      "Delete",
-      () => {
-        draft.blocks.splice(blockIndex, 1);
-        draftEdited({ rerender: true });
-      },
-      { icon: "delete", iconOnly: true }
-    )
-  );
   if (isRepeat) {
     const canConvert = Array.isArray(block.steps) && block.steps.length === 1;
-    controls.appendChild(
-      actionButton(
-        "Convert to step",
-        () => {
-          if (!canConvert) return;
-          const only = block.steps[0];
-          draft.blocks[blockIndex] = Object.assign({ type: "step" }, only);
-          draftEdited({ rerender: true });
-        },
-        {
-          icon: "convert",
-          iconOnly: true,
-          disabled: !canConvert,
-          title: canConvert ? "Convert to step" : "Only a single-step repeat can convert to a step block"
-        }
-      )
+    const convertHint = "Only a single-step repeat can convert to a step block";
+    const convertBtn = editorActionButton(
+      "Convert to step",
+      canConvert ? `Convert ${blockTitle} to step` : `Convert ${blockTitle} to step (${convertHint})`,
+      `block:${blockIndex}:convert`,
+      () => {
+        if (!canConvert) return;
+        const only = block.steps[0];
+        draft.blocks[blockIndex] = Object.assign({ type: "step" }, only);
+        pendingEditorFocus = { key: `block:${blockIndex}:convert` };
+        draftEdited({ rerender: true });
+      },
+      {
+        icon: "convert",
+        iconOnly: true,
+        title: canConvert ? `Convert ${blockTitle} to step` : convertHint
+      }
     );
+    if (!canConvert) convertBtn.setAttribute("aria-disabled", "true");
+    controls.appendChild(convertBtn);
   } else {
     controls.appendChild(
-      actionButton(
+      editorActionButton(
         "Convert to repeat",
+        `Convert ${blockTitle} to repeat`,
+        `block:${blockIndex}:convert`,
         () => {
           const step = Object.assign({}, block);
           delete step.type;
@@ -1390,12 +3030,41 @@ function renderBlockCard(draft, block, blockIndex) {
             repetitions: 1,
             steps: [step]
           };
+          pendingEditorFocus = { key: `block:${blockIndex}:convert` };
           draftEdited({ rerender: true });
         },
-        { icon: "convert", iconOnly: true, title: "Convert to repeat" }
+        { icon: "convert", iconOnly: true, title: `Convert ${blockTitle} to repeat` }
       )
     );
   }
+  // Delete sits apart from the transform controls so a mis-click cannot drop a whole block.
+  controls.appendChild(
+    editorActionButton(
+      "Delete",
+      `Delete ${blockTitle}`,
+      `block:${blockIndex}:delete`,
+      () => {
+        draft.blocks.splice(blockIndex, 1);
+        if (draft.blocks.length > 0) {
+          const nextIndex = Math.min(blockIndex, draft.blocks.length - 1);
+          const nextBlock = draft.blocks[nextIndex];
+          pendingEditorFocus = {
+            path:
+              nextBlock && nextBlock.type === "repeat"
+                ? Array.isArray(nextBlock.steps) && nextBlock.steps.length > 0
+                  ? `blocks[${nextIndex}].steps[0].name`
+                  : `blocks[${nextIndex}].repetitions`
+                : `blocks[${nextIndex}].name`
+          };
+        } else {
+          pendingEditorFocus = { key: "add-step-block" };
+        }
+        draftEdited({ rerender: true });
+      },
+      { icon: "delete", iconOnly: true },
+      { "data-action": "delete" }
+    )
+  );
   head.appendChild(controls);
   card.appendChild(head);
 
@@ -1409,8 +3078,10 @@ function renderBlockCard(draft, block, blockIndex) {
     if (steps.length === 0) {
       stepList.appendChild(h("p", { class: "muted", text: "This repeat has no steps." }));
     }
-    const addStep = actionButton(
+    const addStep = editorActionButton(
       "Add step",
+      `Add step to ${blockTitle}`,
+      `block:${blockIndex}:add-step`,
       () => {
         if (!Array.isArray(block.steps)) block.steps = [];
         block.steps.push(makeEmptyStep());
@@ -1428,7 +3099,17 @@ function renderBlockCard(draft, block, blockIndex) {
 }
 
 function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
-  const card = h("div", { class: "card step", "data-path": basePath });
+  const pathMatch = /^blocks\[(\d+)\]/.exec(basePath);
+  const blockIndex = pathMatch ? Number(pathMatch[1]) : 0;
+  const stepTitle = insideRepeat
+    ? `Step ${stepIndex + 1} of Repeat block ${blockIndex + 1}`
+    : `Step in Step block ${blockIndex + 1}`;
+  const card = h("div", {
+    class: "card step",
+    "data-path": basePath,
+    role: "group",
+    "aria-label": stepTitle
+  });
   const head = h("div", { class: "step-head" });
   const kindWrap = h("div", { class: "step-kind-wrap" });
   kindWrap.appendChild(
@@ -1453,52 +3134,71 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   };
   if (insideRepeat) {
     const controls = h("div", { class: "row compact step-controls" });
+    const focusPrefix = `step:${blockIndex}:${stepIndex}`;
     controls.appendChild(
-      actionButton(
+      editorActionButton(
         "Move up",
+        `Move ${stepTitle} up`,
+        `${focusPrefix}:move-up`,
         () => {
           if (stepIndex <= 0) return;
           const steps = parentBlock.steps;
           const moved = steps[stepIndex - 1];
           steps[stepIndex - 1] = steps[stepIndex];
           steps[stepIndex] = moved;
+          pendingEditorFocus = { key: `step:${blockIndex}:${stepIndex - 1}:move-up` };
           draftEdited({ rerender: true });
         },
         { icon: "up", iconOnly: true, disabled: stepIndex === 0 }
       )
     );
     controls.appendChild(
-      actionButton(
+      editorActionButton(
         "Move down",
+        `Move ${stepTitle} down`,
+        `${focusPrefix}:move-down`,
         () => {
           const steps = parentBlock.steps;
           if (stepIndex >= steps.length - 1) return;
           const moved = steps[stepIndex + 1];
           steps[stepIndex + 1] = steps[stepIndex];
           steps[stepIndex] = moved;
+          pendingEditorFocus = { key: `step:${blockIndex}:${stepIndex + 1}:move-down` };
           draftEdited({ rerender: true });
         },
         { icon: "down", iconOnly: true, disabled: stepIndex === parentBlock.steps.length - 1 }
       )
     );
     controls.appendChild(
-      actionButton(
+      editorActionButton(
         "Duplicate",
+        `Duplicate ${stepTitle}`,
+        `${focusPrefix}:duplicate`,
         () => {
           parentBlock.steps.splice(stepIndex + 1, 0, cloneValue(step));
+          pendingEditorFocus = { key: `step:${blockIndex}:${stepIndex + 1}:duplicate` };
           draftEdited({ rerender: true });
         },
         { icon: "duplicate", iconOnly: true }
       )
     );
     controls.appendChild(
-      actionButton(
+      editorActionButton(
         "Delete",
+        `Delete ${stepTitle}`,
+        `${focusPrefix}:delete`,
         () => {
           parentBlock.steps.splice(stepIndex, 1);
+          if (parentBlock.steps.length > 0) {
+            const nextIndex = Math.min(stepIndex, parentBlock.steps.length - 1);
+            pendingEditorFocus = { path: `blocks[${blockIndex}].steps[${nextIndex}].name` };
+          } else {
+            pendingEditorFocus = { key: `block:${blockIndex}:add-step` };
+          }
           draftEdited({ rerender: true });
         },
-        { icon: "delete", iconOnly: true }
+        { icon: "delete", iconOnly: true },
+        { "data-action": "delete" }
       )
     );
     head.appendChild(controls);
@@ -1537,16 +3237,21 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
   });
   const unitLabel = h("span", {
     class: "unit-label",
-    text: step.length_unit === "meter" ? "meters" : "seconds"
+    title: step.length_unit === "meter" ? "meters" : "seconds",
+    text: step.length_unit === "meter" ? "m" : "s"
   });
   const lengthHint = h("span", {
     class: "hint",
-    text: step.length_unit === "second" ? `= ${formatMmSs(step.length_value || 0)}` : ""
+    text: step.length_unit === "second" ? `= ${formatDuration(step.length_value || 0)}` : ""
+  });
+  // The draft stores whole numbers; show what is stored once editing ends.
+  lengthInput.addEventListener("blur", () => {
+    lengthInput.value = String(step.length_value == null ? 0 : step.length_value);
   });
   lengthInput.addEventListener("input", () => {
     step.length_value = parseU32(lengthInput.value, 0);
     if (step.length_unit === "second") {
-      lengthHint.textContent = `= ${formatMmSs(step.length_value)}`;
+      lengthHint.textContent = `= ${formatDuration(step.length_value)}`;
     }
     edited();
   });
@@ -1579,13 +3284,26 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     }
   );
 
-  const isWatt = Boolean(state.draft && state.draft.primary_intensity === "watt");
-  const targetUnit = isWatt ? " W" : "";
-  const targetOptional = ["rest", "warmUp", "coolDown"].includes(step.intensity_class)
-    ? " (optional)"
-    : "";
-  const targetMinLabel = `Target min${targetUnit}${targetOptional}`;
-  const targetMaxLabel = `Target max${targetUnit}${targetOptional}`;
+  const metric = state.draft ? state.draft.primary_intensity : null;
+  const targetUnit = metric === "watt" ? "W" : metric ? optionLabel(INTENSITY_METRIC_OPTIONS, metric) : "";
+  const targetOptional = ["rest", "warmUp", "coolDown"].includes(step.intensity_class);
+
+  // Unit and optionality live in the pair heading so they stay visible next to the values.
+  const rangeGroup = (title, unit, optional, inputs) => {
+    const suffix = unit ? ` (${unit})` : "";
+    inputs[0].setAttribute("aria-label", `${title} min${suffix}`);
+    inputs[1].setAttribute("aria-label", `${title} max${suffix}`);
+    return h(
+      "div",
+      { class: "form-grid range-grid", role: "group", "aria-label": title },
+      h("span", {
+        class: "field-label range-title",
+        text: [title, unit, optional ? "optional" : ""].filter(Boolean).join(" · ")
+      }),
+      field("Min", inputs[0]),
+      field("Max", inputs[1])
+    );
+  };
 
   const rowOne = h(
     "div",
@@ -1593,23 +3311,33 @@ function renderStepCard(parentBlock, step, stepIndex, basePath, insideRepeat) {
     field("Step name", nameInput),
     field("Class", classSelect),
     h(
-      "label",
-      { class: "field" },
-      h("span", { class: "field-label", text: "Length" }),
-      h("span", { class: "inline-value" }, lengthInput, unitLabel, lengthHint)
-    ),
-    h(
-      "label",
-      { class: "field field-check" },
-      openCheckbox,
-      h("span", { class: "field-label", text: "Open duration" })
-    ),
-    field(targetMinLabel, targetInputs[0]),
-    field(targetMaxLabel, targetInputs[1]),
-    field("Cadence min (optional)", cadenceInputs[0]),
-    field("Cadence max (optional)", cadenceInputs[1])
+      "div",
+      { class: "field-stack" },
+      h(
+        "label",
+        { class: "field" },
+        h("span", { class: "field-label", text: "Length" }),
+        h("span", { class: "inline-value" }, lengthInput, unitLabel, lengthHint)
+      ),
+      h(
+        "label",
+        { class: "field-check" },
+        openCheckbox,
+        h("span", { class: "field-label", text: "Open duration" })
+      )
+    )
   );
   card.appendChild(rowOne);
+
+  // Min/max pairs get their own row so they never interleave with the length fields.
+  card.appendChild(
+    h(
+      "div",
+      { class: "form-grid step-ranges" },
+      rangeGroup("Target", targetUnit, targetOptional, targetInputs),
+      rangeGroup("Cadence", "per min", true, cadenceInputs)
+    )
+  );
 
   const analytics = h("div", { class: "form-grid analytics-grid" });
   if (step.length_unit === "meter") {
@@ -1682,22 +3410,128 @@ function pathOverlaps(issuePath, elementPath) {
   return false;
 }
 
+// Core reports limit violations against the whole range; narrow them to the bound
+// the message names so only the offending input is ringed.
+function issueHighlightPath(issue) {
+  const path = issue && issue.path ? issue.path : "";
+  const message = issue && issue.message ? issue.message : "";
+  if (/\.(target|cadence)$/.test(path) && /must not exceed [\d.]+$/.test(message) && !/\bmin\b/.test(message)) {
+    return `${path}.max`;
+  }
+  return path;
+}
+
+// Scroll to and focus the editor control behind an issue path; the same bound
+// narrowing as the red ring is reused so the focused field is the ringed one.
+function focusDraftPath(path) {
+  const editor = document.getElementById("draft-editor");
+  if (!editor || !path) return false;
+  const highlight = issueHighlightPath({ path });
+  const nodes = Array.from(editor.querySelectorAll("[data-path]")).filter(
+    (node) => !node.classList.contains("timeline-segment")
+  );
+  const pathsOf = (node) =>
+    (node.getAttribute("data-paths") || node.getAttribute("data-path") || "").split(" ").filter(Boolean);
+  let target = nodes.find((node) =>
+    pathsOf(node).some(
+      (elementPath) =>
+        elementPath === highlight ||
+        elementPath.startsWith(`${highlight}.`) ||
+        elementPath.startsWith(`${highlight}[`)
+    )
+  );
+  if (!target) {
+    // Structural issues (e.g. a whole repeat) fall back to the nearest enclosing card.
+    let prefix = highlight;
+    while (!target) {
+      const next = prefix.replace(/(\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])$/, "");
+      if (next === prefix) break;
+      prefix = next;
+      target = nodes.find((node) => pathsOf(node).includes(prefix));
+    }
+  }
+  if (!target) target = editor.querySelector("input, select, textarea, button");
+  if (!target) return false;
+  if (!target.matches("input, select, textarea, button")) {
+    target =
+      target.querySelector("input, select, textarea") ||
+      target.querySelector("button") ||
+      target;
+  }
+  if (typeof target.focus !== "function") return false;
+  if (!target.matches("input, select, textarea, button") && !target.hasAttribute("tabindex")) {
+    target.setAttribute("tabindex", "-1");
+  }
+  target.scrollIntoView({ block: "center", behavior: "auto" });
+  target.focus({ preventScroll: true });
+  return true;
+}
+
 function applyIssueHighlights() {
   const editor = document.getElementById("draft-editor");
   if (!editor) return;
   const nodes = editor.querySelectorAll("[data-path]");
-  for (const node of nodes) node.classList.remove("issue");
-  if (!state.analysis || !state.analysisFresh) return;
-  const issues = Array.isArray(state.analysis.issues) ? state.analysis.issues : [];
-  if (issues.length === 0) return;
-  const paths = issues.map((issue) => (issue && issue.path ? issue.path : ""));
   for (const node of nodes) {
-    const elementPath = node.getAttribute("data-path");
-    if (!elementPath) continue;
-    if (paths.some((issuePath) => pathOverlaps(issuePath, elementPath))) {
-      node.classList.add("issue");
+    node.classList.remove("issue", "issue-within");
+    if (node.matches("input, select, textarea")) {
+      node.removeAttribute("aria-invalid");
+      node.removeAttribute("aria-describedby");
     }
   }
+  // Keep the last result's highlights while the debounced recheck is running so
+  // rings do not blink on every keystroke; after a structural edit the old paths
+  // no longer describe the draft, so drop them until the new result lands.
+  const issues =
+    state.analysis && !analysisPathsStale && Array.isArray(state.analysis.issues)
+      ? state.analysis.issues
+      : [];
+  const highlighted = issues.map((issue, index) => ({
+    path: issueHighlightPath(issue),
+    id: `analysis-issue-${index}`
+  }));
+  const paths = highlighted.map((item) => item.path);
+  for (const node of nodes) {
+    const elementPaths = (node.getAttribute("data-paths") || node.getAttribute("data-path") || "")
+      .split(" ")
+      .filter(Boolean);
+    if (!paths.some((issuePath) => elementPaths.some((elementPath) => pathOverlaps(issuePath, elementPath)))) continue;
+    // Cards ring only when the issue is on them or above them; a card that merely
+    // contains the offending field gets a quiet marker so one ring points at the cause.
+    const isCard = node.classList.contains("block") || node.classList.contains("step");
+    const direct = paths.some((issuePath) =>
+      elementPaths.some(
+        (elementPath) =>
+          elementPath === issuePath ||
+          elementPath.startsWith(`${issuePath}.`) ||
+          elementPath.startsWith(`${issuePath}[`)
+      )
+    );
+    node.classList.add(isCard && !direct ? "issue-within" : "issue");
+    if (node.matches("input, select, textarea")) {
+      const describedBy = highlighted
+        .filter((item) => elementPaths.some((elementPath) => pathOverlaps(item.path, elementPath)))
+        .map((item) => item.id);
+      node.setAttribute("aria-invalid", "true");
+      if (describedBy.length) node.setAttribute("aria-describedby", describedBy.join(" "));
+    }
+  }
+  const issueKey = editor.querySelector(".timeline-legend-issue");
+  if (issueKey) {
+    issueKey.classList.toggle("is-off", !editor.querySelector(".timeline-segment.issue"));
+    // Keep the issue count visible next to the timeline key.
+    const label = issues.length > 0 ? `${plural(issues.length, "Validation issue", "Validation issues")} (${issues.length})` : "Validation issue";
+    const textNode = issueKey.lastChild;
+    if (textNode && textNode.nodeType === 3 && textNode.textContent !== label) {
+      textNode.textContent = label;
+    }
+  }
+  for (const node of editor.querySelectorAll(".timeline-segment")) {
+    if (node.outlineRect) node.outlineRect.classList.toggle("issue", node.classList.contains("issue"));
+    const base = node.getAttribute("data-label");
+    node.setAttribute("aria-label", node.classList.contains("issue") ? `${base}, has a validation issue` : base);
+    if (typeof node.updateDescription === "function") node.updateDescription();
+  }
+  if (timelineRefreshTooltip) timelineRefreshTooltip();
 }
 
 /* ---------- Analysis rendering ---------- */
@@ -1762,113 +3596,244 @@ function metricInfoDetails() {
   return details;
 }
 
+function issueFieldName(path) {
+  const clean = String(path || "");
+  if (/\.target$/.test(clean)) return "Target";
+  if (/\.cadence$/.test(clean)) return "Cadence";
+  if (/\.(length_value|length_unit)$/.test(clean)) return "Length";
+  if (/\.repetitions$/.test(clean)) return "Repetitions";
+  if (/\.steps$/.test(clean)) return "Steps";
+  if (/\.name$/.test(clean)) return "Name";
+  return "";
+}
+
+// Human name for an issue path, matching the timeline tooltip naming and adding
+// the field, so raw data paths never reach the coach.
+function issueSubject(draft, path) {
+  const clean = String(path || "");
+  const topLabels = {
+    title: "Title",
+    sport: "Sport",
+    primary_length: "Primary length",
+    primary_intensity: "Primary intensity",
+    description: "Description",
+    blocks: "Whole workout"
+  };
+  if (Object.prototype.hasOwnProperty.call(topLabels, clean)) return topLabels[clean];
+  const base = timelineIssueSubject(draft, clean);
+  const field = issueFieldName(clean);
+  return field && base !== clean ? `${base} · ${field}` : base || "(draft)";
+}
+
+function issueList(draft, issues, kind) {
+  const list = h("ul", { class: "issues-list" });
+  issues.forEach((issue, index) => {
+    const item = h("li", { id: `analysis-${kind}-${index}` });
+    const button = h("button", { type: "button", class: "issue-link" });
+    button.appendChild(
+      h("span", { class: "issue-path", text: issueSubject(draft, issue && issue.path ? issue.path : "") })
+    );
+    button.appendChild(document.createTextNode(" "));
+    button.appendChild(
+      h("span", {
+        class: "issue-message",
+        text:
+          issue && issue.message
+            ? issue.message
+            : kind === "warning"
+              ? "review before upload"
+              : "invalid"
+      })
+    );
+    button.addEventListener("click", () => focusDraftPath(issueHighlightPath(issue || {})));
+    item.appendChild(button);
+    list.appendChild(item);
+  });
+  return list;
+}
+
+function plural(count, singular, pluralForm) {
+  return count === 1 ? singular : pluralForm;
+}
+
+// Retry keeps its button mounted and disabled while a recheck is in flight so
+// focus stays put; the last error text stays visible until the new result lands.
+let analysisRetryPending = false;
+let analysisLastError = "";
+let analysisRetryFocus = false;
+
 function renderAnalysis() {
   const container = document.getElementById("analysis");
-  container.replaceChildren();
   if (!state.draft) {
     container.classList.add("hidden");
+    const live = document.getElementById("analysis-live");
+    if (live && live.textContent) live.textContent = "";
     return;
   }
   container.classList.remove("hidden");
   const draft = state.draft;
   const analysis = state.analysis;
+  const fresh = Boolean(analysis && state.analysisFresh);
+  const stale = Boolean(analysis && !fresh);
+  const wasRetrying = analysisRetryPending;
+  if (fresh) {
+    analysisRetryPending = false;
+    analysisLastError = "";
+    analysisPathsStale = false;
+  } else if (state.analysisError) {
+    analysisLastError = state.analysisError;
+    analysisRetryPending = false;
+  }
+  // Dim only during the short analyzing pass; in the persistent error state the
+  // "Previous…" title and the error line already mark the rows as stale.
+  const dimStale = stale && !state.analysisError;
   const isDistance = draft.primary_length === "distance";
   let totalText = "—";
   if (analysis && typeof analysis.total_length === "number") {
-    totalText = isDistance ? `${analysis.total_length} m` : formatHms(analysis.total_length);
+    totalText = isDistance ? formatDistance(analysis.total_length) : formatHms(analysis.total_length);
   }
   const count = expandedCount();
 
-  const summary = h("div", { class: "analysis-summary" });
-  summary.appendChild(statBlock("Total length", totalText));
-  summary.appendChild(statBlock("Expanded steps", count === null ? "—" : String(count)));
-  container.appendChild(summary);
+  const summary = document.getElementById("analysis-summary");
+  summary.replaceChildren(
+    statBlock("Total length", totalText, null, stale),
+    statBlock(
+      "Steps incl. repeats",
+      count === null ? "—" : String(count),
+      "Counts each repetition of a repeat block as a step."
+    )
+  );
 
-  if (state.analysisError) {
-    container.appendChild(
-      h("p", { class: "error", role: "alert", text: `Analysis failed: ${state.analysisError}` })
-    );
-  } else if (!state.analysisFresh) {
-    container.appendChild(h("p", { class: "muted", text: "Analyzing…" }));
+  const status = document.getElementById("analysis-status");
+  const statusError = document.getElementById("analysis-error");
+  const retryButton = document.getElementById("analysis-retry");
+  const statusAnalyzing = document.getElementById("analysis-analyzing");
+  const showError = Boolean(state.analysisError) || analysisRetryPending;
+  const showAnalyzing = !fresh && !showError;
+  status.classList.toggle("hidden", !showError && !showAnalyzing);
+  statusError.classList.toggle("hidden", !showError);
+  if (showError) setText("analysis-error-detail", ` ${state.analysisError || analysisLastError}`);
+  retryButton.classList.toggle("hidden", !showError);
+  retryButton.disabled = analysisRetryPending;
+  statusAnalyzing.classList.toggle("hidden", !showAnalyzing);
+  if (!retryButton.dataset.bound) {
+    retryButton.dataset.bound = "1";
+    retryButton.addEventListener("click", () => {
+      if (!state.draft || analysisRetryPending) return;
+      analysisRetryFocus = document.activeElement === retryButton;
+      analysisRetryPending = true;
+      state.analysisError = null;
+      state.analysisFresh = false;
+      const live = document.getElementById("analysis-live");
+      // Clear so an identical failure message is announced again.
+      if (live) live.textContent = "";
+      renderAnalysis();
+      updateUploadState();
+      scheduleAnalyze();
+    });
   }
 
-  const issuesBox = h("div", { class: "issues-box" });
+  const issuesHost = document.getElementById("analysis-issues");
+  const warningsHost = document.getElementById("analysis-warnings");
+  const metricsHost = document.getElementById("analysis-metrics");
+  const infoHost = document.getElementById("analysis-info");
   const issues = analysis && Array.isArray(analysis.issues) ? analysis.issues : [];
+  const warnings = analysis && Array.isArray(analysis.warnings) ? analysis.warnings : [];
+
+  issuesHost.replaceChildren();
   if (issues.length > 0) {
-    issuesBox.appendChild(
+    if (!analysisPathsStale) {
+      const box = h("div", { class: dimStale ? "issues-box is-stale" : "issues-box" });
+      let titleText = `${plural(issues.length, "Validation issue", "Validation issues")} (${issues.length}) — upload is blocked until fixed`;
+      if (state.analysisError) {
+        titleText = `Previous validation ${plural(issues.length, "issue", "issues")} (${issues.length})`;
+      }
+      box.appendChild(h("p", { class: "issues-title", text: titleText }));
+      box.appendChild(issueList(draft, issues, "issue"));
+      issuesHost.appendChild(box);
+    }
+  } else if (analysis && !state.analysisError) {
+    issuesHost.appendChild(
+      h(
+        "div",
+        { class: dimStale ? "issues-box is-stale" : "issues-box" },
+        h("p", { class: "ok-text", text: "No validation issues." })
+      )
+    );
+  }
+
+  warningsHost.replaceChildren();
+  if (warnings.length > 0 && !analysisPathsStale) {
+    const box = h("div", { class: dimStale ? "warnings-box is-stale" : "warnings-box" });
+    const head = h("div", { class: "warnings-head" });
+    head.appendChild(h("span", { class: "badge badge-default", text: "Default recovery" }));
+    head.appendChild(
       h("p", {
-        class: "issues-title",
-        text: `Validation issues (${issues.length}) — upload is blocked until fixed`
+        class: "warnings-title",
+        text: state.analysisError
+          ? `Previous review ${plural(warnings.length, "warning", "warnings")} (${warnings.length})`
+          : `Review ${plural(warnings.length, "warning", "warnings")} (${warnings.length}) — upload is still allowed`
       })
     );
-    const list = h("ul", { class: "issues-list" });
-    for (const issue of issues) {
-      const item = h("li");
-      item.appendChild(
-        h("code", { class: "issue-path", text: issue && issue.path ? issue.path : "(draft)" })
-      );
-      item.appendChild(
-        h("span", {
-          class: "issue-message",
-          text: ` — ${issue && issue.message ? issue.message : "invalid"}`
-        })
-      );
-      list.appendChild(item);
-    }
-    issuesBox.appendChild(list);
-  } else if (analysis) {
-    issuesBox.appendChild(h("p", { class: "ok-text", text: "No validation issues." }));
-  } else {
-    issuesBox.appendChild(
-      h("p", { class: "muted", text: "Waiting for analysis before upload is enabled." })
-    );
-  }
-  container.appendChild(issuesBox);
-
-  const warnings = analysis && Array.isArray(analysis.warnings) ? analysis.warnings : [];
-  if (warnings.length > 0) {
-    const warningsBox = h("div", { class: "warnings-box" });
-    const warningsHead = h("div", { class: "warnings-head" });
-    warningsHead.appendChild(h("span", { class: "badge badge-default", text: "Default recovery" }));
-    warningsHead.appendChild(
-      h("p", { class: "warnings-title", text: `Review warnings (${warnings.length}) — upload is still allowed` })
-    );
-    warningsBox.appendChild(warningsHead);
-    const list = h("ul", { class: "issues-list" });
-    for (const warning of warnings) {
-      const item = h("li");
-      item.appendChild(
-        h("code", { class: "issue-path", text: warning && warning.path ? warning.path : "(draft)" })
-      );
-      item.appendChild(
-        h("span", {
-          class: "issue-message",
-          text: ` — ${warning && warning.message ? warning.message : "review before upload"}`
-        })
-      );
-      list.appendChild(item);
-    }
-    warningsBox.appendChild(list);
-    container.appendChild(warningsBox);
+    box.appendChild(head);
+    box.appendChild(issueList(draft, warnings, "warning"));
+    warningsHost.appendChild(box);
   }
 
-  const metrics = analysis && analysis.metrics ? analysis.metrics : null;
+  metricsHost.replaceChildren();
+  infoHost.replaceChildren();
+  metricsHost.classList.toggle("is-stale", dimStale);
+  const metrics = analysis && analysis.metrics && !state.analysisError ? analysis.metrics : null;
   if (metrics) {
     const grid = h("div", { class: "metrics-grid" });
     grid.appendChild(metricCard("Density", metrics.density, formatDensityRange));
     grid.appendChild(metricCard("ECO", metrics.eco, formatEcoRange));
-    container.appendChild(grid);
+    metricsHost.appendChild(grid);
+    infoHost.appendChild(metricInfoDetails());
   }
-  container.appendChild(metricInfoDetails());
+
+  const live = document.getElementById("analysis-live");
+  let announcement = "";
+  if (state.analysisError) {
+    announcement = `Validation failed. ${state.analysisError}`;
+  } else if (fresh) {
+    if (issues.length > 0) {
+      announcement = `${plural(issues.length, "Validation issue", "Validation issues")} (${issues.length}) — upload is blocked until fixed`;
+    } else if (warnings.length > 0) {
+      announcement = `No validation issues. Review ${plural(warnings.length, "warning", "warnings")} (${warnings.length}).`;
+    } else {
+      announcement = "No validation issues.";
+    }
+  }
+  // Only update when the outcome changes: not on every keystroke's Validating pass.
+  if (announcement && live.textContent !== announcement) live.textContent = announcement;
+
+  if (wasRetrying && !analysisRetryPending && analysisRetryFocus) {
+    analysisRetryFocus = false;
+    const active = document.activeElement;
+    const focusStayed =
+      !active || active === document.body || active === retryButton || status.contains(active);
+    if (focusStayed) {
+      if (state.analysisError) {
+        retryButton.focus();
+      } else {
+        const nextIssue =
+          issuesHost.querySelector(".issue-link") || warningsHost.querySelector(".issue-link");
+        if (nextIssue) nextIssue.focus();
+        else container.focus();
+      }
+    }
+  }
+
   applyIssueHighlights();
 }
 
-function statBlock(label, value) {
+function statBlock(label, value, title, staleValue) {
   return h(
     "div",
-    { class: "stat" },
+    { class: "stat", title: title || null },
     h("span", { class: "stat-label", text: label }),
-    h("span", { class: "stat-value", text: value })
+    h("span", { class: staleValue ? "stat-value is-stale-value" : "stat-value", text: value })
   );
 }
 
@@ -1894,6 +3859,89 @@ function uploadReady() {
   );
 }
 
+function isCreateWorkoutTransport(error) {
+  return Boolean(
+    error &&
+      error.kind === "transport" &&
+      error.detail &&
+      error.detail.endpoint === "create-workout"
+  );
+}
+
+function isCreateWorkoutServerError(error) {
+  if (!error || error.kind !== "request") return false;
+  const detail = error.detail && typeof error.detail === "object" ? error.detail : {};
+  return detail.endpoint === "create-workout" && Number(detail.status) >= 500;
+}
+
+function isCreateWorkoutUncertainTransport(error) {
+  if (!isCreateWorkoutTransport(error)) return false;
+  return String(error.detail.reason || "").toLowerCase() !== "connect";
+}
+
+function maybeCreatedUploadError(error) {
+  if (!error) return false;
+  return (
+    error.kind === "readback_mismatch" ||
+    error.kind === "created_unverified" ||
+    isCreateWorkoutUncertainTransport(error) ||
+    isCreateWorkoutServerError(error)
+  );
+}
+
+function definitelyCreatedUploadError(error) {
+  return Boolean(error && (error.kind === "readback_mismatch" || error.kind === "created_unverified"));
+}
+
+function transportCause(error, options) {
+  const detail = error && error.detail && typeof error.detail === "object" ? error.detail : {};
+  if (options && options.outcomeUnknown) {
+    const reason = describeTransportFailure(detail.reason);
+    return `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.`;
+  }
+  const source = errorSourceLabel(detail.endpoint);
+  return `${source} could not be reached: ${describeTransportFailure(detail.reason)}.`;
+}
+
+function describeReadbackFailure(reason) {
+  const text = String(reason == null ? "" : reason).trim();
+  let match = /^readback returned HTTP (\d+)$/.exec(text);
+  if (match) {
+    return `TrainingPeaks returned HTTP ${match[1]} when the workout was checked.`;
+  }
+  match = /^readback network failure \((.+)\)$/.exec(text);
+  if (match) {
+    return `Checking the workout failed: ${describeTransportFailure(match[1])}.`;
+  }
+  match = /^readback response unreadable \((.+)\)$/.exec(text);
+  if (match) {
+    return `TrainingPeaks returned a response OpenPeaks could not read when the workout was checked (${match[1]}).`;
+  }
+  switch (text) {
+    case "create response was not valid JSON":
+      return "The response from TrainingPeaks was not valid JSON.";
+    case "create response carried no workoutId":
+      return "The response from TrainingPeaks did not include a workout ID.";
+    case "TrainingPeaks sign-in expired during readback":
+      return "TrainingPeaks sign-in expired while the workout was checked.";
+    case "readback was rate limited":
+      return "TrainingPeaks limited requests while the workout was checked.";
+    case "readback failed":
+      return "The workout could not be checked in TrainingPeaks.";
+    default: {
+      if (!text) return "";
+      const sentence = ensureSentence(text);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+  }
+}
+
+function ensureSentence(text) {
+  const value = String(text == null ? "" : text).trim();
+  if (!value) return value;
+  return /[.!?]$/.test(value) ? value : `${value}.`;
+}
+
 function updateUploadState() {
   const button = document.getElementById("upload-button");
   const hint = document.getElementById("upload-hint");
@@ -1901,15 +3949,15 @@ function updateUploadState() {
     state.analysis && Array.isArray(state.analysis.issues) ? state.analysis.issues : [];
   let reason = "";
   if (!state.tp.signedIn) {
-    reason = "Sign in to TrainingPeaks to upload.";
+    reason = "Sign in to TrainingPeaks in Settings to upload.";
   } else if (state.athlete.id === null) {
     reason = "Choose an athlete.";
   } else if (!state.athlete.date) {
     reason = "Choose a date.";
-  } else if (!state.draft) {
-    reason = "Build a draft first.";
+  } else if (state.analysisError) {
+    reason = "Validation failed. Choose Retry validation or edit the draft.";
   } else if (!state.analysis || !state.analysisFresh) {
-    reason = "Analyzing draft…";
+    reason = "Validating draft…";
   } else if (issues.length > 0) {
     reason = "Resolve validation issues before uploading.";
   } else if (state.build.running) {
@@ -1926,16 +3974,20 @@ function updateUploadState() {
     !state.speech.transcribing &&
     !state.speech.busy;
   button.disabled = !ready;
-  if (reason) {
-    hint.textContent = reason;
-  } else if (state.upload.running) {
-    hint.textContent = "Uploading to TrainingPeaks…";
-  } else if (state.confirmOpen) {
-    hint.textContent = "";
-  } else {
-    hint.textContent =
-      "Upload opens a confirmation before anything is sent to TrainingPeaks.";
+  let hintText = reason;
+  if (!hintText && !state.upload.running && !state.confirmOpen) {
+    if (definitelyCreatedUploadError(state.upload.error)) {
+      hintText =
+        "The previous upload created this workout in TrainingPeaks. Check it there before uploading again.";
+    } else if (maybeCreatedUploadError(state.upload.error)) {
+      hintText =
+        "The previous upload may have created this workout in TrainingPeaks. Check it there before uploading again.";
+    } else {
+      hintText =
+        "Upload opens a confirmation before anything is sent to TrainingPeaks.";
+    }
   }
+  if (hint.textContent !== hintText) hint.textContent = hintText;
 }
 
 function snapshotMeta() {
@@ -1948,14 +4000,36 @@ function snapshotMeta() {
   };
 }
 
+function formatSummaryDay(day) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || "");
+  if (!match) return day || "—";
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(date.getTime())) return day;
+  return date.toLocaleDateString(undefined, {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric"
+  });
+}
+
+function formatSummaryTime(time) {
+  if (!time) return "Not set";
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!match) return time;
+  const date = new Date(2000, 0, 1, Number(match[1]), Number(match[2]));
+  if (Number.isNaN(date.getTime())) return time;
+  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
 function summaryList(meta) {
   const list = h("dl", { class: "summary-list" });
   const rows = [
     ["Athlete", meta.athleteName || "—"],
-    ["Date", meta.day || "—"],
-    ["Start time", meta.startTime || "Not set"],
+    ["Date", formatSummaryDay(meta.day)],
+    ["Start time", formatSummaryTime(meta.startTime)],
     ["Title", meta.title || "(untitled)"],
-    ["Expanded steps", meta.expandedSteps === null ? "—" : String(meta.expandedSteps)]
+    ["Steps", meta.expandedSteps == null ? "—" : String(meta.expandedSteps)]
   ];
   for (const row of rows) {
     list.appendChild(h("dt", { text: row[0] }));
@@ -1966,13 +4040,10 @@ function summaryList(meta) {
 
 function renderReceipt(receipt, meta) {
   const box = h("div", { class: "result success-box" });
-  const head = h("div", { class: "result-head" });
-  head.appendChild(h("h3", { text: "Upload verified" }));
-  head.appendChild(h("span", { class: "badge badge-ok", text: "Readback verified" }));
-  box.appendChild(head);
+  box.appendChild(h("h3", { text: "Uploaded to TrainingPeaks" }));
   box.appendChild(
     h("p", {
-      text: `TrainingPeaks workout ID ${receipt.workout_id} was created and its readback matches the draft.`
+      text: `TrainingPeaks workout ID ${receipt.workout_id} was added to the athlete's calendar.`
     })
   );
   const merged = {
@@ -1996,23 +4067,94 @@ function renderReceipt(receipt, meta) {
   return box;
 }
 
+const READBACK_HEADER_DIFFS = {
+  athleteId: "Athlete differs",
+  workoutDay: "Date differs",
+  title: "Title differs",
+  workoutTypeValueId: "Sport differs",
+  startTimePlanned: "Start time differs",
+  structure: "Workout structure differs"
+};
+
+function humanizeReadbackDiff(diff) {
+  const text = String(diff);
+  if (Object.prototype.hasOwnProperty.call(READBACK_HEADER_DIFFS, text)) {
+    return READBACK_HEADER_DIFFS[text];
+  }
+  let match = /^step (\d+): (target|cadence) (min|max) (.+) != (.+)$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} ${match[2]} ${match[3]}: TrainingPeaks has ${match[4]}, draft has ${match[5]}`;
+  }
+  match = /^step (\d+): (target|cadence) (min|max) missing on server$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} ${match[2]} ${match[3]} is missing in TrainingPeaks`;
+  }
+  match = /^step (\d+): (intensity class|length value|length unit) (.+) != (.+)$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} ${match[2]}: TrainingPeaks has ${match[3]}, draft has ${match[4]}`;
+  }
+  match = /^step (\d+): openDuration (.+) != (.+)$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} open duration: TrainingPeaks has ${match[2]}, draft has ${match[3]}`;
+  }
+  match = /^step (\d+): (.+) missing on server$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} ${match[2]} is missing in TrainingPeaks`;
+  }
+  match = /^step (\d+): (.+) unexpected on server$/.exec(text);
+  if (match) {
+    return `Step ${match[1]} ${match[2]}: TrainingPeaks has a value the draft does not`;
+  }
+  match = /^primaryLengthMetric (.+) != (.+)$/.exec(text);
+  if (match) {
+    return `Primary length: TrainingPeaks has ${match[1]}, draft has ${match[2]}`;
+  }
+  match = /^primaryLengthMetric missing on server \(expected (.+)\)$/.exec(text);
+  if (match) {
+    return `Primary length is missing in TrainingPeaks (draft has ${match[1]})`;
+  }
+  match = /^primaryIntensityMetric (.+) != (.+)$/.exec(text);
+  if (match) {
+    return `Primary intensity: TrainingPeaks has ${match[1]}, draft has ${match[2]}`;
+  }
+  match = /^primaryIntensityMetric missing on server \(expected (.+)\)$/.exec(text);
+  if (match) {
+    return `Primary intensity is missing in TrainingPeaks (draft has ${match[1]})`;
+  }
+  match = /^server has (\d+) expanded steps, draft has (\d+)$/.exec(text);
+  if (match) {
+    return `TrainingPeaks has ${match[1]} steps, draft has ${match[2]}`;
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) {
+    return `${humanize(text)} differs`;
+  }
+  return text;
+}
+
 function renderUploadFailure(failure) {
   const error = failure.err;
   const meta = failure.meta;
-  const box = h("div", { class: "result error-box" });
+  const box = h("div", {
+    class: "result error-box",
+    tabindex: "-1"
+  });
   if (error && error.kind === "readback_mismatch") {
     const detail = error.detail && typeof error.detail === "object" ? error.detail : {};
-    box.appendChild(h("h3", { text: "Created — readback not verified" }));
+    const id =
+      detail.workout_id == null ? "the workout" : `workout ID ${detail.workout_id}`;
+    box.appendChild(h("h3", { text: "Uploaded — details differ" }));
     box.appendChild(
       h("p", {
-        text: `TrainingPeaks created workout ${detail.workout_id}, but the server readback differs from the submitted draft. This is not a verified structured upload.`
+        text: `TrainingPeaks created ${id}, but its stored details differ from your draft. The workout is on the athlete's calendar; check it in TrainingPeaks before uploading again.`
       })
     );
     const diffs = Array.isArray(detail.differences) ? detail.differences : [];
     if (diffs.length) {
       box.appendChild(h("p", { class: "field-label", text: "Differences" }));
       const list = h("ul", { class: "diff-list" });
-      for (const diff of diffs) list.appendChild(h("li", { text: String(diff) }));
+      for (const diff of diffs) {
+        list.appendChild(h("li", { text: humanizeReadbackDiff(diff) }));
+      }
       box.appendChild(list);
     }
     if (meta) box.appendChild(summaryList(meta));
@@ -2020,37 +4162,101 @@ function renderUploadFailure(failure) {
   }
   if (error && error.kind === "created_unverified") {
     const detail = error.detail && typeof error.detail === "object" ? error.detail : {};
-    const id = detail.workout_id == null ? "an unknown ID" : `ID ${detail.workout_id}`;
-    box.appendChild(h("h3", { text: "Created — not verified" }));
+    const hasId = detail.workout_id != null;
+    box.appendChild(h("h3", { text: "Uploaded — not verified" }));
     box.appendChild(
       h("p", {
-        text: `TrainingPeaks created the workout (${id}), but it could not be read back: ${detail.reason || "readback failed"}. It is on the athlete's calendar; check it in TrainingPeaks instead of uploading again.`
+        text: hasId
+          ? `TrainingPeaks created workout ID ${detail.workout_id}, but the saved workout could not be confirmed. It is on the athlete's calendar; check it in TrainingPeaks before uploading again.`
+          : "TrainingPeaks created the workout, but its ID could not be confirmed. It is on the athlete's calendar; check it in TrainingPeaks before uploading again."
       })
     );
+    const reasonText = describeReadbackFailure(detail.reason);
+    if (reasonText) {
+      box.appendChild(h("p", { class: "muted", text: reasonText }));
+    }
     if (meta) box.appendChild(summaryList(meta));
     return box;
   }
   if (error && error.kind === "transport") {
+    const uncertain = isCreateWorkoutUncertainTransport(error);
+    if (uncertain) {
+      box.appendChild(h("h3", { text: "Upload outcome unknown" }));
+      box.appendChild(
+        h("p", {
+          text: "The workout may or may not have been created. Check your connection and TrainingPeaks before trying again."
+        })
+      );
+    } else {
+      box.appendChild(h("h3", { text: "Upload failed" }));
+      box.appendChild(
+        h("p", {
+          text: "Nothing was uploaded. Check your connection and try again."
+        })
+      );
+    }
+    box.appendChild(
+      h("p", { class: "muted", text: transportCause(error, { outcomeUnknown: uncertain }) })
+    );
+    if (meta) box.appendChild(summaryList(meta));
+    return box;
+  }
+  if (error && isCreateWorkoutServerError(error)) {
     box.appendChild(h("h3", { text: "Upload outcome unknown" }));
     box.appendChild(
       h("p", {
-        text: `${formatError(error)}. The workout may or may not have been created. Check TrainingPeaks before trying again.`
+        text: "The workout may or may not have been created. Check TrainingPeaks before trying again."
+      })
+    );
+    box.appendChild(
+      h("p", { class: "muted", text: `TrainingPeaks returned HTTP ${error.detail.status}.` })
+    );
+    if (meta) box.appendChild(summaryList(meta));
+    return box;
+  }
+  if (error && error.kind === "rate_limited") {
+    const retry = error.detail && error.detail.retry_after_seconds;
+    const wait = formatWait(retry);
+    box.appendChild(h("h3", { text: "Upload failed — rate limited" }));
+    box.appendChild(
+      h("p", {
+        text: wait
+          ? `Nothing was uploaded. TrainingPeaks is limiting requests; wait ${wait}, then upload again.`
+          : "Nothing was uploaded. TrainingPeaks is limiting requests; wait a moment, then upload again."
       })
     );
     if (meta) box.appendChild(summaryList(meta));
     return box;
   }
   box.appendChild(h("h3", { text: "Upload failed" }));
-  box.appendChild(h("p", { text: formatError(error) }));
-  if (error && error.kind === "validation" && Array.isArray(error.detail)) {
+  if (error && error.kind === "validation" && Array.isArray(error.detail) && error.detail.length) {
+    box.appendChild(
+      h("p", { text: "Nothing was uploaded. Fix these draft issues before uploading:" })
+    );
     const list = h("ul", { class: "issues-list" });
     for (const issue of error.detail) {
-      list.appendChild(h("li", { text: formatIssue(issue) }));
+      const subject = issueSubject(
+        state.draft || {},
+        issue && issue.path ? issue.path : ""
+      );
+      const message = issue && issue.message ? issue.message : "invalid";
+      list.appendChild(h("li", { text: `${subject}: ${message}` }));
     }
     box.appendChild(list);
-  }
-  if (error && error.kind === "rate_limited") {
-    box.appendChild(h("p", { class: "muted", text: "No request was replayed automatically." }));
+  } else if (
+    error &&
+    (error.kind === "credential_expired" || error.kind === "training_peaks_signed_out")
+  ) {
+    box.appendChild(
+      h("p", {
+        text:
+          error.kind === "credential_expired"
+            ? "Nothing was uploaded. TrainingPeaks sign-in expired. Sign in to TrainingPeaks again in Settings."
+            : "Nothing was uploaded. Sign in to TrainingPeaks in Settings, then upload again."
+      })
+    );
+  } else {
+    box.appendChild(h("p", { text: `Nothing was uploaded. ${ensureSentence(formatError(error))}` }));
   }
   if (meta) box.appendChild(summaryList(meta));
   return box;
@@ -2089,16 +4295,80 @@ function defaultRecoveryNotice(rests) {
   return `${count} ${noun} ${durationText} ${verb} added between efforts. ${review} before confirming.`;
 }
 
+function closeConfirm() {
+  if (state.upload.running) return;
+  state.confirmOpen = false;
+  state.confirmMeta = null;
+  renderUpload();
+  updateUploadState();
+  renderPromptState();
+  const uploadBtn = document.getElementById("upload-button");
+  if (uploadBtn && !uploadBtn.disabled) uploadBtn.focus();
+}
+
+function clearUploadNotice() {
+  if (!state.upload.receipt && !state.upload.receiptMeta) return;
+  state.upload.receipt = null;
+  state.upload.receiptMeta = null;
+  renderUpload();
+}
+
+function focusUploadOutcome() {
+  if (state.upload.receipt) {
+    const prompt = document.getElementById("prompt-input");
+    if (prompt) prompt.focus();
+    return;
+  }
+  if (state.upload.error) {
+    const target = document.querySelector("#upload-result .error-box");
+    if (target) target.focus();
+  }
+}
+
 function renderUpload() {
   const confirm = document.getElementById("confirm-panel");
+  if (!confirm.dataset.escapeBound) {
+    confirm.dataset.escapeBound = "true";
+    confirm.addEventListener("keydown", (event) => {
+      if (!state.confirmOpen) return;
+      if (event.key === "Escape" && !state.upload.running) {
+        event.preventDefault();
+        closeConfirm();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusables = Array.from(confirm.querySelectorAll("button:not(:disabled)"));
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const index = focusables.indexOf(document.activeElement);
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (index === -1 || index === focusables.length - 1) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+  }
   confirm.replaceChildren();
-  if (state.confirmOpen && state.draft) {
+  if (state.confirmOpen && state.draft && !state.upload.running) {
     confirm.classList.remove("hidden");
     const meta = state.confirmMeta || snapshotMeta();
-    confirm.appendChild(h("h3", { text: "Confirm upload to TrainingPeaks" }));
+    const priorCertain = definitelyCreatedUploadError(state.upload.error);
+    const priorMaybeCreated = maybeCreatedUploadError(state.upload.error);
+    confirm.appendChild(
+      h("h3", { id: "confirm-heading", text: "Confirm upload to TrainingPeaks" })
+    );
     confirm.appendChild(
       h("p", {
-        text: "Review the athlete, day, title and step count. Nothing has been sent yet."
+        text: priorCertain
+          ? "A previous upload already created this workout in TrainingPeaks. Check it there before confirming another upload."
+          : priorMaybeCreated
+            ? "A previous upload may already have created this workout in TrainingPeaks. Check it there before confirming another upload."
+            : "Review the athlete, date, start time, title and steps below. Nothing has been sent yet."
       })
     );
     const flaggedRests = defaultRecoveriesInDraft(state.draft);
@@ -2113,26 +4383,19 @@ function renderUpload() {
     confirm.appendChild(summaryList(meta));
     const actions = h("div", { class: "row compact" });
     const confirmBtn = h("button", {
+      id: "confirm-upload-button",
       type: "button",
       class: "btn primary",
-      text: state.upload.running ? "Uploading…" : "Confirm upload"
+      text: "Confirm upload"
     });
-    confirmBtn.disabled = state.upload.running;
     confirmBtn.addEventListener("click", onConfirmUpload);
     const cancelBtn = h("button", {
+      id: "confirm-cancel-button",
       type: "button",
       class: "btn",
       text: "Cancel"
     });
-    cancelBtn.disabled = state.upload.running;
-    cancelBtn.addEventListener("click", () => {
-      if (state.upload.running) return;
-      state.confirmOpen = false;
-      state.confirmMeta = null;
-      renderUpload();
-      updateUploadState();
-      renderPromptState();
-    });
+    cancelBtn.addEventListener("click", closeConfirm);
     actions.appendChild(confirmBtn);
     actions.appendChild(cancelBtn);
     confirm.appendChild(actions);
@@ -2141,15 +4404,54 @@ function renderUpload() {
   }
 
   const result = document.getElementById("upload-result");
-  result.replaceChildren();
   if (state.upload.running) {
-    result.appendChild(h("p", { class: "muted", text: "Uploading to TrainingPeaks…" }));
-  } else if (state.upload.receipt) {
-    result.appendChild(renderReceipt(state.upload.receipt, state.upload.receiptMeta));
+    result.replaceChildren(h("p", { class: "muted", text: "Uploading to TrainingPeaks…" }));
+    result.dataset.mode = "running";
+    result._error = null;
+    result._meta = null;
   } else if (state.upload.error) {
-    result.appendChild(
-      renderUploadFailure({ err: state.upload.error, meta: state.upload.failureMeta })
-    );
+    if (
+      result.dataset.mode !== "error" ||
+      result._error !== state.upload.error ||
+      result._meta !== state.upload.failureMeta
+    ) {
+      result.replaceChildren(
+        renderUploadFailure({ err: state.upload.error, meta: state.upload.failureMeta })
+      );
+      result.dataset.mode = "error";
+      result._error = state.upload.error;
+      result._meta = state.upload.failureMeta;
+    }
+  } else {
+    if (result.dataset.mode !== "") {
+      result.replaceChildren();
+      result.dataset.mode = "";
+    }
+    result._error = null;
+    result._meta = null;
+  }
+
+  const notice = document.getElementById("upload-notice");
+  if (notice) {
+    if (!state.upload.running && state.upload.receipt) {
+      if (
+        notice.dataset.mode !== "receipt" ||
+        notice._receipt !== state.upload.receipt ||
+        notice._meta !== state.upload.receiptMeta
+      ) {
+        notice.replaceChildren(renderReceipt(state.upload.receipt, state.upload.receiptMeta));
+        notice.dataset.mode = "receipt";
+        notice._receipt = state.upload.receipt;
+        notice._meta = state.upload.receiptMeta;
+      }
+    } else {
+      if (notice.dataset.mode !== "") {
+        notice.replaceChildren();
+        notice.dataset.mode = "";
+      }
+      notice._receipt = null;
+      notice._meta = null;
+    }
   }
 }
 
@@ -2187,12 +4489,16 @@ function onUploadClick() {
   state.confirmOpen = true;
   state.upload.receipt = null;
   state.upload.receiptMeta = null;
-  state.upload.error = null;
-  state.upload.failureMeta = null;
+  if (!maybeCreatedUploadError(state.upload.error)) {
+    state.upload.error = null;
+    state.upload.failureMeta = null;
+  }
   state.confirmMeta = snapshotMeta();
   renderUpload();
   updateUploadState();
   renderPromptState();
+  const cancelBtn = document.getElementById("confirm-cancel-button");
+  if (cancelBtn) cancelBtn.focus();
 }
 
 async function onConfirmUpload() {
@@ -2210,10 +4516,15 @@ async function onConfirmUpload() {
   renderUpload();
   updateUploadState();
   renderPromptState();
+  const progress = document.getElementById("upload-result");
+  if (progress) progress.focus();
   try {
-    await invokeCore("upload_workout", args);
+    const receipt = await invokeCore("upload_workout", args);
     resetBuilderForNewWorkout();
+    state.upload.receipt = receipt;
+    state.upload.receiptMeta = meta;
   } catch (error) {
+    await resyncAuthAfter(error);
     state.upload.error = error;
     state.upload.failureMeta = meta;
   } finally {
@@ -2223,6 +4534,7 @@ async function onConfirmUpload() {
     renderUpload();
     updateUploadState();
     renderPromptState();
+    focusUploadOutcome();
   }
 }
 
@@ -2247,10 +4559,17 @@ function persistSidebarPreference(collapsed) {
 function applySidebar() {
   const shell = document.getElementById("app");
   if (shell) shell.classList.toggle("sidebar-collapsed", state.sidebarCollapsed);
+  for (const tab of document.querySelectorAll(".tab")) {
+    if (!state.sidebarCollapsed) {
+      tab.removeAttribute("title");
+      continue;
+    }
+    const labelNode = tab.querySelector(".tab-label");
+    if (labelNode) tab.title = labelNode.textContent;
+  }
   const toggle = document.getElementById("sidebar-toggle");
   if (!toggle) return;
   const label = state.sidebarCollapsed ? "Expand navigation" : "Collapse navigation";
-  toggle.setAttribute("aria-expanded", state.sidebarCollapsed ? "false" : "true");
   toggle.setAttribute("aria-label", label);
   toggle.title = label;
   setIcon(toggle, state.sidebarCollapsed ? "panel-expand" : "panel-collapse");
@@ -2262,29 +4581,40 @@ function switchSidebar() {
   applySidebar();
 }
 
+const tabScrollPositions = { builder: 0, settings: 0 };
+
 function switchTab(tab) {
   if (tab !== "builder" && tab !== "settings") return;
+  const changed = state.activeTab !== tab;
+  if (changed) tabScrollPositions[state.activeTab] = window.scrollY;
   state.activeTab = tab;
   const onBuilder = tab === "builder";
   const builderTab = document.getElementById("tab-builder");
   const settingsTab = document.getElementById("tab-settings");
+  const pageTitle = document.getElementById("page-title");
+  if (pageTitle) pageTitle.textContent = onBuilder ? "Workout Builder" : "Settings";
   document.getElementById("builder-tab").hidden = !onBuilder;
   document.getElementById("settings-tab").hidden = onBuilder;
   builderTab.setAttribute("aria-selected", onBuilder ? "true" : "false");
   settingsTab.setAttribute("aria-selected", onBuilder ? "false" : "true");
   builderTab.tabIndex = onBuilder ? 0 : -1;
   settingsTab.tabIndex = onBuilder ? -1 : 0;
+  if (changed) window.scrollTo(0, tabScrollPositions[tab]);
 }
 
 /* ---------- Speech: Whisper model and dictation ---------- */
 
 function speechErrorMessage(error) {
-  if (error && typeof error === "object" && typeof error.message === "string" && error.message) {
-    return error.message;
+  if (error && typeof error === "object") {
+    const code = typeof error.code === "string" ? error.code : "";
+    if (code === "download") {
+      return "The Whisper Small download could not finish. Check your internet connection and try again.";
+    }
+    if (typeof error.message === "string" && error.message) return ensureSentence(error.message);
+    if (code) return ensureSentence(code);
   }
-  if (typeof error === "string" && error) return error;
-  if (error && typeof error === "object" && error.code) return String(error.code);
-  return String(error);
+  if (typeof error === "string" && error) return ensureSentence(error);
+  return ensureSentence(String(error));
 }
 
 function applySpeechStatus(status) {
@@ -2303,7 +4633,53 @@ function applySpeechStatus(status) {
 }
 
 function formatMiB(bytes) {
-  return `${Math.floor((Number(bytes) || 0) / (1024 * 1024))} MiB`;
+  return `${Math.round((Number(bytes) || 0) / 1_000_000)} MB`;
+}
+
+function isSpeechCancelError(error) {
+  if (!error || typeof error !== "object") return false;
+  return /cancelled|canceled/i.test(String(error.message || ""));
+}
+
+const SPEECH_DOWNLOAD_HINT = "Download Whisper Small in Settings to dictate.";
+
+function clearDictationStatus() {
+  const speech = state.speech;
+  if (speech.statusTimer) {
+    clearTimeout(speech.statusTimer);
+    speech.statusTimer = null;
+  }
+  speech.statusText = "";
+  speech.statusError = false;
+}
+
+function setDictationStatus(text, isError, sticky) {
+  const speech = state.speech;
+  if (speech.statusTimer) {
+    clearTimeout(speech.statusTimer);
+    speech.statusTimer = null;
+  }
+  speech.statusText = text || "";
+  speech.statusError = Boolean(isError && text);
+  if (speech.statusText && !speech.statusError && !sticky) {
+    const shown = speech.statusText;
+    speech.statusTimer = setTimeout(() => {
+      speech.statusTimer = null;
+      if (state.speech.statusText === shown) {
+        state.speech.statusText = "";
+        state.speech.statusError = false;
+        renderSpeech();
+      }
+    }, 12000);
+  }
+  renderSpeech();
+}
+
+function clearDictationNotice() {
+  const speech = state.speech;
+  if (!speech.statusText || speech.transcribing || speech.recording) return;
+  clearDictationStatus();
+  renderSpeech();
 }
 
 function renderSpeech() {
@@ -2312,7 +4688,7 @@ function renderSpeech() {
   const cancelDownloadBtn = document.getElementById("whisper-cancel-download");
   const progress = document.getElementById("whisper-progress");
   const progressLabel = document.getElementById("whisper-progress-label");
-  const statusText = document.getElementById("whisper-status-text");
+  const badge = document.getElementById("whisper-badge");
   const dictateBtn = document.getElementById("dictation-button");
   const cancelDictationBtn = document.getElementById("dictation-cancel");
   const indicator = document.getElementById("recording-indicator");
@@ -2320,11 +4696,13 @@ function renderSpeech() {
 
   const downloadActive = speech.downloading || speech.downloadPending;
   if (downloadBtn) {
-    downloadBtn.disabled = downloadActive || speech.busy || speech.downloaded;
-    setButtonLabel(
-      downloadBtn,
-      speech.downloaded ? "Whisper Small downloaded" : "Download Whisper Small"
-    );
+    downloadBtn.classList.toggle("hidden", speech.downloaded);
+    downloadBtn.disabled = downloadActive || speech.busy;
+    setButtonLabel(downloadBtn, downloadActive ? "Downloading…" : "Download Whisper Small");
+  }
+  const whisperActions = document.getElementById("whisper-actions");
+  if (whisperActions) {
+    whisperActions.classList.toggle("hidden", speech.downloaded && !downloadActive);
   }
   if (cancelDownloadBtn) {
     cancelDownloadBtn.classList.toggle("hidden", !downloadActive);
@@ -2347,21 +4725,19 @@ function renderSpeech() {
       progressLabel.textContent = "";
     }
   }
-  if (statusText) {
-    if (speech.error) {
-      statusText.textContent = speech.error;
-      statusText.className = "error";
-    } else if (downloadActive) {
-      statusText.textContent = "Downloading Whisper Small…";
-      statusText.className = "muted";
-    } else if (speech.downloaded) {
-      statusText.textContent = "Whisper Small is ready. Audio is transcribed on this Mac.";
-      statusText.className = "muted";
-    } else {
-      statusText.textContent = "Not downloaded. Whisper Small is about 466 MiB.";
-      statusText.className = "muted";
-    }
+  if (badge) {
+    const badgeText = downloadActive
+      ? "Downloading…"
+      : speech.downloaded
+        ? "Ready"
+        : "Not downloaded";
+    const badgeClass = !downloadActive && speech.downloaded ? "badge badge-ok" : "badge";
+    if (badge.textContent !== badgeText) badge.textContent = badgeText;
+    if (badge.className !== badgeClass) badge.className = badgeClass;
   }
+  const errorText =
+    speech.error && !isSpeechCancelError({ message: speech.error }) ? speech.error : "";
+  setText("whisper-error", errorText);
 
   if (dictateBtn) {
     const dictateLabel = speech.recording
@@ -2373,7 +4749,13 @@ function renderSpeech() {
     dictateBtn.setAttribute("aria-label", dictateLabel);
     dictateBtn.title = dictateLabel;
     dictateBtn.classList.toggle("recording", speech.recording);
-    dictateBtn.disabled = speech.busy || speech.transcribing || speech.cancelBusy;
+    dictateBtn.disabled =
+      speech.busy ||
+      speech.transcribing ||
+      speech.cancelBusy ||
+      state.build.running ||
+      state.confirmOpen ||
+      state.upload.running;
   }
   if (cancelDictationBtn) {
     cancelDictationBtn.classList.toggle("hidden", !speech.recording);
@@ -2383,7 +4765,14 @@ function renderSpeech() {
     indicator.classList.toggle("hidden", !speech.recording);
   }
   if (dictationStatus) {
-    dictationStatus.textContent = speech.statusText;
+    if (speech.downloaded && speech.statusText === SPEECH_DOWNLOAD_HINT) {
+      clearDictationStatus();
+    }
+    const text = speech.statusText || "";
+    if (dictationStatus.textContent !== text) dictationStatus.textContent = text;
+    dictationStatus.className = speech.statusError
+      ? "error prompt-status"
+      : "muted prompt-status";
   }
 }
 
@@ -2420,8 +4809,9 @@ async function pollSpeechStatus() {
 async function loadWhisperStatus() {
   try {
     applySpeechStatus(await invokeCore("whisper_status"));
+    state.speech.error = "";
   } catch (error) {
-    state.speech.error = speechErrorMessage(error);
+    state.speech.error = isSpeechCancelError(error) ? "" : speechErrorMessage(error);
   }
   renderSpeech();
   ensureSpeechPoll();
@@ -2430,42 +4820,64 @@ async function loadWhisperStatus() {
 async function onWhisperDownload() {
   const speech = state.speech;
   if (speech.busy || speech.downloadPending || speech.downloading) return;
-  speech.busy = true;
+  const downloadBtn = document.getElementById("whisper-download");
+  const cancelBtn = document.getElementById("whisper-cancel-download");
+  const fromButton = document.activeElement === downloadBtn;
   speech.downloadPending = true;
   speech.error = "";
   renderSpeech();
+  if (fromButton && cancelBtn) cancelBtn.focus();
   ensureSpeechPoll();
   try {
     applySpeechStatus(await invokeCore("whisper_download"));
   } catch (error) {
-    speech.error = speechErrorMessage(error);
+    if (!isSpeechCancelError(error)) {
+      speech.error = speechErrorMessage(error);
+    }
     try {
       applySpeechStatus(await invokeCore("whisper_status"));
     } catch (ignored) {
       // Keep the download error visible.
     }
   } finally {
-    speech.busy = false;
     speech.downloadPending = false;
     renderSpeech();
     ensureSpeechPoll();
+    const activeEl = document.activeElement;
+    const focusLost = !activeEl || activeEl === document.body || activeEl === cancelBtn;
+    if (fromButton && focusLost) {
+      const target = speech.downloaded
+        ? document.getElementById("whisper-badge")
+        : downloadBtn;
+      if (target && !target.classList.contains("hidden")) target.focus();
+    }
   }
 }
 
 async function onWhisperCancelDownload() {
   const speech = state.speech;
   if (speech.cancelBusy || !(speech.downloading || speech.downloadPending)) return;
+  const cancelBtn = document.getElementById("whisper-cancel-download");
+  const fromButton = document.activeElement === cancelBtn;
   speech.cancelBusy = true;
   speech.error = "";
   renderSpeech();
   try {
     applySpeechStatus(await invokeCore("whisper_cancel_download"));
   } catch (error) {
-    speech.error = speechErrorMessage(error);
+    if (!isSpeechCancelError(error)) speech.error = speechErrorMessage(error);
   } finally {
     speech.cancelBusy = false;
     renderSpeech();
     ensureSpeechPoll();
+    const activeEl = document.activeElement;
+    const focusLost = !activeEl || activeEl === document.body || activeEl === cancelBtn;
+    if (fromButton && focusLost) {
+      const target = speech.downloaded
+        ? document.getElementById("whisper-badge")
+        : document.getElementById("whisper-download");
+      if (target && !target.classList.contains("hidden")) target.focus();
+    }
   }
 }
 
@@ -2482,13 +4894,15 @@ function appendDictatedText(text) {
   }
   promptInput.value = next;
   state.prompt = next;
+  clearUploadNotice();
+  if (state.build.error) state.build.error = null;
   promptInput.focus();
   promptInput.setSelectionRange(next.length, next.length);
   renderPromptState();
 }
 
 async function onDictationButtonClick() {
-  if (state.confirmOpen || state.upload.running) return;
+  if (state.confirmOpen || state.upload.running || state.build.running) return;
   const speech = state.speech;
   if (speech.busy) return;
   if (speech.recording) {
@@ -2500,25 +4914,30 @@ async function onDictationButtonClick() {
     try {
       applySpeechStatus(await invokeCore("whisper_status"));
     } catch (error) {
-      speech.statusText = speechErrorMessage(error);
-      renderSpeech();
+      setDictationStatus(speechErrorMessage(error), true);
       return;
     }
   }
   if (!speech.downloaded) {
-    speech.statusText = "Download Whisper Small in Settings to dictate.";
-    renderSpeech();
+    if (speech.downloading || speech.downloadPending) {
+      setDictationStatus(
+        "Whisper Small is still downloading. Wait for it to finish, then dictate.",
+        false
+      );
+    } else {
+      setDictationStatus(SPEECH_DOWNLOAD_HINT, false);
+    }
     return;
   }
   speech.busy = true;
-  speech.statusText = "";
+  clearDictationStatus();
   renderSpeech();
   try {
     applySpeechStatus(await invokeCore("dictation_start"));
     speech.recording = true;
   } catch (error) {
     speech.recording = false;
-    speech.statusText = speechErrorMessage(error);
+    setDictationStatus(speechErrorMessage(error), true);
   } finally {
     speech.busy = false;
     renderSpeech();
@@ -2533,21 +4952,20 @@ async function stopDictation() {
   speech.busy = true;
   speech.recording = false;
   speech.transcribing = true;
-  speech.statusText = "Transcribing…";
-  renderSpeech();
+  setDictationStatus("Transcribing…", false, true);
   renderPromptState();
   ensureSpeechPoll();
   try {
     const result = await invokeCore("dictation_stop");
     const text = result && typeof result.text === "string" ? result.text.trim() : "";
     if (text) {
-      speech.statusText = "";
+      clearDictationStatus();
       appendDictatedText(text);
     } else {
-      speech.statusText = "No speech detected. Try again.";
+      setDictationStatus("No speech detected. Try again.", false);
     }
   } catch (error) {
-    speech.statusText = speechErrorMessage(error);
+    setDictationStatus(speechErrorMessage(error), true);
   } finally {
     speech.transcribing = false;
     speech.recording = false;
@@ -2572,9 +4990,9 @@ async function onDictationCancel() {
     applySpeechStatus(await invokeCore("dictation_cancel"));
     speech.recording = false;
     speech.transcribing = false;
-    speech.statusText = "";
+    clearDictationStatus();
   } catch (error) {
-    speech.statusText = speechErrorMessage(error);
+    setDictationStatus(speechErrorMessage(error), true);
   } finally {
     speech.busy = false;
     renderSpeech();
@@ -2592,9 +5010,17 @@ function bindStaticControls() {
   document.getElementById("tab-settings").addEventListener("click", () => switchTab("settings"));
   for (const id of ["tab-builder", "tab-settings"]) {
     document.getElementById(id).addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      let next;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        next = state.activeTab === "builder" ? "settings" : "builder";
+      } else if (event.key === "Home") {
+        next = "builder";
+      } else if (event.key === "End") {
+        next = "settings";
+      } else {
+        return;
+      }
       event.preventDefault();
-      const next = state.activeTab === "builder" ? "settings" : "builder";
       switchTab(next);
       const nextTab = document.getElementById(`tab-${next}`);
       if (nextTab) nextTab.focus();
@@ -2602,6 +5028,7 @@ function bindStaticControls() {
   }
   document.getElementById("tp-sign-in").addEventListener("click", onTpSignIn);
   document.getElementById("tp-sign-out").addEventListener("click", onTpSignOut);
+  document.getElementById("tp-retry").addEventListener("click", onTpRetry);
   for (const provider of PROVIDERS) {
     const info = PROVIDER_INFO[provider];
     document
@@ -2611,6 +5038,7 @@ function bindStaticControls() {
   document
     .getElementById("model-cancel-sign-in")
     .addEventListener("click", onCancelModelSignIn);
+  document.getElementById("model-retry").addEventListener("click", onModelRetry);
   document
     .getElementById("athlete-select")
     .addEventListener("change", onAthleteSelectChange);
@@ -2618,15 +5046,30 @@ function bindStaticControls() {
   document
     .getElementById("athlete-start-time")
     .addEventListener("change", onStartTimeChange);
+  document.getElementById("athlete-retry").addEventListener("click", onAthleteRetry);
   const promptInput = document.getElementById("prompt-input");
   promptInput.addEventListener("input", () => {
     state.prompt = promptInput.value;
+    clearUploadNotice();
+    if (state.build.error) state.build.error = null;
+    clearDictationNotice();
     renderPromptState();
+  });
+  promptInput.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+    event.preventDefault();
+    onBuildDraft();
   });
   document.getElementById("build-provider").addEventListener("change", (event) => {
     const value = event.target.value;
-    if (PROVIDERS.includes(value) && isSignedIn(value)) {
+    if (
+      PROVIDERS.includes(value) &&
+      state.models.loaded &&
+      !state.models.checkFailed &&
+      isSignedIn(value)
+    ) {
       state.models.selected = value;
+      if (state.build.error) state.build.error = null;
       renderPromptState();
     }
   });
@@ -2642,6 +5085,8 @@ function bindStaticControls() {
 
 async function init() {
   bindStaticControls();
+  watchTimelineWidth();
+  watchPromptWidth();
   state.sidebarCollapsed = readSidebarPreference();
   applySidebar();
   switchTab(state.activeTab);

@@ -40,7 +40,8 @@ pub enum CoreError {
     #[error("TrainingPeaks login cancelled")]
     LoginCancelled,
 
-    /// HTTP 429. Never replayed automatically.
+    /// TrainingPeaks HTTP 429. Never replayed automatically. Model-provider 429s are
+    /// `Model { reason: ModelFailure::RateLimited }`.
     #[error("rate limited")]
     RateLimited { retry_after_seconds: Option<u64> },
 
@@ -143,6 +144,8 @@ pub enum ModelFailure {
     StreamFailed(String),
     /// The overall deadline elapsed.
     Timeout,
+    /// HTTP 429 from the provider. Never replayed automatically.
+    RateLimited { retry_after_seconds: Option<u64> },
 }
 
 impl CoreError {

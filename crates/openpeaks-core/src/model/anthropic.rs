@@ -48,8 +48,11 @@ impl AnthropicClient {
                 continue;
             }
             if status.as_u16() == 429 {
-                return Err(CoreError::RateLimited {
-                    retry_after_seconds: retry_after(&response),
+                return Err(CoreError::Model {
+                    provider: ModelProvider::Anthropic,
+                    reason: ModelFailure::RateLimited {
+                        retry_after_seconds: retry_after(&response),
+                    },
                 });
             }
             return Err(CoreError::Request {

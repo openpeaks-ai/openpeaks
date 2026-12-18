@@ -8,14 +8,14 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div id="app" class="app-shell">
+  <div id="app" class="app-shell" data-tauri-drag-region>
     <aside class="sidebar" aria-label="Navigation" data-tauri-drag-region>
       <div class="sidebar-head" data-tauri-drag-region>
-        <div class="brand">
-          <img class="brand-mark" src="brand/mark.svg" width="24" height="24" alt="OpenPeaks">
-          <span class="wordmark">open<span class="wordmark-peaks">peaks</span></span>
+        <div class="brand" data-tauri-drag-region>
+          <img class="brand-mark" src="brand/mark.svg" width="24" height="24" alt="" data-tauri-drag-region>
+          <span class="wordmark" data-tauri-drag-region>open<span class="wordmark-peaks" data-tauri-drag-region>peaks</span></span>
         </div>
-        <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Collapse navigation" aria-expanded="true" title="Collapse navigation"></button>
+        <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Collapse navigation" title="Collapse navigation"></button>
       </div>
       <div class="tablist" role="tablist" aria-label="Sections" aria-orientation="vertical">
         <button id="tab-builder" class="tab" type="button" role="tab" aria-selected="true" aria-controls="builder-tab" tabindex="0">
@@ -30,6 +30,8 @@
     </aside>
 
     <main class="main-content">
+      <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
+      <h1 id="page-title" class="page-title" data-tauri-drag-region>Workout Builder</h1>
       <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder">
         <section id="athlete-section" class="panel" aria-labelledby="athlete-heading">
           <h2 id="athlete-heading" class="sr-only">Athlete and day</h2>
@@ -51,52 +53,70 @@
           </div>
           <p id="athlete-tz" class="muted"></p>
           <p id="athlete-error" class="error" role="alert"></p>
+          <button id="athlete-retry" class="btn small hidden" type="button">Try again</button>
         </section>
 
         <section id="prompt-section" class="panel" aria-labelledby="prompt-heading">
           <h2 id="prompt-heading" class="sr-only">Workout prompt</h2>
           <label class="field" for="prompt-input">
             <span class="field-label sr-only">Workout description</span>
-            <textarea id="prompt-input" rows="4" placeholder="Describe your workout…"></textarea>
+            <textarea id="prompt-input" rows="4" placeholder="Describe your workout…" aria-describedby="prompt-hint"></textarea>
           </label>
-          <p class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
+          <p id="prompt-hint" class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
           <div class="prompt-actions">
             <select id="build-provider" aria-label="Provider for building drafts">
               <option value="anthropic">Claude Opus 5.5</option>
               <option value="openai-codex">GPT-6.2 Sol</option>
             </select>
             <div class="prompt-build-actions">
-              <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
               <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
               <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
-              <span id="dictation-status" class="muted" role="status"></span>
-              <button id="build-draft" class="btn primary" type="button" disabled>
+              <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
+              <button id="build-draft" class="btn primary" type="button" disabled aria-describedby="build-hint" aria-keyshortcuts="Meta+Enter" title="Build workout (⌘↩)">
                 <span class="btn-label">Build workout</span>
               </button>
             </div>
           </div>
+          <p id="dictation-status" class="muted prompt-status" role="status"></p>
+          <p id="build-hint" class="hint build-hint"></p>
+          <p id="build-status" class="sr-only" role="status"></p>
           <p id="build-error" class="error" role="alert"></p>
         </section>
+
+        <div id="upload-notice" role="status"></div>
 
         <section id="draft-section" class="panel" aria-labelledby="draft-heading" hidden>
           <div class="section-head">
             <h2 id="draft-heading">Draft</h2>
           </div>
-          <p id="draft-empty" class="muted">No draft yet. Describe a workout above and choose Build workout.</p>
           <div id="draft-editor" class="hidden"></div>
-          <div id="analysis" class="analysis hidden"></div>
+          <div id="analysis" class="analysis hidden" role="group" aria-label="Validation" tabindex="-1">
+            <div class="analysis-top">
+              <div id="analysis-summary" class="analysis-summary"></div>
+              <div id="analysis-status" class="analysis-status hidden">
+                <p id="analysis-error" class="error analysis-error hidden"><span class="analysis-error-title">Validation failed.</span><span id="analysis-error-detail"></span></p>
+                <button id="analysis-retry" class="btn small analysis-retry hidden" type="button">Retry validation</button>
+                <span id="analysis-analyzing" class="muted hidden">Validating…</span>
+              </div>
+            </div>
+            <div id="analysis-issues"></div>
+            <div id="analysis-warnings"></div>
+            <div id="analysis-metrics"></div>
+            <div id="analysis-info"></div>
+            <p id="analysis-live" class="sr-only" role="status" aria-live="polite"></p>
+          </div>
         </section>
 
         <section id="upload-section" class="panel" aria-labelledby="upload-heading" hidden>
           <h2 id="upload-heading" class="sr-only">Upload</h2>
           <div class="row">
-            <button id="upload-button" class="btn" type="button" disabled>
+            <button id="upload-button" class="btn" type="button" disabled aria-describedby="upload-hint">
               <span class="btn-label">Upload to TrainingPeaks</span>
             </button>
           </div>
           <p id="upload-hint" class="muted"></p>
-          <div id="confirm-panel" class="confirm hidden" role="dialog" aria-modal="true" aria-label="Confirm upload"></div>
-          <div id="upload-result"></div>
+          <div id="confirm-panel" class="confirm hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-heading" tabindex="-1"></div>
+          <div id="upload-result" role="status" tabindex="-1"></div>
         </section>
       </section>
 
@@ -104,44 +124,48 @@
         <section id="tp-section" class="panel" aria-labelledby="tp-heading">
           <div class="section-head">
             <h2 id="tp-heading">TrainingPeaks</h2>
-            <span id="tp-status" class="badge">Checking…</span>
+            <span id="tp-status" class="badge" role="status" tabindex="-1">Checking…</span>
           </div>
-          <div class="row">
+          <div class="row" id="tp-actions">
             <button id="tp-sign-in" class="btn primary" type="button">Sign in to TrainingPeaks</button>
-            <button id="tp-sign-out" class="btn" type="button" disabled>Sign out</button>
+            <button id="tp-sign-out" class="btn" type="button" aria-label="Sign out of TrainingPeaks" disabled>Sign out</button>
+            <button id="tp-retry" class="btn hidden" type="button">Try again</button>
           </div>
+          <p id="tp-busy-hint" class="muted hidden">Finish signing in in the TrainingPeaks window, or close it to cancel.</p>
           <p id="tp-error" class="error" role="alert"></p>
         </section>
 
         <section id="model-section" class="panel" aria-labelledby="model-heading">
           <div class="section-head">
             <h2 id="model-heading">Model accounts</h2>
+            <button id="model-retry" class="btn small hidden" type="button">Try again</button>
           </div>
-          <div class="row">
+          <div class="row" id="model-actions">
             <button id="model-anthropic-sign-in" class="btn primary" type="button">Continue with Claude</button>
             <button id="model-codex-sign-in" class="btn primary" type="button">Continue with ChatGPT</button>
             <button id="model-cancel-sign-in" class="btn warn hidden" type="button">Cancel sign-in</button>
           </div>
-          <p id="model-pending" class="muted hidden"></p>
-          <div id="model-accounts" class="model-accounts"></div>
-          <p class="note">OpenPeaks stores these OAuth credentials in its own Keychain entries. It does not use omp or provider CLI credentials.</p>
+          <p id="model-pending" class="muted hidden" role="status"></p>
           <p id="model-error" class="error" role="alert"></p>
+          <div id="model-accounts" class="model-accounts"></div>
+          <p class="note">OpenPeaks stores these sign-ins in its own Keychain entries and does not read credentials from other apps.</p>
         </section>
 
         <section id="whisper-card" class="panel" aria-labelledby="whisper-heading">
           <div class="section-head">
-            <h2 id="whisper-heading">Whisper</h2>
+            <h2 id="whisper-heading">Dictation</h2>
+            <span id="whisper-badge" class="badge" role="status" tabindex="-1">Not downloaded</span>
           </div>
-          <p class="note">Whisper Small (multilingual), about 466 MiB. Audio is transcribed on this Mac.</p>
-          <div class="row">
+          <p class="note">Whisper Small (multilingual), about 488 MB. Audio is transcribed on this Mac.</p>
+          <div class="row" id="whisper-actions">
             <button id="whisper-download" class="btn primary" type="button">
               <span class="btn-label">Download Whisper Small</span>
             </button>
             <button id="whisper-cancel-download" class="icon-btn hidden" type="button" aria-label="Cancel download" title="Cancel download"><span class="icon-slot" data-icon="close"></span></button>
           </div>
-          <progress id="whisper-progress" class="hidden" max="100" value="0"></progress>
+          <progress id="whisper-progress" class="hidden" max="100" value="0" aria-label="Whisper model download progress"></progress>
           <p id="whisper-progress-label" class="muted"></p>
-          <p id="whisper-status-text" class="muted"></p>
+          <p id="whisper-error" class="error" role="alert"></p>
         </section>
       </section>
     </main>

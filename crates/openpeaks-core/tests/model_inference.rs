@@ -664,8 +664,11 @@ async fn anthropic_rate_limit_surfaces_retry_after() {
     let err = client.complete("prompt").await.unwrap_err();
     assert_eq!(
         err,
-        CoreError::RateLimited {
-            retry_after_seconds: Some(42)
+        CoreError::Model {
+            provider: ModelProvider::Anthropic,
+            reason: ModelFailure::RateLimited {
+                retry_after_seconds: Some(42)
+            }
         }
     );
     assert_eq!(
