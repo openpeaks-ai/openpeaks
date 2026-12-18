@@ -119,12 +119,12 @@ fn valid_watt_ftp(metric: IntensityMetric, ftp_watts: Option<f64>) -> Result<Opt
     }
 }
 
-/// TrainingPeaks' zone-1 default for a warm-up or cool-down step with no stated target.
-fn tp_warmup_cooldown_default(step: &Step, metric: IntensityMetric) -> Option<TargetRange> {
+/// TrainingPeaks' zone-1 default for a warm-up, cool-down or rest step with no stated target.
+fn tp_zone_one_default(step: &Step, metric: IntensityMetric) -> Option<TargetRange> {
     if step.target.is_some()
         || !matches!(
             step.intensity_class,
-            IntensityClass::WarmUp | IntensityClass::CoolDown
+            IntensityClass::WarmUp | IntensityClass::CoolDown | IntensityClass::Rest
         )
     {
         return None;
@@ -141,7 +141,7 @@ fn tp_warmup_cooldown_default(step: &Step, metric: IntensityMetric) -> Option<Ta
 
 fn inner_step(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> Value {
     let mut targets = Vec::new();
-    if let Some(default) = tp_warmup_cooldown_default(step, metric) {
+    if let Some(default) = tp_zone_one_default(step, metric) {
         let mut entry = Map::new();
         entry.insert("minValue".to_owned(), number(default.min));
         entry.insert("maxValue".to_owned(), number(default.max));
@@ -186,7 +186,7 @@ fn inner_step(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> V
 }
 
 fn polyline_intensity(step: &Step, metric: IntensityMetric, ftp_watts: Option<f64>) -> f64 {
-    if let Some(default) = tp_warmup_cooldown_default(step, metric) {
+    if let Some(default) = tp_zone_one_default(step, metric) {
         return match metric {
             IntensityMetric::Rpe => default.max / 10.0,
             _ => default.max / 100.0,
@@ -595,11 +595,11 @@ pub fn structure_differences(
                 first_target = Some(target);
             }
         }
-        // TrainingPeaks fills in its zone-1 default for targetless warm-up/cool-down steps.
+        // TrainingPeaks fills in its zone-1 default for targetless warm-up/cool-down/rest steps.
         let defer_to_server_target = step.target.is_none()
             && matches!(
                 step.intensity_class,
-                IntensityClass::WarmUp | IntensityClass::CoolDown
+                IntensityClass::WarmUp | IntensityClass::CoolDown | IntensityClass::Rest
             );
         if !defer_to_server_target {
             match (is_watt, watt_ftp) {
@@ -1432,9 +1432,10 @@ mod tests {
     }
 
     #[test]
-    fn warmup_cooldown_default_covers_every_metric() {
+    fn zone_one_default_covers_every_metric() {
         let warm = step("w", IntensityClass::WarmUp, LengthUnit::Second, 60, None);
         let cool = step("c", IntensityClass::CoolDown, LengthUnit::Second, 60, None);
+        let rest = step("r", IntensityClass::Rest, LengthUnit::Second, 60, None);
         let cases = [
             (IntensityMetric::PercentOfFtp, 40.0, 50.0),
             (IntensityMetric::Watt, 40.0, 50.0),
@@ -1444,21 +1445,63 @@ mod tests {
             (IntensityMetric::Rpe, 1.0, 2.0),
         ];
         for (metric, min, max) in cases {
-            for s in [&warm, &cool] {
-                let range = tp_warmup_cooldown_default(s, metric).unwrap();
+            for s in [&warm, &cool, &rest] {
+                let range = tp_zone_one_default(s, metric).unwrap();
                 assert_eq!((range.min, range.max), (min, max), "{metric:?}");
             }
         }
         let active = step("a", IntensityClass::Active, LengthUnit::Second, 60, None);
-        assert!(tp_warmup_cooldown_default(&active, IntensityMetric::PercentOfFtp).is_none());
-        let explicit = step(
-            "w",
-            IntensityClass::WarmUp,
-            LengthUnit::Second,
-            60,
-            target(60.0, 70.0),
+        assert!(tp_zone_one_default(&active, IntensityMetric::PercentOfFtp).is_none());
+        for class in [IntensityClass::WarmUp, IntensityClass::Rest] {
+            let explicit = step("e", class, LengthUnit::Second, 60, target(60.0, 70.0));
+            assert!(tp_zone_one_default(&explicit, IntensityMetric::PercentOfFtp).is_none());
+        }
+    }
+
+    #[test]
+    fn targetless_rest_uploads_zone_one_default_and_explicit_rest_is_unchanged() {
+        for (metric, min, max, level) in [
+            (IntensityMetric::PercentOfFtp, 40.0, 50.0, 0.5),
+            (IntensityMetric::Rpe, 1.0, 2.0, 0.2),
+        ] {
+            let d = draft(
+                Some(Sport::Bike),
+                LengthMetric::Duration,
+                Some(metric),
+                vec![Block::Step(step(
+                    "Recovery",
+                    IntensityClass::Rest,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                ))],
+            );
+            let structure = to_trainingpeaks_structure(&d, None).unwrap();
+            let target = &structure["structure"][0]["steps"][0]["targets"][0];
+            assert_eq!(target["minValue"], number(min), "{metric:?}");
+            assert_eq!(target["maxValue"], number(max), "{metric:?}");
+            assert_eq!(structure["polyline"][1][1], number(level), "{metric:?}");
+        }
+
+        let explicit = draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfFtp),
+            vec![Block::Step(step(
+                "Recovery",
+                IntensityClass::Rest,
+                LengthUnit::Second,
+                600,
+                target(55.0, 60.0),
+            ))],
         );
-        assert!(tp_warmup_cooldown_default(&explicit, IntensityMetric::PercentOfFtp).is_none());
+        let structure = to_trainingpeaks_structure(&explicit, None).unwrap();
+        let targets = structure["structure"][0]["steps"][0]["targets"]
+            .as_array()
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["minValue"], number(55.0));
+        assert_eq!(targets[0]["maxValue"], number(60.0));
     }
 
     #[test]
@@ -1507,6 +1550,25 @@ mod tests {
         server["structure"][0]["steps"][0]["targets"][0]["maxValue"] = json!(55.0);
         server["structure"][2]["steps"][0]["targets"] = json!([]);
         assert!(structure_differences(&d, &server, None).is_empty());
+
+        // A targetless rest tolerates the server's zone-1 default too.
+        let rest = draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfFtp),
+            vec![Block::Step(step(
+                "Recovery",
+                IntensityClass::Rest,
+                LengthUnit::Second,
+                600,
+                None,
+            ))],
+        );
+        let mut server = to_trainingpeaks_structure(&rest, None).unwrap();
+        assert!(structure_differences(&rest, &server, None).is_empty());
+        server["structure"][0]["steps"][0]["targets"][0]["minValue"] = json!(45.0);
+        server["structure"][0]["steps"][0]["targets"][0]["maxValue"] = json!(55.0);
+        assert!(structure_differences(&rest, &server, None).is_empty());
 
         // The active step still reports an unexpected server target.
         let active = draft(

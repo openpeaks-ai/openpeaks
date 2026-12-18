@@ -1144,7 +1144,10 @@ async fn upload_watt_workout_converts_once_and_verifies_original_watts() {
         json!({"minValue": 100, "maxValue": 120})
     );
     assert_eq!(repeat_steps[1]["intensityClass"], json!("rest"));
-    assert_eq!(repeat_steps[1]["targets"], json!([]));
+    assert_eq!(
+        repeat_steps[1]["targets"],
+        json!([{"minValue": 40, "maxValue": 50}])
+    );
     assert_eq!(blocks[1]["type"], json!("step"));
     assert_eq!(
         blocks[1]["steps"][0]["targets"][0],

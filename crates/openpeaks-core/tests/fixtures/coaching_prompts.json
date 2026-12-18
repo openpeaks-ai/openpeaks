@@ -125,7 +125,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": true
             }
           ]
@@ -225,7 +225,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -292,7 +292,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": true
             }
           ]
@@ -377,7 +377,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": true
             }
           ]
@@ -510,7 +510,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": true
             }
           ]
@@ -643,7 +643,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -710,7 +710,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -777,7 +777,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -844,7 +844,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -881,7 +881,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -945,7 +945,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1009,7 +1009,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1124,7 +1124,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1188,7 +1188,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1358,7 +1358,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1425,7 +1425,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1492,7 +1492,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1559,7 +1559,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1596,7 +1596,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1633,7 +1633,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1759,7 +1759,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1878,7 +1878,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]
@@ -1966,7 +1966,7 @@
               "estimated_duration": null,
               "send_off_seconds": null,
               "eco_zone": null,
-              "recovery_kind": null,
+              "recovery_kind": "active",
               "is_default_recovery": false
             }
           ]

@@ -1,4 +1,4 @@
-use super::{Block, IntensityClass, LengthUnit, Step, WorkoutDraft};
+use super::{Block, IntensityClass, LengthUnit, RecoveryKind, Step, WorkoutDraft};
 
 const DEFAULT_RECOVERY_NAME: &str = "Recovery (default)";
 
@@ -25,7 +25,7 @@ impl WorkoutDraft {
                         estimated_duration: None,
                         send_off_seconds: None,
                         eco_zone: None,
-                        recovery_kind: None,
+                        recovery_kind: Some(RecoveryKind::Active),
                         is_default_recovery: true,
                     };
                     blocks.push(Block::Repeat {
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(steps[1].estimated_duration, None);
         assert_eq!(steps[1].send_off_seconds, None);
         assert_eq!(steps[1].eco_zone, None);
-        assert_eq!(steps[1].recovery_kind, None);
+        assert_eq!(steps[1].recovery_kind, Some(RecoveryKind::Active));
         assert!(steps[1].is_default_recovery);
 
         let Block::Step(final_work) = &draft.blocks[1] else {
@@ -191,7 +191,10 @@ mod tests {
         let steps_json = structure["structure"][0]["steps"].as_array().unwrap();
         assert_eq!(steps_json.len(), 2);
         assert_eq!(steps_json[1]["intensityClass"], "rest");
-        assert_eq!(steps_json[1]["targets"], serde_json::json!([]));
+        assert_eq!(
+            steps_json[1]["targets"],
+            serde_json::json!([{"minValue": 40, "maxValue": 50}])
+        );
         assert_eq!(structure["structure"][0]["length"]["value"], 2);
         assert_eq!(
             structure["structure"][1]["steps"][0]["intensityClass"],
