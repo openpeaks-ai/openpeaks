@@ -11,13 +11,13 @@ Create a GitHub Environment named `release` (Settings → Environments) with req
 | `APPLE_CERTIFICATE` | Base64 of the Developer ID Application `.p12`: `openssl base64 -A -in cert.p12` |
 | `APPLE_CERTIFICATE_PASSWORD` | The `.p12` export password |
 | `APPLE_SIGNING_IDENTITY` | The exact identity, e.g. `Developer ID Application: OpenPeaks AI (TEAMID)` |
-| `APPLE_API_KEY` | App Store Connect API key ID |
-| `APPLE_API_ISSUER` | App Store Connect issuer UUID |
-| `APPLE_API_KEY_P8` | Full contents of the `AuthKey_<KEYID>.p8` file |
+| `APPLE_ID` | The Apple ID email of the Developer Program account used for notarization |
+| `APPLE_PASSWORD` | An app-specific password for that Apple ID (not the account password) |
+| `APPLE_TEAM_ID` | The 10-character Team ID, shown in the Developer account Membership details |
 
-To create the API key: App Store Connect → Users and Access → Integrations → App Store Connect API → generate a key with the Developer role, and download the `.p8` (it can be downloaded once). The issuer UUID is shown on the same page.
+To create the app-specific password: sign in at account.apple.com → Sign-In and Security → App-Specific Passwords → generate one (for example named `openpeaks-notarize`). The Apple ID needs two-factor authentication enabled.
 
-The workflow fails in preflight if any value is empty. Certificate and key contents are never printed.
+The workflow fails in preflight if any value is empty. Certificate contents and passwords are never printed.
 
 ## Release procedure
 
