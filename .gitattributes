@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png binary
+*.icns binary
+*.ico binary
+*.dmg binary
+apps/coach-mac/THIRD_PARTY_NOTICES.html -text

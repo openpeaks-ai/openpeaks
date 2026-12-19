@@ -1,5 +1,5 @@
 //! Anthropic (Claude Pro/Max) OAuth: login authorization URL, code exchange
-//! with bootstrap identity fallback, and refresh semantics (omp v19.6.1).
+//! with bootstrap identity fallback, and refresh semantics.
 
 use std::time::Duration;
 

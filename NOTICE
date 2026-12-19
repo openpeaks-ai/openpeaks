@@ -1,0 +1,13 @@
+OpenPeaks Coach
+Copyright © 2026 OpenPeaks AI
+
+The original OpenPeaks source code in this repository is licensed under
+GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+See LICENSE.
+
+Third-party components retain their own licenses. Their notices are in
+apps/coach-mac/THIRD_PARTY_NOTICES.html.
+
+OpenPeaks is not affiliated with or endorsed by TrainingPeaks, Anthropic,
+OpenAI, or Hugging Face. The OpenPeaks name and logo may not be used to
+imply endorsement of a fork or hosted service.

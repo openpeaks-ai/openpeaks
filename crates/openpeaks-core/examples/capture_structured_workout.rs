@@ -2,6 +2,10 @@
 //! API using an OpenPeaks Coach Keychain cookie, redacts identity/secrets and
 //! writes pretty JSON. Prints only the output path and top-level keys.
 //!
+//! WARNING: maintainer-only live TrainingPeaks access. Roster and list output
+//! can contain real athlete names and titles. Never commit output or paste it
+//! publicly.
+//!
 //! `OPENPEAKS_CAPTURE_ACCOUNTS=release` reads the release app's cookie item;
 //! the default is the debug-live item. `list <athlete_id> <start> <end>` prints
 //! calendar rows (workoutId, day, title, whether a structure is present) only.

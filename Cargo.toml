@@ -4,7 +4,10 @@ members = ["crates/openpeaks-core", "apps/coach-mac"]
 
 [workspace.package]
 edition = "2024"
-license = "Apache-2.0"
+license = "AGPL-3.0-or-later"
+authors = ["OpenPeaks AI"]
+repository = "https://github.com/openpeaks-ai/openpeaks"
+homepage = "https://openpeaks-ai.github.io/openpeaks/"
 publish = false
 
 [workspace.dependencies]

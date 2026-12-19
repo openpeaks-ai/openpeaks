@@ -1,3 +1,17 @@
 /target/
 apps/coach-mac/gen/
 .DS_Store
+.omp/
+*_PLAN.md
+.env
+.env.*
+!.env.example
+*.log
+*.jsonl
+*.dmg
+dist/
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+captures/

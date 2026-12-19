@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preflight signing and notarization secrets
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_P8; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing release environment value: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8" >> "$GITHUB_ENV"
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Install CMake
+        run: brew install cmake
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.3 --features cli --locked
+
+      - name: Verify third-party notices are current
+        run: |
+          set -euo pipefail
+          cargo about generate --workspace --locked --fail about.hbs --output-file "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+          cmp apps/coach-mac/THIRD_PARTY_NOTICES.html "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+
+      - name: Resolve version
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import json; print(json.load(open("apps/coach-mac/tauri.conf.json"))["version"])')
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$VERSION" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match tauri.conf.json version ${VERSION}"
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build, sign and notarize app
+        working-directory: apps/coach-mac
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: cargo tauri build --ci -- --locked
+
+      - name: Verify app signature
+        run: |
+          set -euo pipefail
+          APP="$GITHUB_WORKSPACE/target/release/bundle/macos/OpenPeaks Coach.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl --assess --type execute --verbose=4 "$APP"
+
+      - name: Notarize and staple DMG
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$GITHUB_WORKSPACE/target/release/bundle/dmg/OpenPeaks Coach_${VERSION}_aarch64.dmg" \
+            "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg"
+          NOTARY_JSON="$RUNNER_TEMP/notary.json"
+          xcrun notarytool submit "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg" \
+            --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" --wait --output-format json > "$NOTARY_JSON"
+          STATUS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$NOTARY_JSON")
+          if [ "$STATUS" != "Accepted" ]; then
+            cat "$NOTARY_JSON"
+            SUBMISSION_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$NOTARY_JSON")
+            xcrun notarytool log "$SUBMISSION_ID" --key "$APPLE_API_KEY_PATH" \
+              --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
+            exit 1
+          fi
+          xcrun stapler staple "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg"
+          xcrun stapler validate "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=4 "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg"
+          hdiutil verify "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.dmg"
+
+      - name: Assemble release assets
+        run: |
+          set -euo pipefail
+          cp apps/coach-mac/THIRD_PARTY_NOTICES.html LICENSE NOTICE "$GITHUB_WORKSPACE/dist/"
+          (cd "$GITHUB_WORKSPACE/dist" && shasum -a 256 OpenPeaks-Coach-aarch64.dmg > OpenPeaks-Coach-aarch64.dmg.sha256)
+
+      - name: Upload build artifact (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openpeaks-coach-release-candidate
+          path: dist/*
+          retention-days: 7
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            dist/OpenPeaks-Coach-aarch64.dmg \
+            dist/OpenPeaks-Coach-aarch64.dmg.sha256 \
+            dist/THIRD_PARTY_NOTICES.html \
+            dist/LICENSE dist/NOTICE \
+            --verify-tag --title "OpenPeaks Coach ${GITHUB_REF_NAME}" --generate-notes

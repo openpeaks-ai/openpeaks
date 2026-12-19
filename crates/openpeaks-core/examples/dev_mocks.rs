@@ -1,5 +1,9 @@
 //! Dev-only loopback mocks for the model OAuth/API and TrainingPeaks verification flow.
 //!
+//! WARNING: JSONL request logs written by this example can contain prompts,
+//! athlete zones/FTP and workout content. Use synthetic loopback data only and
+//! never commit logs.
+//!
 //! Usage:
 //!   cargo run -p openpeaks-core --example dev_mocks -- --model-port <P1> --tp-port <P2> --log <path.jsonl>
 //!

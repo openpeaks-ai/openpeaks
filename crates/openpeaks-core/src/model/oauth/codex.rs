@@ -1,5 +1,5 @@
 //! OpenAI Codex (ChatGPT Plus/Pro) OAuth: authorization URL, form-encoded
-//! code exchange with JWT claim identity, and refresh semantics (omp v19.6.1).
+//! code exchange with JWT claim identity, and refresh semantics.
 
 use std::time::Duration;
 

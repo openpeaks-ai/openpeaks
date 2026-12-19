@@ -1,0 +1,12 @@
+targets = ["aarch64-apple-darwin"]
+accepted = [
+  "AGPL-3.0-or-later", "Apache-2.0", "MIT", "ISC", "Zlib",
+  "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "MPL-2.0",
+  "Unicode-3.0", "Unicode-DFS-2016", "OpenSSL", "BSL-1.0",
+  "LGPL-2.1-or-later", "LGPL-3.0-or-later",
+  "MIT-0", "Unlicense",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+workarounds = ["ring"]
+private = { ignore = true }

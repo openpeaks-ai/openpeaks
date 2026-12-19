@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install CMake
+        run: brew install cmake
+      - name: Check UI script syntax
+        run: node --check apps/coach-mac/ui/app.js
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+  notices:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install cargo-about
+        run: cargo install cargo-about --version 0.9.3 --features cli --locked
+      - name: Generate third-party notices
+        run: cargo about generate --workspace --locked --fail about.hbs --output-file "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"
+      - name: Compare with committed notices
+        run: cmp apps/coach-mac/THIRD_PARTY_NOTICES.html "$RUNNER_TEMP/THIRD_PARTY_NOTICES.html"

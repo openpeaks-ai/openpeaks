@@ -1,9 +1,9 @@
 //! Native provider OAuth for Claude (Anthropic) and ChatGPT (OpenAI Codex).
 //!
-//! Every credential lives in OpenPeaks' own `SecretStore` account; nothing here
-//! spawns omp, reads `~/.omp`, imports provider CLI credentials or reads
-//! provider environment variables. Tokens, codes, callback queries and
-//! response bodies are never logged or embedded in errors.
+//! Every credential lives in OpenPeaks' own `SecretStore` Keychain account;
+//! nothing here imports external CLI credentials or reads provider environment
+//! variables. Tokens, codes, callback queries and response bodies are never
+//! logged or embedded in errors.
 
 mod anthropic;
 mod callback;

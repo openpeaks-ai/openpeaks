@@ -1,4 +1,4 @@
-//! Granola-derived coaching-prompt fixtures and provider evaluation.
+//! Coaching-prompt fixtures and provider evaluation.
 //!
 //! This file never constructs any TrainingPeaks type or client, so the
 //! evaluation proves the provider path cannot upload anything: only

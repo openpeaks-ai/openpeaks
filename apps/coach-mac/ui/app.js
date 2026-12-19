@@ -4368,7 +4368,7 @@ function renderUpload() {
           ? "A previous upload already created this workout in TrainingPeaks. Check it there before confirming another upload."
           : priorMaybeCreated
             ? "A previous upload may already have created this workout in TrainingPeaks. Check it there before confirming another upload."
-            : "Review the athlete, date, start time, title and steps below. Nothing has been sent yet."
+            : "Review the athlete, date, start time, title and steps below. No workout has been sent to TrainingPeaks yet."
       })
     );
     const flaggedRests = defaultRecoveriesInDraft(state.draft);

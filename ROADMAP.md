@@ -2,9 +2,9 @@
 
 OpenPeaks grows one fully scoped, implemented, and verified capability at a time rather than recreating a whole platform at once. Each milestone requires its own scoped plan, UI review, tests, and live proof before the next begins; later surfaces are introduced only when their milestone requires them.
 
-Product ideas come from the legacy OpenPeaks archive at [leopoloc0/openpeaks](https://github.com/leopoloc0/openpeaks). Concepts and evidence may be ported from it; its legacy TypeScript/Swift architecture is not.
+OpenPeaks builds on earlier prototypes with a clean Rust architecture; legacy TypeScript/Swift implementation details are not reused.
 
-## M1 — Minimal coach (this change)
+## M1 — Minimal coach
 
 Clean Rust architecture; Workout Builder and Settings tabs; TrainingPeaks plus Claude/ChatGPT sign-in; natural-language and local Whisper input; editable structured preview; density/ECO; confirmed upload/readback; approved OpenPeaks identity.
 

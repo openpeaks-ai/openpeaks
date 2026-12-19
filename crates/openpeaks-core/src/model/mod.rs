@@ -1,8 +1,8 @@
-//! Provider OAuth (native Rust replicas of omp v19.6.1's `anthropic` and
-//! `openai-codex` flows) and direct workout-draft generation.
+//! Provider OAuth for Claude (Anthropic) and ChatGPT (OpenAI Codex) and direct
+//! workout-draft generation.
 //!
-//! OpenPeaks owns every credential here: it never spawns omp, reads `~/.omp`,
-//! imports Claude/Codex CLI credentials, accepts API keys or reads provider
+//! OpenPeaks owns every credential here in its own Keychain accounts: it never
+//! imports provider CLI credentials, accepts API keys or reads provider
 //! environment variables.
 
 mod anthropic;

@@ -63,6 +63,7 @@
             <textarea id="prompt-input" rows="4" placeholder="Describe your workout…" aria-describedby="prompt-hint"></textarea>
           </label>
           <p id="prompt-hint" class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
+          <p id="build-privacy" class="hint prompt-hint">Build workout sends your prompt and the selected athlete’s zones and FTP to the selected model provider. Dictation is transcribed on this Mac.</p>
           <div class="prompt-actions">
             <select id="build-provider" aria-label="Provider for building drafts">
               <option value="anthropic">Claude Opus 5.5</option>
@@ -72,7 +73,7 @@
               <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
               <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
               <button id="dictation-button" class="icon-btn" type="button" aria-label="Dictate workout" title="Dictate workout"></button>
-              <button id="build-draft" class="btn primary" type="button" disabled aria-describedby="build-hint" aria-keyshortcuts="Meta+Enter" title="Build workout (⌘↩)">
+              <button id="build-draft" class="btn primary" type="button" disabled aria-describedby="build-privacy build-hint" aria-keyshortcuts="Meta+Enter" title="Build workout (⌘↩)">
                 <span class="btn-label">Build workout</span>
               </button>
             </div>
