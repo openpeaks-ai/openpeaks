@@ -184,7 +184,7 @@ function setText(id, text) {
 }
 
 const ICON_PATHS = {
-  workout: ["M3 12h4l3-7 4 14 3-7h4"],
+  workout: ["M2.1 17.7V13.5H4.5V6.3H7.5V13.5H10.5V6.3H13.5V13.5H16.5V6.3H19.5V13.5H21.9V17.7H2.1Z"],
   settings: ["M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6"],
   "panel-collapse": [
     "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
