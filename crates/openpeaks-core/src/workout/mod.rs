@@ -16,10 +16,14 @@ use serde::{Deserialize, Serialize};
 
 pub use analysis::{DraftAnalysis, MetricRange, MetricValue, SessionMetrics};
 pub use schema::workout_draft_schema;
+pub(crate) use structure::needs_pace_zone_defaults;
 pub use structure::{
     ExpandedStep, MAX_EXPANDED_STEPS, structure_differences, to_trainingpeaks_structure,
 };
-pub use zones::{AthleteZone, AthleteZoneSet, ZoneFamily, normalize_zone_id};
+pub use zones::{
+    AthleteZone, AthleteZoneSet, PaceZoneDefaults, ZoneFamily, normalize_zone_id,
+    pace_zone_defaults,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkoutDraft {

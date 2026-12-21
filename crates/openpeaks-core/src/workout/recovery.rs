@@ -60,7 +60,7 @@ fn default_recovery_seconds(work_seconds: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::workout::{
-        DraftAnalysis, IntensityMetric, Issue, LengthMetric, Sport, TargetRange,
+        DraftAnalysis, IntensityMetric, Issue, LengthMetric, PaceZoneDefaults, Sport, TargetRange,
         to_trainingpeaks_structure,
     };
 
@@ -187,7 +187,8 @@ mod tests {
         assert!((value.max - 1200.0 / 5400.0).abs() <= 1e-9, "{value:?}");
         assert!(!estimated);
 
-        let structure = to_trainingpeaks_structure(&draft, None).unwrap();
+        let structure =
+            to_trainingpeaks_structure(&draft, None, PaceZoneDefaults::default()).unwrap();
         let steps_json = structure["structure"][0]["steps"].as_array().unwrap();
         assert_eq!(steps_json.len(), 2);
         assert_eq!(steps_json[1]["intensityClass"], "rest");
@@ -368,6 +369,7 @@ mod tests {
                 None,
                 &draft,
                 None,
+                crate::workout::PaceZoneDefaults::default(),
             ),
             Err(crate::error::CoreError::Validation(_))
         ));
@@ -392,6 +394,7 @@ mod tests {
                 None,
                 &draft,
                 None,
+                crate::workout::PaceZoneDefaults::default(),
             ),
             Err(crate::error::CoreError::Validation(_))
         ));

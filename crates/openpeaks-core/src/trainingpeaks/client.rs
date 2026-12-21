@@ -16,8 +16,8 @@ use url::Url;
 use crate::error::CoreError;
 use crate::secret::{SecretStore, SecretString};
 use crate::workout::{
-    AthleteZone, AthleteZoneSet, IntensityMetric, Sport, TargetRange, WorkoutDraft, ZoneFamily,
-    normalize_zone_id,
+    AthleteZone, AthleteZoneSet, IntensityMetric, PaceZoneDefaults, Sport, TargetRange,
+    WorkoutDraft, ZoneFamily, needs_pace_zone_defaults, normalize_zone_id, pace_zone_defaults,
 };
 
 use super::login::SESSION_COOKIE_NAME;
@@ -156,7 +156,22 @@ impl TrainingPeaksClient {
         } else {
             None
         };
-        let body = create_body(athlete_id, day, start_time.as_deref(), draft, ftp_watts)?;
+        // A settings failure aborts before the create POST; a settings response without
+        // matching pace zones uses the fixed fallbacks.
+        let pace_zones = if needs_pace_zone_defaults(draft) {
+            let context = self.athlete_context(athlete_id).await?;
+            pace_zone_defaults(&context.zones, draft.sport)
+        } else {
+            PaceZoneDefaults::default()
+        };
+        let body = create_body(
+            athlete_id,
+            day,
+            start_time.as_deref(),
+            draft,
+            ftp_watts,
+            pace_zones,
+        )?;
 
         let create_url =
             self.endpoint_url(&format!("/fitness/v6/athletes/{athlete_id}/workouts"))?;
@@ -502,7 +517,9 @@ fn parse_ftp_watts(settings: &Value) -> Option<f64> {
 
 /// Normalizes the settings `powerZones`, `heartrateZones`/`heartRateZones` and
 /// `speedZones` groups into numeric draft targets. Malformed groups or bands
-/// are skipped individually; nothing is invented.
+/// are skipped individually; nothing is invented. `speedZones` values are
+/// meters per second and normalize to `percentOfThresholdPace` as
+/// `band / threshold * 100`, so faster speeds give higher percentages.
 fn parse_athlete_zones(settings: &Value) -> Vec<AthleteZoneSet> {
     let groups: [(&[&str], ZoneFamily, IntensityMetric); 3] = [
         (
@@ -573,12 +590,14 @@ fn parse_zone_band(band: &Value, family: ZoneFamily, threshold: f64) -> Option<A
     let target = if family == ZoneFamily::Pace {
         let lo = number("minimumAsDouble").or_else(|| number("minimum"))?;
         let hi = number("maximumAsDouble").or_else(|| number("maximum"))?;
-        if !(lo.is_finite() && hi.is_finite() && lo > 0.0 && hi >= lo) {
+        // Speed bands (m/s) are percentages of threshold speed, not of pace
+        // time: keep ascending order, no reciprocal. Zone 1 may start at 0.
+        if !(lo.is_finite() && hi.is_finite() && lo >= 0.0 && hi >= lo) {
             return None;
         }
         TargetRange {
-            min: threshold / hi * 100.0,
-            max: threshold / lo * 100.0,
+            min: lo / threshold * 100.0,
+            max: hi / threshold * 100.0,
         }
     } else {
         let lo = number("minimum")?;
@@ -873,16 +892,16 @@ mod tests {
         assert_eq!(
             pace.zones[0].target,
             TargetRange {
-                min: 125.0,
-                max: 160.0
+                min: 62.5,
+                max: 80.0
             }
         );
-        // Numeric minimum/maximum fallback; bounds reverse through the reciprocal.
+        // Numeric minimum/maximum fallback; bounds stay in ascending speed order.
         assert_eq!(
             pace.zones[1].target,
             TargetRange {
-                min: 100.0,
-                max: 125.0
+                min: 80.0,
+                max: 100.0
             }
         );
         assert!(find_set(&sets, ZoneFamily::Pace, None).zones.is_empty());
@@ -953,7 +972,14 @@ mod tests {
         );
         let pace = find_set(&sets, ZoneFamily::Pace, Some(Sport::Run));
         let ids: Vec<_> = pace.zones.iter().map(|z| z.id.as_str()).collect();
-        assert_eq!(ids, ["4"]);
+        assert_eq!(ids, ["1", "4"]);
+        assert_eq!(
+            pace.zones[0].target,
+            TargetRange {
+                min: 0.0,
+                max: 50.0
+            }
+        );
         assert!(parse_athlete_zones(&serde_json::json!({})).is_empty());
     }
 

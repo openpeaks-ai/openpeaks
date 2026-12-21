@@ -12,8 +12,8 @@ use openpeaks_core::trainingpeaks::{
     Athlete, TpOrigin, TrainingPeaksClient, create_body, parse_loopback_origin,
 };
 use openpeaks_core::workout::{
-    Block, IntensityClass, IntensityMetric, LengthMetric, LengthUnit, Sport, Step, TargetRange,
-    WorkoutDraft, to_trainingpeaks_structure,
+    Block, IntensityClass, IntensityMetric, LengthMetric, LengthUnit, PaceZoneDefaults, Sport,
+    Step, TargetRange, WorkoutDraft, to_trainingpeaks_structure,
 };
 
 #[derive(Clone, Debug)]
@@ -684,7 +684,15 @@ async fn athlete_context_parses_bike_then_default_power_threshold() {
 fn create_body_exact_shape_and_nulls() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let body = create_body(42, day, Some("07:30"), &draft, None).unwrap();
+    let body = create_body(
+        42,
+        day,
+        Some("07:30"),
+        &draft,
+        None,
+        PaceZoneDefaults::default(),
+    )
+    .unwrap();
     let object = body.as_object().unwrap();
     let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
     keys.sort_unstable();
@@ -723,21 +731,39 @@ fn create_body_exact_shape_and_nulls() {
     assert!(body["description"].is_null());
     let structure_raw = body["structure"].as_str().unwrap();
     let parsed: Value = serde_json::from_str(structure_raw).unwrap();
-    assert_eq!(parsed, to_trainingpeaks_structure(&draft, None).unwrap());
+    assert_eq!(
+        parsed,
+        to_trainingpeaks_structure(&draft, None, PaceZoneDefaults::default()).unwrap()
+    );
     assert!(!body.to_string().contains("idempotency"));
 
-    let no_start = create_body(42, day, None, &draft, None).unwrap();
+    let no_start = create_body(42, day, None, &draft, None, PaceZoneDefaults::default()).unwrap();
     assert!(no_start["startTimePlanned"].is_null());
     for bad in ["7:30", "24:00", "12:60", "12:30:00", ""] {
         assert!(matches!(
-            create_body(42, day, Some(bad), &draft, None),
+            create_body(
+                42,
+                day,
+                Some(bad),
+                &draft,
+                None,
+                PaceZoneDefaults::default()
+            ),
             Err(CoreError::Config(_))
         ));
     }
 
     let mut with_description = draft.clone();
     with_description.description = Some("easy spin".into());
-    let body = create_body(42, day, None, &with_description, None).unwrap();
+    let body = create_body(
+        42,
+        day,
+        None,
+        &with_description,
+        None,
+        PaceZoneDefaults::default(),
+    )
+    .unwrap();
     assert_eq!(body["description"], json!("easy spin"));
 }
 
@@ -745,13 +771,16 @@ fn create_body_exact_shape_and_nulls() {
 fn create_body_distance_uses_meters_and_no_hours() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = distance_draft();
-    let body = create_body(9, day, None, &draft, None).unwrap();
+    let body = create_body(9, day, None, &draft, None, PaceZoneDefaults::default()).unwrap();
     assert_eq!(body["distancePlanned"], json!(850));
     assert!(body["totalTimePlanned"].is_null());
     assert_eq!(body["workoutTypeFamilyId"], json!(1));
     assert_eq!(body["workoutTypeValueId"], json!(1));
     let parsed: Value = serde_json::from_str(body["structure"].as_str().unwrap()).unwrap();
-    assert_eq!(parsed, to_trainingpeaks_structure(&draft, None).unwrap());
+    assert_eq!(
+        parsed,
+        to_trainingpeaks_structure(&draft, None, PaceZoneDefaults::default()).unwrap()
+    );
 }
 
 #[test]
@@ -759,14 +788,14 @@ fn create_body_rejects_invalid_draft_before_mapping() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let mut draft = duration_draft();
     draft.title = "   ".into();
-    match create_body(42, day, None, &draft, None) {
+    match create_body(42, day, None, &draft, None, PaceZoneDefaults::default()) {
         Err(CoreError::Validation(issues)) => assert!(!issues.is_empty()),
         other => panic!("unexpected {other:?}"),
     }
     let mut draft = duration_draft();
     draft.sport = None;
     assert!(matches!(
-        create_body(42, day, None, &draft, None),
+        create_body(42, day, None, &draft, None, PaceZoneDefaults::default()),
         Err(CoreError::Validation(_))
     ));
 }
@@ -788,7 +817,8 @@ fn readback_body(draft: &WorkoutDraft, structure: Value, title: &str, start_time
 async fn upload_verifies_readback_with_structure_as_string_and_object() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let expected_structure = to_trainingpeaks_structure(&draft, None).unwrap();
+    let expected_structure =
+        to_trainingpeaks_structure(&draft, None, PaceZoneDefaults::default()).unwrap();
     let expected_string = serde_json::to_string(&expected_structure).unwrap();
 
     for as_string in [true, false] {
@@ -862,7 +892,8 @@ async fn upload_verifies_readback_with_structure_as_string_and_object() {
 async fn upload_readback_mismatch_reports_id_and_differences() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
     let draft = duration_draft();
-    let expected_structure = to_trainingpeaks_structure(&draft, None).unwrap();
+    let expected_structure =
+        to_trainingpeaks_structure(&draft, None, PaceZoneDefaults::default()).unwrap();
     let server = MockServer::start(
         move |req, _| match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
@@ -1276,7 +1307,8 @@ fn captured_structure() -> Value {
 #[test]
 fn mapper_matches_real_percent_ftp_capture() {
     let captured = captured_structure();
-    let ours = to_trainingpeaks_structure(&captured_ftp_draft(), None).unwrap();
+    let ours = to_trainingpeaks_structure(&captured_ftp_draft(), None, PaceZoneDefaults::default())
+        .unwrap();
 
     for key in [
         "primaryLengthMetric",
@@ -1322,4 +1354,184 @@ fn mapper_matches_real_percent_ftp_capture() {
         steps[0].target = ranged(90.0, 105.0);
     }
     assert!(!openpeaks_core::workout::structure_differences(&other, &captured, None).is_empty());
+}
+
+fn run_pace_draft(explicit_recovery: bool) -> WorkoutDraft {
+    let recovery = |seconds: u32| {
+        step(
+            "Recovery",
+            IntensityClass::Rest,
+            LengthUnit::Second,
+            seconds,
+            explicit_recovery.then_some(TargetRange {
+                min: 60.0,
+                max: 70.0,
+            }),
+        )
+    };
+    let warm_cool = |name: &str, class: IntensityClass, seconds: u32| {
+        step(
+            name,
+            class,
+            LengthUnit::Second,
+            seconds,
+            explicit_recovery.then_some(TargetRange {
+                min: 60.0,
+                max: 70.0,
+            }),
+        )
+    };
+    WorkoutDraft {
+        title: "Run strides".to_owned(),
+        sport: Some(Sport::Run),
+        description: None,
+        primary_length: LengthMetric::Duration,
+        primary_intensity: Some(IntensityMetric::PercentOfThresholdPace),
+        blocks: vec![
+            Block::Step(warm_cool("Warm up", IntensityClass::WarmUp, 900)),
+            Block::Repeat {
+                repetitions: 3,
+                steps: vec![
+                    step(
+                        "All out",
+                        IntensityClass::Active,
+                        LengthUnit::Second,
+                        15,
+                        ranged(102.25, 120.0),
+                    ),
+                    recovery(180),
+                ],
+            },
+            Block::Step(recovery(300)),
+            Block::Step(warm_cool("Cool down", IntensityClass::CoolDown, 600)),
+        ],
+    }
+}
+
+/// Uploads `draft` against a mock whose settings route answers `settings` (404 when
+/// `None`). Returns the created structure and the settings GET count.
+async fn upload_pace_draft(draft: &WorkoutDraft, settings: Option<Value>) -> (Value, usize) {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+    let stored: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    let stored_for_post = stored.clone();
+    let stored_for_get = stored.clone();
+    let readback_draft = draft.clone();
+    let server = MockServer::start(
+        move |req, _| match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/users/v3/token") => token_reply("tok-1", 3600),
+            ("GET", "/fitness/v1/athletes/42/settings") => match &settings {
+                Some(body) => MockReply::json(200, body.clone()),
+                None => MockReply::status(404),
+            },
+            ("POST", "/fitness/v6/athletes/42/workouts") => {
+                *stored_for_post.lock().unwrap() = Some(req.json());
+                MockReply::json(200, json!({"workoutId": 77}))
+            }
+            ("GET", "/fitness/v6/athletes/42/workouts/77") => {
+                let created = stored_for_get
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .expect("create POST body recorded");
+                let structure: Value =
+                    serde_json::from_str(created["structure"].as_str().unwrap()).unwrap();
+                MockReply::json(
+                    200,
+                    readback_body(
+                        &readback_draft,
+                        structure,
+                        "Run strides",
+                        "2026-12-14T07:30:00",
+                    ),
+                )
+            }
+            _ => MockReply::status(404),
+        },
+    )
+    .await;
+    let (client, _) = make_client(&server, "cookie-value");
+    client
+        .upload_workout(42, day, Some("07:30".into()), draft)
+        .await
+        .expect("pace upload succeeds");
+    assert_eq!(server.count("POST", "/fitness/v6/athletes/42/workouts"), 1);
+    let create = stored.lock().unwrap().clone().unwrap();
+    let structure: Value = serde_json::from_str(create["structure"].as_str().unwrap()).unwrap();
+    (
+        structure,
+        server.count("GET", "/fitness/v1/athletes/42/settings"),
+    )
+}
+
+#[tokio::test]
+async fn upload_pace_zone_defaults_use_zone_one_to_mid_zone_two_fallbacks_and_skip_unused_fetch() {
+    let draft = run_pace_draft(false);
+    // Targetless warm-up and cool-down; repeated and standalone recovery.
+    let edge_steps = |structure: &Value| -> [Value; 2] {
+        let blocks = structure["structure"].as_array().unwrap();
+        [blocks[0]["steps"][0].clone(), blocks[3]["steps"][0].clone()]
+    };
+    let recovery_steps = |structure: &Value| -> [Value; 2] {
+        let blocks = structure["structure"].as_array().unwrap();
+        [blocks[1]["steps"][1].clone(), blocks[2]["steps"][0].clone()]
+    };
+
+    // Athlete Run speed zones at threshold 4 m/s: Zone 1 0-50%, Zone 2 50-75%.
+    let with_zones = json!({
+        "timeZone": "Europe/Madrid",
+        "speedZones": [{"workoutTypeId": 3, "threshold": 4, "zones": [
+            {"label": "Zone 1", "minimum": 0, "maximum": 2},
+            {"label": "Zone 2", "minimum": 2, "maximum": 3}
+        ]}]
+    });
+    let (structure, settings_gets) = upload_pace_draft(&draft, Some(with_zones)).await;
+    assert_eq!(settings_gets, 1);
+    for step in edge_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 0, "maxValue": 62.5}]));
+    }
+    for step in recovery_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 0, "maxValue": 50}]));
+    }
+    // The all-out step keeps its explicit target.
+    assert_eq!(
+        structure["structure"][1]["steps"][0]["targets"],
+        json!([{"minValue": 102.25, "maxValue": 120}])
+    );
+
+    // A default-group set with named zones: Zone 1 and 2 are the two slowest bands.
+    let named_zones = json!({
+        "timeZone": "Europe/Madrid",
+        "speedZones": [{"workoutTypeId": 0, "threshold": 4, "zones": [
+            {"label": "Recovery Run", "minimum": 2, "maximum": 2.5},
+            {"label": "Endurance Run", "minimum": 2.5, "maximum": 3.5},
+            {"label": "Steady State Run", "minimum": 3.5, "maximum": 4}
+        ]}]
+    });
+    let (structure, settings_gets) = upload_pace_draft(&draft, Some(named_zones)).await;
+    assert_eq!(settings_gets, 1);
+    for step in edge_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 50, "maxValue": 75}]));
+    }
+    for step in recovery_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 50, "maxValue": 62.5}]));
+    }
+
+    // Settings without configured zones use the fixed fallbacks.
+    let without_zones = json!({"timeZone": "Europe/Madrid", "speedZones": []});
+    let (structure, settings_gets) = upload_pace_draft(&draft, Some(without_zones)).await;
+    assert_eq!(settings_gets, 1);
+    for step in edge_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 0, "maxValue": 83}]));
+    }
+    for step in recovery_steps(&structure) {
+        assert_eq!(step["targets"], json!([{"minValue": 0, "maxValue": 78}]));
+    }
+
+    // All-explicit targets never fetch settings (the mock has no settings route).
+    let (structure, settings_gets) = upload_pace_draft(&run_pace_draft(true), None).await;
+    assert_eq!(settings_gets, 0);
+    assert_eq!(
+        structure["structure"][0]["steps"][0]["targets"],
+        json!([{"minValue": 60, "maxValue": 70}])
+    );
 }

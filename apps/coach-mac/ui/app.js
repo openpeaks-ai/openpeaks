@@ -634,16 +634,59 @@ const TIMELINE_OVERFLOW_CAP_Y = TIMELINE_LANE_TOP + 6;
 const TIMELINE_BLANK_HEIGHT = 10;
 const TIMELINE_TOOLTIP_MAX_STEPS = 8;
 const TIMELINE_TOOLTIP_MAX_ISSUES = 5;
-// Mirrors tp_zone_one_default in crates/openpeaks-core/src/workout/structure.rs. Its watt
+// Mirrors tp_targetless_default in crates/openpeaks-core/src/workout/structure.rs. Its watt
 // entry is 40-50 % of FTP on the wire, so the plot converts it with the athlete's FTP.
+// The pace entry is the fixed fallback (percent of threshold speed); upload prefers the
+// athlete's own pace zones (see timelinePaceZone).
 const TIMELINE_ZONE_ONE_DEFAULTS = {
   percentOfFtp: [40, 50],
   watt: [40, 50],
   percentOfMaxHr: [50, 60],
   percentOfThresholdHr: [80, 85],
-  percentOfThresholdPace: [110, 120],
+  percentOfThresholdPace: [10000 / 120, 10000 / 110],
   rpe: [1, 2]
 };
+// Fixed Run pace fallbacks: zone 1 through mid-zone 2 for warm-ups and cool-downs,
+// zone 1 for recoveries.
+const TIMELINE_RUN_WARMUP_COOLDOWN_DEFAULT = [0, 83];
+const TIMELINE_RUN_REST_DEFAULT = [0, 78];
+
+// Run warm-ups and cool-downs on threshold pace span zone 1 through mid-zone 2.
+function timelineRunWarmCool(step, sport) {
+  return sport === "run" && ["warmUp", "coolDown"].includes(step.intensity_class);
+}
+
+// Mirrors pace_zone_defaults in crates/openpeaks-core/src/workout/zones.rs: the athlete's
+// pace set for the draft sport, else the default set; exact ids "1" and "2", except for
+// Run on a wholly named set, where they are the two slowest zones.
+function timelinePaceZones() {
+  const sport = state.draft && state.draft.sport ? state.draft.sport : null;
+  const sets = (Array.isArray(state.athlete.zones) ? state.athlete.zones : []).filter(
+    (set) => set && set.family === "pace" && set.primary_intensity === "percentOfThresholdPace"
+  );
+  const chosen =
+    (sport ? sets.find((set) => set.sport === sport) : null) ||
+    sets.find((set) => set.sport === null || set.sport === undefined);
+  if (!chosen || !Array.isArray(chosen.zones)) return [];
+  const range = (zone) => {
+    const min = zone && zone.target ? Number(zone.target.min) : NaN;
+    const max = zone && zone.target ? Number(zone.target.max) : NaN;
+    return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+  };
+  if (sport === "run" && chosen.zones.every((zone) => zone && !/^\d/.test(zone.id))) {
+    return chosen.zones
+      .map(range)
+      .filter(Boolean)
+      .sort((a, b) => a.min - b.min || a.max - b.max)
+      .slice(0, 2);
+  }
+  return ["1", "2"].map((id) => range(chosen.zones.find((zone) => zone && zone.id === id)));
+}
+
+// Upload may resolve different athlete zones until the athlete context has loaded.
+function timelinePaceContextUnresolved() {
+  return state.athlete.id === null || state.athlete.loadingContext || Boolean(state.athleteError);
+}
 
 function draftTimelineSteps(draft) {
   const entries = [];
@@ -754,6 +797,23 @@ function timelineTargetRange(step, primaryIntensity) {
     if (!["warmUp", "rest", "coolDown"].includes(step.intensity_class)) return null;
     const def = primaryIntensity ? TIMELINE_ZONE_ONE_DEFAULTS[primaryIntensity] : null;
     if (!def) return null;
+    if (primaryIntensity === "percentOfThresholdPace") {
+      if (timelinePaceContextUnresolved()) return null;
+      const [zoneOne, zoneTwo] = timelinePaceZones();
+      const sport = state.draft && state.draft.sport;
+      if (timelineRunWarmCool(step, sport)) {
+        const zoneId = "1-to-mid-2";
+        if (zoneOne && zoneTwo) {
+          const max = (zoneTwo.min + zoneTwo.max) / 2;
+          return { min: zoneOne.min, max, isDefault: true, source: "athlete", zoneId };
+        }
+        const [min, max] = TIMELINE_RUN_WARMUP_COOLDOWN_DEFAULT;
+        return { min, max, isDefault: true, source: "fixed", zoneId };
+      }
+      if (zoneOne) return { min: zoneOne.min, max: zoneOne.max, isDefault: true, source: "athlete" };
+      const [min, max] = sport === "run" ? TIMELINE_RUN_REST_DEFAULT : def;
+      return { min, max, isDefault: true, source: "fixed" };
+    }
     if (primaryIntensity === "watt") {
       // Without the athlete's FTP the percentage cannot be drawn on a watt axis.
       const ftp = state.athlete.ftpWatts;
@@ -878,10 +938,20 @@ function timelineTargetText(step, draft, range) {
     const text = lo === hi ? lo : `${lo}–${hi}`;
     return draft.primary_intensity ? `${text} ${unit}` : text;
   };
-  if (range && range.isDefault) return `${formatRange(range.min, range.max)} (zone-1 default on upload)`;
+  if (range && range.isDefault) {
+    const toMidTwo = range.zoneId === "1-to-mid-2";
+    let source = toMidTwo ? "zone-1 to mid-zone-2 default" : "zone-1 default";
+    if (range.source === "athlete") source = toMidTwo ? "athlete zone 1 to mid-zone 2" : "athlete zone 1";
+    return `${formatRange(range.min, range.max)} (${source} on upload)`;
+  }
   const target = step.target;
   if (target && typeof target === "object") return formatRange(target.min, target.max);
   if (["rest", "warmUp", "coolDown"].includes(step.intensity_class)) {
+    if (draft.primary_intensity === "percentOfThresholdPace") {
+      return timelineRunWarmCool(step, draft.sport)
+        ? "None (athlete zone 1 to mid-zone 2 or fixed default on upload; athlete zones not loaded)"
+        : "None (athlete zone 1 or zone-1 default on upload; athlete zones not loaded)";
+    }
     return draft.primary_intensity === "watt"
       ? "None (zone-1 default on upload; not plotted without athlete FTP)"
       : "None (zone-1 default on upload)";
@@ -1597,9 +1667,10 @@ function renderWorkoutTimeline(draft) {
     if (!legendClasses.includes(cls)) legendClasses.push(cls);
     const range = axisMax ? timelineTargetRange(entry.step, draft.primary_intensity || null) : null;
     if (range && range.isDefault) hasDefault = true;
-    // A watt zone-1 default without athlete FTP is unplotted but not "no target".
+    // A watt zone-1 default without athlete FTP, or a pace one before athlete zones load,
+    // is unplotted but not "no target".
     const pendingDefault =
-      draft.primary_intensity === "watt" &&
+      (draft.primary_intensity === "watt" || draft.primary_intensity === "percentOfThresholdPace") &&
       !entry.step.target &&
       ["rest", "warmUp", "coolDown"].includes(entry.step.intensity_class);
     if (!range && !pendingDefault) hasBlank = true;
@@ -1631,7 +1702,7 @@ function renderWorkoutTimeline(draft) {
           h("span", { class: "timeline-legend-swatch timeline-legend-chip" }),
           h("span", { class: "timeline-legend-swatch timeline-legend-chip timeline-legend-default" })
         ),
-        "Faded = zone-1 default on upload"
+        "Faded = zone target on upload"
       )
     );
   }
@@ -2032,10 +2103,11 @@ async function setAthlete(id) {
   state.athlete.timeZone = "";
   state.athlete.zones = [];
   state.athlete.ftpWatts = null;
-  refreshWorkoutTimeline();
   state.athlete.date = id !== null ? state.athlete.pickedDates[id] || "" : "";
   state.athleteError = null;
   state.athlete.loadingContext = id !== null;
+  // After the loading flags: zones are emptied, so an earlier refresh would plot the fixed fallback.
+  refreshWorkoutTimeline();
   invalidateUploadForContextChange();
   renderAthlete();
   renderPromptState();

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::error::CoreError;
-use crate::workout::{AthleteZoneSet, LengthMetric, WorkoutDraft};
+use crate::workout::{AthleteZoneSet, LengthMetric, PaceZoneDefaults, WorkoutDraft};
 
 pub use client::TrainingPeaksClient;
 pub use login::{
@@ -209,6 +209,7 @@ pub fn create_body(
     start_time: Option<&str>,
     draft: &WorkoutDraft,
     ftp_watts: Option<f64>,
+    pace_zones: PaceZoneDefaults,
 ) -> Result<serde_json::Value, CoreError> {
     let issues = draft.validate();
     if !issues.is_empty() {
@@ -221,7 +222,7 @@ pub fn create_body(
         .sport
         .ok_or_else(|| CoreError::schema("create-workout", "draft has no sport"))?;
     let (family_id, value_id) = sport.trainingpeaks_type();
-    let structure = crate::workout::to_trainingpeaks_structure(draft, ftp_watts)?;
+    let structure = crate::workout::to_trainingpeaks_structure(draft, ftp_watts, pace_zones)?;
     let structure_string = serde_json::to_string(&structure)
         .map_err(|_| CoreError::schema("create-workout", "structure"))?;
     let total_length = draft

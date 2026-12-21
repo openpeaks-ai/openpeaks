@@ -145,7 +145,9 @@ pub enum ModelFailure {
     /// The overall deadline elapsed.
     Timeout,
     /// HTTP 429 from the provider. Never replayed automatically.
-    RateLimited { retry_after_seconds: Option<u64> },
+    RateLimited {
+        retry_after_seconds: Option<u64>,
+    },
 }
 
 impl CoreError {
