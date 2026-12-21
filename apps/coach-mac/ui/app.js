@@ -4778,7 +4778,7 @@ function renderSpeech() {
 
 function ensureSpeechPoll() {
   const speech = state.speech;
-  const shouldPoll = speech.downloading || speech.downloadPending || speech.transcribing;
+  const shouldPoll = speech.downloading || speech.downloadPending || (speech.transcribing && !speech.busy);
   if (shouldPoll) {
     if (!speech.pollTimer) {
       speech.pollTimer = setInterval(pollSpeechStatus, 500);

@@ -291,6 +291,16 @@ impl SpeechManager {
         let capture = audio::Capture::start()?;
         operation.capture = Some(capture);
         self.flags.recording.store(true, Ordering::SeqCst);
+
+        // Overlap model load and fresh-state setup with recording. Stop uses the
+        // same single-flight path and reports any real error to the UI.
+        let transcriber = self.transcriber.clone();
+        let model_path = self.store.model_path();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = transcriber.warm_up(&model_path) {
+                eprintln!("Whisper model warm-up failed: {err}");
+            }
+        });
         Ok(self.status())
     }
 
@@ -305,11 +315,10 @@ impl SpeechManager {
             flag: &self.flags.transcribing,
         };
 
-        let samples = capture.finish()?;
         let text = transcribe::transcribe_recording(
             self.transcriber.clone(),
             self.store.model_path(),
-            samples,
+            capture,
         )
         .await?;
         drop(reset);
