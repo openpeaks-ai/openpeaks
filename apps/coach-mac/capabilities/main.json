@@ -25,6 +25,9 @@
     "allow-whisper-cancel-download",
     "allow-dictation-start",
     "allow-dictation-stop",
-    "allow-dictation-cancel"
+    "allow-dictation-cancel",
+    "allow-telemetry-status",
+    "allow-set-telemetry-enabled",
+    "allow-record-usage"
   ]
 }

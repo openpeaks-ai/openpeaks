@@ -1,6 +1,6 @@
 # Privacy
 
-OpenPeaks Coach runs on your Mac. OpenPeaks AI operates no server for this app and receives no data from it: no telemetry, no analytics, no crash reporting, no remote fonts or assets, and no auto-updater. The app talks directly to the services below, only when you use the related feature.
+OpenPeaks Coach runs on your Mac. By default OpenPeaks AI receives no data from it. You can choose to share anonymous usage counts, described below; this is off unless you turn it on. There is no crash reporting, no remote fonts or assets, and no auto-updater. The app talks directly to the services below, only when you use the related feature.
 
 ## Network destinations
 
@@ -11,6 +11,28 @@ OpenPeaks Coach runs on your Mac. OpenPeaks AI operates no server for this app a
 | Claude: `claude.ai`, `api.anthropic.com`, `platform.claude.com` | Sign-in and refresh; optional identity fallback; Build with Claude | OAuth code exchange and refresh (`https://platform.claude.com/v1/oauth/token`); optional `GET /api/claude_cli/bootstrap` identity fallback with the bearer token; on Build, your prompt, the selected athlete's zones and FTP, generation rules, and the bearer token. |
 | ChatGPT/Codex: `auth.openai.com`, `chatgpt.com` | Sign-in and refresh; Build with ChatGPT | OAuth and account identity; on Build, the same prompt, zones/FTP and generation rules. Requests set `store: false`. |
 | Hugging Face: `ggerganov/whisper.cpp` (fallback `ggml-org/whisper.cpp`) | Only when you choose to download Whisper Small | A model file download, verified by size and SHA-256. No user data is sent. |
+| OpenPeaks usage collector, hosted on AWS | Only while **Share anonymous usage counts** is on in Settings; at most one report for each day of use | The daily counts described below. |
+
+## Anonymous usage counts
+
+This setting is off by default. Builds without a collector address do not show it and cannot send reports.
+
+While it is on, the app counts these events on your Mac and sends one total for each finished UTC day:
+
+- App opens and Plan & Calendar views.
+- Workout builds, dictations and uploads, each split into succeeded and failed.
+
+Each report also contains the date, the app version and the major macOS version. This is a complete report:
+
+```json
+{"schema":1,"day":"2026-12-22","app_version":"0.1.0","os_major":27,"counts":{"app_opened":2,"workout_built":5}}
+```
+
+Reports contain no user, device, install or account identifier, so reports from different days cannot be linked by their contents. They never contain prompts, transcripts, workouts, athlete data, account details or error messages.
+
+As with any internet request, AWS handles your IP address to deliver the report. The collector does not record it. Accepted reports are kept for 400 days.
+
+Counts wait in `~/Library/Application Support/ai.openpeaks.coach/telemetry.json` until they are sent, for up to 7 days. Turning the setting off deletes that file and stops further reports. Reports already sent cannot be deleted individually, because nothing in them identifies you.
 
 ## Audio, drafts and local data
 

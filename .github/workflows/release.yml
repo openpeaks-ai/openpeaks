@@ -73,6 +73,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          OPENPEAKS_TELEMETRY_URL: ${{ vars.OPENPEAKS_TELEMETRY_URL }}
         run: cargo tauri build --ci -- --locked
 
       - name: Verify app signature

@@ -149,6 +149,12 @@ const state = {
     statusText: "",
     pollTimer: null,
     pollBusy: false
+  },
+  telemetry: {
+    available: false,
+    enabled: false,
+    saving: false,
+    error: ""
   }
 };
 
@@ -6005,6 +6011,9 @@ function switchTab(tab) {
     if (panel) panel.hidden = !active;
   }
   if (changed) window.scrollTo(0, tabScrollPositions[tab]);
+  if (changed && tab === "calendar" && state.telemetry.enabled) {
+    invokeCore("record_usage", { event: "calendar_viewed" }).catch(() => {});
+  }
   renderCalendar();
   renderDayContext();
   ensureCalendarWeek();
@@ -6412,6 +6421,60 @@ async function onDictationCancel() {
   }
 }
 
+/* ---------- Telemetry settings ---------- */
+
+function applyTelemetryStatus(status) {
+  if (!status || typeof status !== "object") return;
+  state.telemetry.available = Boolean(status.available);
+  state.telemetry.enabled = Boolean(status.enabled);
+}
+
+function renderTelemetry() {
+  const telemetry = state.telemetry;
+  const section = document.getElementById("usage-section");
+  const checkbox = document.getElementById("usage-sharing");
+  if (section) section.classList.toggle("hidden", !telemetry.available);
+  if (checkbox) {
+    checkbox.checked = telemetry.enabled;
+    checkbox.disabled = telemetry.saving;
+  }
+  setText("usage-error", telemetry.error);
+}
+
+async function loadTelemetryStatus() {
+  try {
+    applyTelemetryStatus(await invokeCore("telemetry_status", {}));
+  } catch (error) {
+    // Status is optional; an unavailable or failed check keeps the setting hidden.
+  }
+  renderTelemetry();
+}
+
+async function onUsageSharingChange() {
+  const telemetry = state.telemetry;
+  const checkbox = document.getElementById("usage-sharing");
+  if (!checkbox || telemetry.saving) return;
+  const enabled = checkbox.checked;
+  telemetry.saving = true;
+  telemetry.error = "";
+  renderTelemetry();
+  try {
+    applyTelemetryStatus(await invokeCore("set_telemetry_enabled", { enabled }));
+  } catch (error) {
+    telemetry.error = "Your setting could not be saved. Try again.";
+    try {
+      applyTelemetryStatus(await invokeCore("telemetry_status", {}));
+    } catch (ignored) {
+      // Keep the last known state.
+    }
+  } finally {
+    telemetry.saving = false;
+    renderTelemetry();
+    const activeEl = document.activeElement;
+    if (checkbox && (!activeEl || activeEl === document.body)) checkbox.focus();
+  }
+}
+
 /* ---------- Wiring ---------- */
 
 /** The day dialog's Escape and Tab; otherwise ⌘1–3 for tabs and ⌘[ ⌘] for weeks. */
@@ -6538,6 +6601,7 @@ function bindStaticControls() {
   document
     .getElementById("whisper-cancel-download")
     .addEventListener("click", onWhisperCancelDownload);
+  document.getElementById("usage-sharing").addEventListener("change", onUsageSharingChange);
   document.getElementById("build-draft").addEventListener("click", onBuildDraft);
   document.getElementById("upload-button").addEventListener("click", onUploadClick);
 }
@@ -6557,7 +6621,9 @@ async function init() {
   renderAnalysis();
   renderUpload();
   renderSpeech();
+  renderTelemetry();
   updateUploadState();
+  void loadTelemetryStatus();
   await Promise.all([loadTpStatus(), refreshModelStatus(), loadWhisperStatus()]);
 }
 
