@@ -31,6 +31,11 @@
           <span class="tab-label">Settings</span>
         </button>
       </div>
+      <button id="update-restart" class="update-restart hidden" type="button" aria-label="Restart to update">
+        <span class="tab-icon" data-icon="restart"></span>
+        <span class="update-restart-label">Restart to update</span>
+      </button>
+      <p id="update-rail-hint" class="update-rail-hint hidden"></p>
     </aside>
 
     <main class="main-content">
@@ -235,6 +240,27 @@
           <p id="usage-note" class="note">Off unless you turn it on. Sends one daily total of app opens, calendar views, builds, dictations and uploads, with the app and macOS version. Never prompts, workouts or athlete data.</p>
           <p id="usage-error" class="error" role="alert"></p>
         </section>
+
+        <section id="updates-section" class="panel hidden" aria-labelledby="updates-heading">
+          <div class="section-head">
+            <h2 id="updates-heading">Updates</h2>
+            <span id="update-version" class="badge badge-default"></span>
+          </div>
+          <div class="row" id="update-actions">
+            <button id="update-check" class="btn primary" type="button">Check for updates</button>
+            <button id="update-settings-restart" class="btn hidden" type="button">Restart to update</button>
+          </div>
+          <p id="update-status-text" class="muted" role="status"></p>
+          <p id="update-progress-text" class="muted"></p>
+          <progress id="update-progress" class="hidden" max="100" value="0" aria-label="Update download progress"></progress>
+          <p id="update-error" class="error" role="alert"></p>
+          <p id="update-settings-hint" class="muted hidden"></p>
+          <label class="field-check" for="update-automatic">
+            <input id="update-automatic" type="checkbox" aria-describedby="update-note">
+            <span>Update automatically</span>
+          </label>
+          <p id="update-note" class="note">Updates are downloaded from GitHub and installed when you quit or restart.</p>
+        </section>
       </section>
     </main>
   </div>
@@ -242,5 +268,7 @@
        accessibility tree after a tab switch. #app is made inert instead. -->
   <dialog id="day-dialog" class="day-dialog" aria-modal="true" aria-labelledby="day-dialog-title"></dialog>
   <div id="day-backdrop" class="day-backdrop"></div>
+  <dialog id="restart-dialog" class="day-dialog" aria-modal="true" aria-labelledby="restart-dialog-title"></dialog>
+  <div id="restart-backdrop" class="day-backdrop"></div>
 </body>
 </html>

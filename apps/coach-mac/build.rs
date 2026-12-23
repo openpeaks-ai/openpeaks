@@ -22,6 +22,10 @@ const COMMANDS: &[&str] = &[
     "telemetry_status",
     "set_telemetry_enabled",
     "record_usage",
+    "update_status",
+    "check_for_updates",
+    "install_update",
+    "set_automatic_updates",
 ];
 
 fn main() {

@@ -9,7 +9,7 @@ A local-first TrainingPeaks workout builder for endurance coaches.
 - [Release notes](https://github.com/openpeaks-ai/openpeaks/releases/latest)
 - [Website](https://openpeaks-ai.github.io/openpeaks/)
 
-Requires macOS 15 or later on Apple Silicon. The DMG is Developer ID signed and Apple-notarized. There is no auto-updater; download a new release to update.
+Requires macOS 15 or later on Apple Silicon. The DMG is Developer ID signed and Apple-notarized. Updates are installed in the app: it checks automatically, and you restart when a new version is ready.
 
 ## What it does
 

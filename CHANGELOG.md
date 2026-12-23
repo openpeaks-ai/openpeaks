@@ -10,6 +10,7 @@
 - Athlete and date are locked while a draft builds or an upload is confirmed, and a draft built with another athlete's zones is flagged before upload.
 - ECO is estimated from training-zone position (run ×1, swim ×0.75, bike ×0.5); completed ECO reads time in zones from workout details.
 - Optional anonymous usage counts, off by default. Turn them on in Settings; [PRIVACY.md](PRIVACY.md) shows exactly what is sent.
+- Automatic updates: OpenPeaks Coach checks for a newer release in the background, and a **Restart to update** control appears when one is ready. Automatic checks can be turned off in Settings.
 
 ## 0.1.0 — 2026-12-18
 

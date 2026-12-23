@@ -28,6 +28,10 @@
     "allow-dictation-cancel",
     "allow-telemetry-status",
     "allow-set-telemetry-enabled",
-    "allow-record-usage"
+    "allow-record-usage",
+    "allow-update-status",
+    "allow-check-for-updates",
+    "allow-install-update",
+    "allow-set-automatic-updates"
   ]
 }
