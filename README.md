@@ -25,7 +25,7 @@ The app has three tabs:
 - **Build workout** sends your prompt and the selected athlete's zones and FTP to the model provider you chose (Anthropic or OpenAI/ChatGPT).
 - TrainingPeaks receives sign-in, status, athlete, calendar and upload traffic.
 - The Whisper Small model is downloaded once from Hugging Face when you ask for it.
-- No telemetry, analytics or crash reporting.
+- Anonymous usage counts are off unless you turn them on in **Settings**. No crash reporting.
 
 Details: [PRIVACY.md](https://github.com/openpeaks-ai/openpeaks/blob/main/PRIVACY.md).
 

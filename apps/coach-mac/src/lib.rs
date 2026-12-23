@@ -9,6 +9,7 @@ use openpeaks_core::model::{
     ModelAccountStatus, ModelEndpoints, ModelProvider, ModelService, OAuthManager, WorkoutModel,
 };
 use openpeaks_core::secret::{KeychainSecretStore, SecretAccounts, SecretStore, SecretString};
+use openpeaks_core::telemetry::{Telemetry, TelemetryStatus, UsageEvent};
 use openpeaks_core::trainingpeaks::login::{
     CookieCandidate, CookieRejection, CookieRule, Harvest, LoginRefusal, harvest,
 };
@@ -22,6 +23,7 @@ use tauri::{
     AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_opener::OpenerExt;
+use url::Url;
 
 pub mod speech;
 
@@ -36,6 +38,7 @@ struct StartupConfig {
     oauth_store: Arc<dyn SecretStore>,
     accounts: SecretAccounts,
     endpoints: ModelEndpoints,
+    telemetry_endpoint: Option<Url>,
 }
 
 /// Production pins every endpoint and uses the release Keychain accounts.
@@ -49,6 +52,8 @@ fn startup_config() -> Result<StartupConfig, CoreError> {
         oauth_store: store,
         accounts: SecretAccounts::release(),
         endpoints: ModelEndpoints::production(),
+        telemetry_endpoint: option_env!("OPENPEAKS_TELEMETRY_URL")
+            .and_then(parse_telemetry_endpoint),
     })
 }
 
@@ -64,6 +69,8 @@ fn startup_config() -> Result<StartupConfig, CoreError> {
     let accounts = SecretAccounts::debug_live();
     let tp_env = std::env::var("OPENPEAKS_TP_ORIGIN").ok();
     let model_env = std::env::var("OPENPEAKS_MODEL_ORIGIN").ok();
+    let telemetry_env = std::env::var("OPENPEAKS_TELEMETRY_URL").ok();
+    let telemetry_endpoint = telemetry_env.as_deref().and_then(parse_telemetry_endpoint);
 
     let tp_origin = TpOrigin::from_debug_env(tp_env.as_deref())?;
     let endpoints = match model_env.as_deref() {
@@ -92,7 +99,58 @@ fn startup_config() -> Result<StartupConfig, CoreError> {
         oauth_store,
         accounts,
         endpoints,
+        telemetry_endpoint,
     })
+}
+
+/// Release telemetry endpoint: compiled in, https only, else unavailable.
+#[cfg(not(debug_assertions))]
+fn parse_telemetry_endpoint(value: &str) -> Option<Url> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    Some(url)
+}
+
+/// Debug telemetry endpoint: runtime env, loopback http only, else unavailable.
+#[cfg(debug_assertions)]
+fn parse_telemetry_endpoint(value: &str) -> Option<Url> {
+    use url::Host;
+
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let url = Url::parse(value).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let loopback = match url.host()? {
+        Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => ip == std::net::Ipv4Addr::new(127, 0, 0, 1),
+        Host::Ipv6(ip) => ip == std::net::Ipv6Addr::LOCALHOST,
+    };
+    if !loopback {
+        return None;
+    }
+    Some(url)
 }
 
 struct AppState {
@@ -100,6 +158,7 @@ struct AppState {
     oauth: Arc<OAuthManager>,
     model: ModelService,
     speech: SpeechManager,
+    telemetry: Arc<Telemetry>,
     tp_origin: TpOrigin,
     /// Serializes TrainingPeaks login attempts so only one login window exists.
     tp_login_lock: tokio::sync::Mutex<()>,
@@ -383,8 +442,17 @@ async fn build_draft(
     athlete_ftp_watts: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<openpeaks_core::model::DraftResult, CoreError> {
-    let prompt = prompt_with_athlete_data(&prompt, &athlete_zones, athlete_ftp_watts)?;
-    state.model.complete_workout(provider, &prompt).await
+    let result = match prompt_with_athlete_data(&prompt, &athlete_zones, athlete_ftp_watts) {
+        Ok(prompt) => state.model.complete_workout(provider, &prompt).await,
+        Err(err) => Err(err),
+    };
+    let event = if result.is_ok() {
+        UsageEvent::WorkoutBuilt
+    } else {
+        UsageEvent::WorkoutBuildFailed
+    };
+    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    result
 }
 
 #[tauri::command]
@@ -400,10 +468,19 @@ async fn upload_workout(
     draft: WorkoutDraft,
     state: State<'_, AppState>,
 ) -> Result<UploadReceipt, CoreError> {
-    state
+    let result = state
         .tp
         .upload_workout(athlete_id, day, start_time, &draft)
-        .await
+        .await;
+    let event = match &result {
+        Ok(_) => UsageEvent::WorkoutUploaded,
+        Err(CoreError::ReadbackMismatch { .. } | CoreError::CreatedUnverified { .. }) => {
+            UsageEvent::WorkoutUploaded
+        }
+        Err(_) => UsageEvent::WorkoutUploadFailed,
+    };
+    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    result
 }
 
 #[tauri::command]
@@ -428,12 +505,49 @@ async fn dictation_start(state: State<'_, AppState>) -> Result<WhisperStatus, Sp
 
 #[tauri::command]
 async fn dictation_stop(state: State<'_, AppState>) -> Result<DictationResult, SpeechError> {
-    state.speech.dictation_stop().await
+    let result = state.speech.dictation_stop().await;
+    let event = if result.is_ok() {
+        UsageEvent::DictationUsed
+    } else {
+        UsageEvent::DictationFailed
+    };
+    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    result
 }
 
 #[tauri::command]
 async fn dictation_cancel(state: State<'_, AppState>) -> Result<WhisperStatus, SpeechError> {
     state.speech.dictation_cancel().await
+}
+
+#[tauri::command]
+fn telemetry_status(state: State<'_, AppState>) -> TelemetryStatus {
+    state.telemetry.status()
+}
+
+#[tauri::command]
+fn set_telemetry_enabled(
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<TelemetryStatus, CoreError> {
+    state.telemetry.set_enabled(enabled)
+}
+
+#[tauri::command]
+fn record_usage(event: UsageEvent, state: State<'_, AppState>) -> Result<(), CoreError> {
+    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    Ok(())
+}
+
+fn macos_major_version() -> u32 {
+    std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|version| version.trim().split('.').next()?.parse().ok())
+        .unwrap_or(0)
 }
 
 pub fn run() {
@@ -463,6 +577,7 @@ pub fn run() {
     ));
     let model = ModelService::new(oauth.clone());
     let tp_origin = config.tp_origin;
+    let telemetry_endpoint = config.telemetry_endpoint;
 
     tauri::Builder::default()
         .plugin(
@@ -475,11 +590,35 @@ pub fn run() {
                 std::io::Error::other(format!("could not resolve the app data directory: {err}"))
             })?;
             let speech = SpeechManager::new(app_data_dir.join("whisper"));
+            let state_file = if cfg!(debug_assertions) {
+                "telemetry-debug.json"
+            } else {
+                "telemetry.json"
+            };
+            let telemetry = Arc::new(Telemetry::new(
+                telemetry_endpoint,
+                app_data_dir.join(state_file),
+                env!("CARGO_PKG_VERSION").to_owned(),
+                macos_major_version(),
+            ));
+            telemetry.record(UsageEvent::AppOpened, chrono::Utc::now().date_naive());
+            let flush_telemetry = telemetry.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(60 * 60));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    flush_telemetry
+                        .flush(chrono::Utc::now().date_naive())
+                        .await;
+                }
+            });
             app.manage(AppState {
                 tp,
                 oauth,
                 model,
                 speech,
+                telemetry,
                 tp_origin,
                 tp_login_lock: tokio::sync::Mutex::new(()),
                 login_counter: AtomicU64::new(0),
@@ -506,7 +645,10 @@ pub fn run() {
             whisper_cancel_download,
             dictation_start,
             dictation_stop,
-            dictation_cancel
+            dictation_cancel,
+            telemetry_status,
+            set_telemetry_enabled,
+            record_usage
         ])
         .build(tauri::generate_context!())
         .expect("failed to build OpenPeaks Coach")

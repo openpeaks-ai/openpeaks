@@ -1,0 +1,145 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: OpenPeaks anonymous usage telemetry collector. Deploy in us-east-1.
+
+# CloudWatch Logs Insights:
+# Active installs per day (number of reports):
+# fields jsonParse(@message) as m | filter m.schema = 1 | stats count(*) as reports by m.day
+# Totals per event:
+# fields jsonParse(@message) as m | filter m.schema = 1 | stats sum(m.counts.app_opened) as app_opened, sum(m.counts.calendar_viewed) as calendar_viewed, sum(m.counts.workout_built) as workout_built, sum(m.counts.workout_build_failed) as workout_build_failed, sum(m.counts.dictation_used) as dictation_used, sum(m.counts.dictation_failed) as dictation_failed, sum(m.counts.workout_uploaded) as workout_uploaded, sum(m.counts.workout_upload_failed) as workout_upload_failed
+
+Parameters:
+  ReservedConcurrency:
+    Type: Number
+    Default: 2
+    MinValue: 0
+    Description: Reserved concurrency for the collector. Set to 0 to omit it on accounts with no concurrency to reserve.
+
+Conditions:
+  ReserveConcurrency: !Not [!Equals [!Ref ReservedConcurrency, "0"]]
+
+Resources:
+  TelemetryLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RetentionInDays: 400
+
+  TelemetryRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-telemetry-logs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "${TelemetryLogGroup.Arn}:*"
+
+  TelemetryFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 128
+      Timeout: 3
+      Handler: index.handler
+      Role: !GetAtt TelemetryRole.Arn
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, !Ref ReservedConcurrency, !Ref "AWS::NoValue"]
+      LoggingConfig:
+        LogFormat: JSON
+        LogGroup: !Ref TelemetryLogGroup
+        ApplicationLogLevel: INFO
+        SystemLogLevel: WARN
+      Code:
+        ZipFile: |
+          const EVENTS = new Set(["app_opened","calendar_viewed","workout_built","workout_build_failed","dictation_used","dictation_failed","workout_uploaded","workout_upload_failed"]);
+          const KINDS = ["schema","day","app_version","os_major","counts"];
+          const VERSION = /^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})(?:-[0-9A-Za-z-]{1,20}(?:\.[0-9A-Za-z-]{1,20}){0,3})?(?:\+[0-9A-Za-z-]{1,20}(?:\.[0-9A-Za-z-]{1,20}){0,3})?$/;
+          const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+          const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+          const reply = (statusCode) => ({ statusCode });
+          function validDay(s) {
+            if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+            const [y, m, d] = s.split("-").map(Number);
+            const t = Date.UTC(y, m - 1, d);
+            const at = new Date(t);
+            if (at.getUTCFullYear() !== y || at.getUTCMonth() !== m - 1 || at.getUTCDate() !== d) return false;
+            const now = new Date();
+            const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+            return t <= today && today - t <= 8 * 86400000;
+          }
+          exports.handler = async (event) => {
+            const e = event || {};
+            const method = (e.requestContext && e.requestContext.http && e.requestContext.http.method) || e.httpMethod;
+            if (method !== "POST") return reply(400);
+            const body = e.body;
+            if (typeof body !== "string") return reply(400);
+            const b64 = e.isBase64Encoded === true || (e.isBase64Encoded === undefined && !/^\s*\{/.test(body));
+            let bytes;
+            if (b64) {
+              if (!BASE64.test(body) || body.length % 4 !== 0) return reply(400);
+              bytes = Buffer.from(body, "base64");
+            } else {
+              bytes = Buffer.from(body, "utf8");
+            }
+            if (bytes.length > 2048) return reply(413);
+            let o;
+            try { o = JSON.parse(bytes.toString("utf8")); } catch { return reply(400); }
+            if (!object(o)) return reply(400);
+            const keys = Object.keys(o);
+            if (keys.length !== KINDS.length || !KINDS.every((k) => Object.prototype.hasOwnProperty.call(o, k))) return reply(400);
+            if (o.schema !== 1 || !validDay(o.day) || typeof o.app_version !== "string" || o.app_version.length > 64 || !VERSION.test(o.app_version)) return reply(400);
+            if (!Number.isInteger(o.os_major) || o.os_major < 15 || o.os_major > 99) return reply(400);
+            const c = o.counts;
+            if (!object(c)) return reply(400);
+            const ce = Object.keys(c);
+            if (ce.length === 0) return reply(400);
+            const counts = {};
+            for (const k of ce) {
+              const v = c[k];
+              if (!EVENTS.has(k) || !Number.isInteger(v) || v < 1 || v > 100000) return reply(400);
+              counts[k] = v;
+            }
+            console.log(JSON.stringify({ schema: 1, day: o.day, app_version: o.app_version, os_major: o.os_major, counts }));
+            return reply(204);
+          };
+
+  TelemetryFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: NONE
+      TargetFunctionArn: !Ref TelemetryFunction
+
+  TelemetryFunctionUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TelemetryFunction
+      Action: lambda:InvokeFunctionUrl
+      FunctionUrlAuthType: NONE
+      Principal: "*"
+
+  TelemetryFunctionUrlInvokeFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref TelemetryFunction
+      Action: lambda:InvokeFunction
+      InvokedViaFunctionUrl: true
+      Principal: "*"
+
+Outputs:
+  FunctionUrl:
+    Value: !GetAtt TelemetryFunctionUrl.FunctionUrl
+  LogGroupName:
+    Value: !Ref TelemetryLogGroup

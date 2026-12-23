@@ -6,6 +6,7 @@
 pub mod error;
 pub mod model;
 pub mod secret;
+pub mod telemetry;
 pub mod trainingpeaks;
 pub mod workout;
 

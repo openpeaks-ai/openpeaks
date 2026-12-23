@@ -19,6 +19,21 @@ To create the app-specific password: sign in at account.apple.com → Sign-In an
 
 The workflow fails in preflight if any value is empty. Certificate contents and passwords are never printed.
 
+### Usage collector (optional)
+
+`infra/telemetry.yml` creates the collector for anonymous usage counts. Deploy it once:
+
+```bash
+aws cloudformation deploy --region us-east-1 --stack-name openpeaks-telemetry \
+  --template-file infra/telemetry.yml --capabilities CAPABILITY_IAM
+aws cloudformation describe-stacks --region us-east-1 --stack-name openpeaks-telemetry \
+  --query 'Stacks[0].Outputs' --output table
+```
+
+If the account's Lambda concurrency quota is too low to reserve any, add `--parameter-overrides ReservedConcurrency=0`.
+
+Set the function URL from the outputs as the variable `OPENPEAKS_TELEMETRY_URL` in the `release` environment. If the variable is unset, the release hides the setting and sends nothing. The URL is compiled into each release, so replacing the stack stops reports from versions already installed.
+
 ## Release procedure
 
 1. Set the same version in `crates/openpeaks-core/Cargo.toml`, `apps/coach-mac/Cargo.toml` and `apps/coach-mac/tauri.conf.json`, refresh `Cargo.lock`, and add a `CHANGELOG.md` entry.

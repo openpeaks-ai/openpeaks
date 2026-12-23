@@ -19,6 +19,9 @@ const COMMANDS: &[&str] = &[
     "dictation_start",
     "dictation_stop",
     "dictation_cancel",
+    "telemetry_status",
+    "set_telemetry_enabled",
+    "record_usage",
 ];
 
 fn main() {

@@ -223,6 +223,18 @@
           <p id="whisper-progress-label" class="muted"></p>
           <p id="whisper-error" class="error" role="alert"></p>
         </section>
+
+        <section id="usage-section" class="panel" aria-labelledby="usage-heading" hidden>
+          <div class="section-head">
+            <h2 id="usage-heading">Usage data</h2>
+          </div>
+          <label class="field-check" for="usage-sharing">
+            <input id="usage-sharing" type="checkbox" aria-describedby="usage-note">
+            <span>Share anonymous usage counts</span>
+          </label>
+          <p id="usage-note" class="note">Off unless you turn it on. Sends one daily total of app opens, calendar views, builds, dictations and uploads, with the app and macOS version. Never prompts, workouts or athlete data.</p>
+          <p id="usage-error" class="error" role="alert"></p>
+        </section>
       </section>
     </main>
   </div>
