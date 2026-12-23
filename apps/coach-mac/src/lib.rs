@@ -20,14 +20,17 @@ use openpeaks_core::trainingpeaks::{
 use openpeaks_core::workout::{AthleteZoneSet, DraftAnalysis, WorkoutDraft};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
 pub mod speech;
+pub mod update;
 
 use speech::{DictationResult, SpeechError, SpeechManager, WhisperStatus};
+use update::{UpdateError, UpdateManager, UpdateStatus};
 
 /// How often the open TrainingPeaks login window is checked for its session cookie.
 const LOGIN_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -451,7 +454,9 @@ async fn build_draft(
     } else {
         UsageEvent::WorkoutBuildFailed
     };
-    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    state
+        .telemetry
+        .record(event, chrono::Utc::now().date_naive());
     result
 }
 
@@ -479,7 +484,9 @@ async fn upload_workout(
         }
         Err(_) => UsageEvent::WorkoutUploadFailed,
     };
-    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    state
+        .telemetry
+        .record(event, chrono::Utc::now().date_naive());
     result
 }
 
@@ -511,7 +518,9 @@ async fn dictation_stop(state: State<'_, AppState>) -> Result<DictationResult, S
     } else {
         UsageEvent::DictationFailed
     };
-    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    state
+        .telemetry
+        .record(event, chrono::Utc::now().date_naive());
     result
 }
 
@@ -535,8 +544,37 @@ fn set_telemetry_enabled(
 
 #[tauri::command]
 fn record_usage(event: UsageEvent, state: State<'_, AppState>) -> Result<(), CoreError> {
-    state.telemetry.record(event, chrono::Utc::now().date_naive());
+    state
+        .telemetry
+        .record(event, chrono::Utc::now().date_naive());
     Ok(())
+}
+
+#[tauri::command]
+fn update_status(updates: State<'_, Arc<UpdateManager>>) -> UpdateStatus {
+    updates.status()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    updates: State<'_, Arc<UpdateManager>>,
+) -> Result<UpdateStatus, UpdateError> {
+    updates.check().await
+}
+
+#[tauri::command]
+async fn install_update(
+    updates: State<'_, Arc<UpdateManager>>,
+) -> Result<UpdateStatus, UpdateError> {
+    updates.install().await
+}
+
+#[tauri::command]
+fn set_automatic_updates(
+    enabled: bool,
+    updates: State<'_, Arc<UpdateManager>>,
+) -> Result<UpdateStatus, UpdateError> {
+    updates.set_automatic(enabled)
 }
 
 fn macos_major_version() -> u32 {
@@ -585,10 +623,28 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let app_data_dir = app.path().app_data_dir().map_err(|err| {
                 std::io::Error::other(format!("could not resolve the app data directory: {err}"))
             })?;
+            #[cfg(not(debug_assertions))]
+            {
+                let menu = tauri::menu::Menu::default(app.handle())?;
+                if let Some(tauri::menu::MenuItemKind::Submenu(app_menu)) =
+                    menu.items()?.into_iter().next()
+                {
+                    let item = tauri::menu::MenuItem::with_id(
+                        app.handle(),
+                        update::CHECK_UPDATES_MENU_ID,
+                        "Check for Updates…",
+                        true,
+                        None::<&str>,
+                    )?;
+                    app_menu.insert(&item, 1)?;
+                }
+                let _ = app.set_menu(menu)?;
+            }
             let speech = SpeechManager::new(app_data_dir.join("whisper"));
             let state_file = if cfg!(debug_assertions) {
                 "telemetry-debug.json"
@@ -602,17 +658,21 @@ pub fn run() {
                 macos_major_version(),
             ));
             telemetry.record(UsageEvent::AppOpened, chrono::Utc::now().date_naive());
+            let updates = Arc::new(UpdateManager::new(
+                app.handle().clone(),
+                app_data_dir.join("updates.json"),
+            ));
+            updates.start_background();
             let flush_telemetry = telemetry.clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(Duration::from_secs(60 * 60));
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     ticker.tick().await;
-                    flush_telemetry
-                        .flush(chrono::Utc::now().date_naive())
-                        .await;
+                    flush_telemetry.flush(chrono::Utc::now().date_naive()).await;
                 }
             });
+            app.manage(updates);
             app.manage(AppState {
                 tp,
                 oauth,
@@ -648,15 +708,27 @@ pub fn run() {
             dictation_cancel,
             telemetry_status,
             set_telemetry_enabled,
-            record_usage
+            record_usage,
+            update_status,
+            check_for_updates,
+            install_update,
+            set_automatic_updates
         ])
+        .on_menu_event(|app, event| {
+            if event.id() == update::CHECK_UPDATES_MENU_ID {
+                let _ = app.emit_to("main", "update-check-requested", ());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("failed to build OpenPeaks Coach")
         .run(|app_handle, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Some(state) = app_handle.try_state::<AppState>()
-            {
-                state.speech.clear_model_cache();
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.speech.clear_model_cache();
+                }
+                if let Some(updates) = app_handle.try_state::<Arc<UpdateManager>>() {
+                    updates.install_on_quit();
+                }
             }
         });
 }

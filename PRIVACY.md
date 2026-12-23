@@ -1,6 +1,6 @@
 # Privacy
 
-OpenPeaks Coach runs on your Mac. By default OpenPeaks AI receives no data from it. You can choose to share anonymous usage counts, described below; this is off unless you turn it on. There is no crash reporting, no remote fonts or assets, and no auto-updater. The app talks directly to the services below, only when you use the related feature.
+OpenPeaks Coach runs on your Mac. By default OpenPeaks AI receives no data from it. You can choose to share anonymous usage counts, described below; this is off unless you turn it on. There is no crash reporting and no remote fonts or assets. The app talks directly to the services below, only when you use the related feature, with one exception: automatic updates are on by default and check GitHub for a newer release as described below.
 
 ## Network destinations
 
@@ -12,6 +12,7 @@ OpenPeaks Coach runs on your Mac. By default OpenPeaks AI receives no data from 
 | ChatGPT/Codex: `auth.openai.com`, `chatgpt.com` | Sign-in and refresh; Build with ChatGPT | OAuth and account identity; on Build, the same prompt, zones/FTP and generation rules. Requests set `store: false`. |
 | Hugging Face: `ggerganov/whisper.cpp` (fallback `ggml-org/whisper.cpp`) | Only when you choose to download Whisper Small | A model file download, verified by size and SHA-256. No user data is sent. |
 | OpenPeaks usage collector, hosted on AWS | Only while **Share anonymous usage counts** is on in Settings; at most one report for each day of use | The daily counts described below. |
+| GitHub: `github.com` and the GitHub download host it redirects to | Shortly after launch and about every 6 hours while **Update automatically** is on, or when you choose **Check for updates** | A normal download request for `latest.json` and any newer update archive, with your IP address and an updater user agent. No user, athlete or workout data is sent. |
 
 ## Anonymous usage counts
 
@@ -40,6 +41,7 @@ Counts wait in `~/Library/Application Support/ai.openpeaks.coach/telemetry.json`
 - Roster, calendar sessions, per-workout time in zones, drafts, analysis, audio and transcripts are held in memory only and are not written to disk.
 - The only browser storage is a sidebar collapsed/expanded flag in `localStorage`.
 - The Whisper model is stored at `~/Library/Application Support/ai.openpeaks.coach/whisper/ggml-small.bin`.
+- The automatic-update preference is stored at `~/Library/Application Support/ai.openpeaks.coach/updates.json`. **Update automatically** is on by default and can be turned off in Settings.
 
 ## Keychain
 

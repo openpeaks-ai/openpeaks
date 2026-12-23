@@ -27,9 +27,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          for name in APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for name in APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID TAURI_SIGNING_PRIVATE_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::Missing release environment value: $name"
               exit 1
@@ -73,8 +74,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           OPENPEAKS_TELEMETRY_URL: ${{ vars.OPENPEAKS_TELEMETRY_URL }}
-        run: cargo tauri build --ci -- --locked
+        run: cargo tauri build --ci --config tauri.release.conf.json -- --locked
 
       - name: Verify app signature
         run: |
@@ -115,6 +118,47 @@ jobs:
           set -euo pipefail
           cp apps/coach-mac/THIRD_PARTY_NOTICES.html LICENSE NOTICE "$GITHUB_WORKSPACE/dist/"
           (cd "$GITHUB_WORKSPACE/dist" && shasum -a 256 OpenPeaks-Coach-aarch64.dmg > OpenPeaks-Coach-aarch64.dmg.sha256)
+          cp "$GITHUB_WORKSPACE/target/release/bundle/macos/OpenPeaks Coach.app.tar.gz" \
+            "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.app.tar.gz"
+
+      - name: Verify updater archive
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/updater-check"
+          tar -xzf "$GITHUB_WORKSPACE/dist/OpenPeaks-Coach-aarch64.app.tar.gz" -C "$RUNNER_TEMP/updater-check"
+          APP="$RUNNER_TEMP/updater-check/OpenPeaks Coach.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          spctl --assess --type execute --verbose=4 "$APP"
+          xcrun stapler validate "$APP"
+          ACTUAL=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")
+          if [ "$ACTUAL" != "$VERSION" ]; then
+            echo "::error::Updater archive version ${ACTUAL} does not match ${VERSION}"
+            exit 1
+          fi
+
+      - name: Write update manifest
+        run: |
+          set -euo pipefail
+          python3 - "$VERSION" <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          version = sys.argv[1]
+          with open("target/release/bundle/macos/OpenPeaks Coach.app.tar.gz.sig") as f:
+              signature = f.read().strip()
+          manifest = {
+              "version": version,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "darwin-aarch64": {
+                      "signature": signature,
+                      "url": f"https://github.com/openpeaks-ai/openpeaks/releases/download/v{version}/OpenPeaks-Coach-aarch64.app.tar.gz",
+                  }
+              },
+          }
+          with open("dist/latest.json", "w") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
 
       - name: Upload build artifact (manual runs)
         if: github.ref_type != 'tag'
@@ -133,6 +177,8 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             dist/OpenPeaks-Coach-aarch64.dmg \
             dist/OpenPeaks-Coach-aarch64.dmg.sha256 \
+            dist/OpenPeaks-Coach-aarch64.app.tar.gz \
+            dist/latest.json \
             dist/THIRD_PARTY_NOTICES.html \
             dist/LICENSE dist/NOTICE \
             --verify-tag --title "OpenPeaks Coach ${GITHUB_REF_NAME}" --generate-notes

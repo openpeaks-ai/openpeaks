@@ -155,6 +155,23 @@ const state = {
     enabled: false,
     saving: false,
     error: ""
+  },
+  update: {
+    loaded: false,
+    state: "idle",
+    currentVersion: "",
+    version: null,
+    progress: null,
+    error: null,
+    automatic: true,
+    saving: false,
+    checking: false,
+    installing: false,
+    manualUpToDate: false,
+    localError: "",
+    hint: "",
+    hintTimer: null,
+    confirm: null
   }
 };
 
@@ -252,7 +269,8 @@ const ICON_PATHS = {
   convert: ["M4 8h14l-3-3", "M20 16H6l3 3"],
   add: ["M12 5v14", "M5 12h14"],
   upload: ["M12 16V4", "M7 9l5-5 5 5", "M4 20h16"],
-  check: ["M5 12l5 5 9-10"]
+  check: ["M5 12l5 5 9-10"],
+  restart: ["M20 12a8 8 0 1 1-2.35-5.65", "M20 4v5h-5"]
 };
 
 function icon(name) {
@@ -5969,6 +5987,7 @@ function applySidebar() {
     const labelNode = tab.querySelector(".tab-label");
     if (labelNode) tab.title = labelNode.textContent;
   }
+  applyUpdateRailTitle();
   const toggle = document.getElementById("sidebar-toggle");
   if (!toggle) return;
   const label = state.sidebarCollapsed ? "Expand navigation" : "Collapse navigation";
@@ -6475,10 +6494,396 @@ async function onUsageSharingChange() {
   }
 }
 
+/* ---------- Updates ---------- */
+
+function updateInstalling() {
+  return state.update.installing || state.update.state === "installing";
+}
+
+function applyUpdateStatus(status) {
+  if (!status || typeof status !== "object") return;
+  const update = state.update;
+  update.loaded = true;
+  if (typeof status.state === "string") update.state = status.state;
+  update.currentVersion = typeof status.currentVersion === "string" ? status.currentVersion : "";
+  update.version = typeof status.version === "string" && status.version ? status.version : null;
+  update.progress =
+    typeof status.progress === "number" && Number.isFinite(status.progress)
+      ? status.progress
+      : null;
+  update.error = typeof status.error === "string" && status.error ? status.error : null;
+  update.automatic = Boolean(status.automatic);
+  if (
+    update.state === "checking" ||
+    update.state === "downloading" ||
+    update.state === "ready" ||
+    update.state === "installing"
+  ) {
+    update.manualUpToDate = false;
+    update.localError = "";
+  }
+  if (update.state === "installing") update.installing = true;
+}
+
+function applyUpdateRailTitle() {
+  const rail = document.getElementById("update-restart");
+  if (!rail) return;
+  if (!state.sidebarCollapsed) {
+    rail.removeAttribute("title");
+    return;
+  }
+  const installing = updateInstalling();
+  const base = installing ? "Updating…" : "Restart to update";
+  rail.title = !installing && state.update.version ? `${base} to version ${state.update.version}` : base;
+}
+
+function renderUpdate() {
+  const update = state.update;
+  const visible = update.loaded && update.state !== "disabled";
+  const installing = updateInstalling();
+  const ready = update.state === "ready" || installing;
+  const section = document.getElementById("updates-section");
+  if (section) section.classList.toggle("hidden", !visible);
+
+  const label = installing ? "Updating…" : "Restart to update";
+  const rail = document.getElementById("update-restart");
+  if (rail) {
+    rail.classList.toggle("hidden", !visible || !ready);
+    const railLabel = rail.querySelector(".update-restart-label");
+    if (railLabel && railLabel.textContent !== label) railLabel.textContent = label;
+    rail.setAttribute("aria-label", label);
+    if (installing) rail.setAttribute("aria-disabled", "true");
+    else rail.removeAttribute("aria-disabled");
+    applyUpdateRailTitle();
+  }
+
+  setText("update-version", update.currentVersion ? `Version ${update.currentVersion}` : "");
+
+  const checkBtn = document.getElementById("update-check");
+  if (checkBtn) {
+    if (update.checking || installing || update.state === "checking") {
+      checkBtn.setAttribute("aria-disabled", "true");
+    } else {
+      checkBtn.removeAttribute("aria-disabled");
+    }
+  }
+  const settingsRestart = document.getElementById("update-settings-restart");
+  if (settingsRestart) {
+    settingsRestart.classList.toggle("hidden", !visible || !ready);
+    if (settingsRestart.textContent !== label) settingsRestart.textContent = label;
+    if (installing) settingsRestart.setAttribute("aria-disabled", "true");
+    else settingsRestart.removeAttribute("aria-disabled");
+  }
+
+  const errorText = update.localError || update.error || "";
+  let statusText = "";
+  let progressText = "";
+  if (!visible) {
+    statusText = "";
+  } else if (installing) {
+    statusText = "Updating…";
+  } else if (update.state === "checking") {
+    statusText = "Checking for updates…";
+  } else if (update.state === "downloading") {
+    statusText = "Downloading update…";
+    if (update.version && update.progress != null) {
+      progressText = `Version ${update.version} · ${update.progress}%`;
+    } else if (update.version) {
+      progressText = `Version ${update.version}`;
+    } else if (update.progress != null) {
+      progressText = `${update.progress}%`;
+    }
+  } else if (update.state === "ready") {
+    statusText = update.version
+      ? `Version ${update.version} is ready to install.`
+      : "An update is ready to install.";
+  } else if (update.state === "idle" && update.manualUpToDate && !errorText) {
+    statusText = "OpenPeaks Coach is up to date.";
+  }
+  setText("update-status-text", statusText);
+  setText("update-progress-text", progressText);
+  const progressEl = document.getElementById("update-progress");
+  if (progressEl) {
+    const showProgress = visible && update.state === "downloading" && update.progress != null;
+    progressEl.classList.toggle("hidden", !showProgress);
+    if (update.progress != null) progressEl.value = update.progress;
+  }
+  setText("update-error", errorText);
+  setText("update-rail-hint", update.hint);
+  setText("update-settings-hint", update.hint);
+  const railHint = document.getElementById("update-rail-hint");
+  if (railHint) railHint.classList.toggle("hidden", !update.hint);
+  const settingsHint = document.getElementById("update-settings-hint");
+  if (settingsHint) settingsHint.classList.toggle("hidden", !update.hint);
+
+  const checkbox = document.getElementById("update-automatic");
+  if (checkbox) {
+    checkbox.checked = update.automatic;
+    checkbox.disabled = update.saving || !visible;
+  }
+}
+
+function updateErrorDetail(error, fallback) {
+  if (error && typeof error === "object") {
+    if (typeof error.detail === "string" && error.detail) return error.detail;
+    if (typeof error.message === "string" && error.message) return error.message;
+  }
+  if (typeof error === "string" && error) return error;
+  return fallback;
+}
+
+async function loadUpdateStatus() {
+  try {
+    applyUpdateStatus(await invokeCore("update_status", {}));
+  } catch (error) {
+    // A missing bridge or failed status read keeps the panel hidden.
+  }
+  renderUpdate();
+}
+
+function subscribeUpdates() {
+  const tauri = window.__TAURI__;
+  const listen = tauri && tauri.event && tauri.event.listen;
+  if (typeof listen !== "function") return Promise.resolve();
+  const listenSafe = (name, handler) => {
+    try {
+      const pending = listen(name, handler);
+      return pending && typeof pending.then === "function"
+        ? pending.catch(() => {})
+        : Promise.resolve();
+    } catch (error) {
+      return Promise.resolve();
+    }
+  };
+  return Promise.all([
+    listenSafe("update-status", (event) => {
+      applyUpdateStatus(event && event.payload);
+      renderUpdate();
+    }),
+    listenSafe("update-check-requested", () => onUpdateCheckRequested())
+  ]);
+}
+
+async function startUpdates() {
+  await subscribeUpdates();
+  await loadUpdateStatus();
+}
+
+function onUpdateCheckRequested() {
+  if (state.dayDialog) closeDayDialog(true);
+  switchTab("settings");
+  const section = document.getElementById("updates-section");
+  if (section) section.scrollIntoView({ block: "nearest" });
+  void onUpdateCheckClick();
+}
+
+async function onUpdateCheckClick() {
+  const update = state.update;
+  if (
+    update.checking ||
+    update.installing ||
+    update.state === "checking" ||
+    update.state === "installing"
+  ) {
+    return;
+  }
+  update.checking = true;
+  update.manualUpToDate = false;
+  update.localError = "";
+  update.error = null;
+  renderUpdate();
+  try {
+    applyUpdateStatus(await invokeCore("check_for_updates", {}));
+    if (state.update.state === "idle" && !state.update.version && !state.update.error) {
+      state.update.manualUpToDate = true;
+    }
+  } catch (error) {
+    state.update.localError = updateErrorDetail(
+      error,
+      "Couldn't check for updates. Check your connection and try again."
+    );
+    state.update.manualUpToDate = false;
+    state.update.error = null;
+  } finally {
+    update.checking = false;
+    renderUpdate();
+  }
+}
+
+async function onAutomaticUpdatesChange() {
+  const update = state.update;
+  const checkbox = document.getElementById("update-automatic");
+  if (!checkbox || update.saving) return;
+  const enabled = checkbox.checked;
+  update.saving = true;
+  update.localError = "";
+  renderUpdate();
+  try {
+    applyUpdateStatus(await invokeCore("set_automatic_updates", { enabled }));
+  } catch (error) {
+    const detail = updateErrorDetail(error, "Your setting could not be saved. Try again.");
+    try {
+      applyUpdateStatus(await invokeCore("update_status", {}));
+    } catch (ignored) {
+      // Keep the last known state.
+    }
+    update.localError = detail;
+  } finally {
+    update.saving = false;
+    renderUpdate();
+  }
+}
+
+function updateRestartBlockedReason() {
+  if (state.upload.running) return "Wait for the upload to finish before restarting.";
+  if (state.build.running) return "Wait for the draft to finish building before restarting.";
+  if (state.speech.recording || state.speech.transcribing || state.speech.busy) {
+    return "Finish dictation before restarting.";
+  }
+  if (state.speech.downloading || state.speech.downloadPending) {
+    return "Wait for the Whisper download to finish before restarting.";
+  }
+  if (state.models.pending) return "Finish signing in before restarting.";
+  if (state.tp.busy) return "Finish signing in to TrainingPeaks before restarting.";
+  return "";
+}
+
+function clearUpdateHint() {
+  const update = state.update;
+  if (update.hintTimer) {
+    window.clearInterval(update.hintTimer);
+    update.hintTimer = null;
+  }
+  if (update.hint) update.hint = "";
+}
+
+function showUpdateHint(reason) {
+  const update = state.update;
+  update.hint = reason;
+  renderUpdate();
+  if (update.hintTimer) return;
+  update.hintTimer = window.setInterval(() => {
+    if (updateRestartBlockedReason()) return;
+    update.hint = "";
+    window.clearInterval(update.hintTimer);
+    update.hintTimer = null;
+    renderUpdate();
+  }, 250);
+}
+
+function hasUnsavedDraft() {
+  return Boolean((state.draft && !state.upload.receipt) || state.prompt.trim().length > 0);
+}
+
+function openRestartDialog(opener) {
+  const dialog = document.getElementById("restart-dialog");
+  if (dialog.open) return;
+  state.update.confirm = { opener: opener || null };
+  const actions = h("div", { class: "row compact day-dialog-actions" });
+  const confirmBtn = h("button", {
+    id: "restart-dialog-confirm",
+    class: "btn primary",
+    type: "button",
+    text: "Restart"
+  });
+  confirmBtn.addEventListener("click", onRestartDialogConfirm);
+  const cancelBtn = h("button", {
+    id: "restart-dialog-cancel",
+    class: "btn",
+    type: "button",
+    text: "Cancel"
+  });
+  cancelBtn.addEventListener("click", () => closeRestartDialog(true));
+  actions.appendChild(confirmBtn);
+  actions.appendChild(cancelBtn);
+  const body = h(
+    "div",
+    { class: "day-dialog-body" },
+    h("h2", { id: "restart-dialog-title", text: "Restart and discard your draft?" }),
+    actions
+  );
+  dialog.replaceChildren(body);
+  dialog.show();
+  document.getElementById("app").inert = true;
+  cancelBtn.focus();
+}
+
+function closeRestartDialog(restoreFocus) {
+  const dialog = document.getElementById("restart-dialog");
+  const view = state.update.confirm;
+  if (!dialog.open) return;
+  state.update.confirm = null;
+  dialog.close();
+  document.getElementById("app").inert = false;
+  if (!restoreFocus || !view || !view.opener) return;
+  if (document.contains(view.opener) && !view.opener.hidden) view.opener.focus();
+}
+
+function onRestartDialogConfirm() {
+  closeRestartDialog(false);
+  void installUpdate();
+}
+
+function onRestartToUpdate(opener) {
+  const update = state.update;
+  if (updateInstalling()) return;
+  const reason = updateRestartBlockedReason();
+  if (reason) {
+    showUpdateHint(reason);
+    return;
+  }
+  clearUpdateHint();
+  renderUpdate();
+  if (hasUnsavedDraft()) {
+    openRestartDialog(opener);
+    return;
+  }
+  void installUpdate();
+}
+
+async function installUpdate() {
+  const update = state.update;
+  if (updateInstalling()) return;
+  const reason = updateRestartBlockedReason();
+  if (reason) {
+    showUpdateHint(reason);
+    return;
+  }
+  update.installing = true;
+  update.localError = "";
+  update.error = null;
+  update.hint = "";
+  renderUpdate();
+  try {
+    await invokeCore("install_update", {});
+  } catch (error) {
+    const detail = updateErrorDetail(error, "Couldn't install the update. Try again.");
+    update.installing = false;
+    try {
+      applyUpdateStatus(await invokeCore("update_status", {}));
+    } catch (ignored) {
+      // Keep the staged state visible.
+    }
+    update.localError = detail;
+    update.error = null;
+    renderUpdate();
+  }
+}
+
 /* ---------- Wiring ---------- */
 
-/** The day dialog's Escape and Tab; otherwise ⌘1–3 for tabs and ⌘[ ⌘] for weeks. */
+/** The dialog's Escape and Tab, or the day dialog's; otherwise ⌘1–3 for tabs and ⌘[ ⌘] for weeks. */
 function onShortcutKeydown(event) {
+  if (state.update.confirm) {
+    const dialog = document.getElementById("restart-dialog");
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeRestartDialog(true);
+    } else if (event.key === "Tab") {
+      trapTab(event, dialog);
+    }
+    return;
+  }
   if (state.dayDialog) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -6510,6 +6915,23 @@ function bindStaticControls() {
   hydrateStaticIcons();
   document.addEventListener("keydown", onShortcutKeydown);
   document.getElementById("day-backdrop").addEventListener("click", () => closeDayDialog(true));
+  document
+    .getElementById("restart-backdrop")
+    .addEventListener("click", () => closeRestartDialog(true));
+  document
+    .getElementById("update-restart")
+    .addEventListener("click", (event) => onRestartToUpdate(event.currentTarget));
+  document
+    .getElementById("update-settings-restart")
+    .addEventListener("click", (event) => onRestartToUpdate(event.currentTarget));
+  document.getElementById("update-check").addEventListener("click", () => {
+    void onUpdateCheckClick();
+  });
+  document
+    .getElementById("update-automatic")
+    .addEventListener("change", () => {
+      void onAutomaticUpdatesChange();
+    });
   document.getElementById("sidebar-toggle").addEventListener("click", switchSidebar);
   for (const entry of TABS) {
     const button = document.getElementById(`tab-${entry.id}`);
@@ -6622,8 +7044,10 @@ async function init() {
   renderUpload();
   renderSpeech();
   renderTelemetry();
+  renderUpdate();
   updateUploadState();
   void loadTelemetryStatus();
+  void startUpdates();
   await Promise.all([loadTpStatus(), refreshModelStatus(), loadWhisperStatus()]);
 }
 

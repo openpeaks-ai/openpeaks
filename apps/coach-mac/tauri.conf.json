@@ -45,5 +45,14 @@
       "signingIdentity": "-",
       "entitlements": "Entitlements.plist"
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ3QzU2NEUwRkI2RDcwOUEKUldTYWNHMzc0R1RGUnp1M08yL2lYU0tjY3F3cEtraHRLaUJaM2ZraUZObHNoRndicnl5MWwrYTUK",
+      "endpoints": [
+        "https://github.com/openpeaks-ai/openpeaks/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
   }
 }

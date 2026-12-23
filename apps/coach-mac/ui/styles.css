@@ -195,7 +195,8 @@ p {
 }
 
 .sidebar-collapsed .wordmark,
-.sidebar-collapsed .tab-label {
+.sidebar-collapsed .tab-label,
+.sidebar-collapsed .update-restart-label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -268,6 +269,62 @@ p {
   padding: 8px 0;
 }
 
+.update-restart {
+  appearance: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--jade-deep);
+  background: var(--jade-soft);
+  border: 1px solid color-mix(in srgb, var(--jade) 45%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+  margin-top: auto;
+}
+
+.update-restart:hover {
+  background: color-mix(in srgb, var(--jade) 22%, transparent);
+}
+
+.update-restart[aria-disabled="true"] {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.update-restart:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.sidebar-collapsed .update-restart {
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.update-rail-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+#update-actions .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#update-progress-text:empty {
+  display: none;
+}
+
 @media (prefers-color-scheme: dark) {
   .wordmark-peaks {
     color: var(--jade);
@@ -276,6 +333,9 @@ p {
     color: var(--muted);
   }
   .tab[aria-selected="true"] {
+    color: var(--jade);
+  }
+  .update-restart {
     color: var(--jade);
   }
 }
