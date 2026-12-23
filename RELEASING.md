@@ -8,9 +8,9 @@ Create a GitHub Environment named `release` (Settings → Environments) with req
 
 | Secret | Value |
 | --- | --- |
-| `APPLE_CERTIFICATE` | Base64 of the Developer ID Application `.p12`: `openssl base64 -A -in cert.p12` |
+| `APPLE_CERTIFICATE` | Base64 of the `.p12` exported from Keychain Access with the certificate **and its private key** (select the identity, not the bare certificate): `openssl base64 -A -in cert.p12` |
 | `APPLE_CERTIFICATE_PASSWORD` | The `.p12` export password |
-| `APPLE_SIGNING_IDENTITY` | The exact identity, e.g. `Developer ID Application: OpenPeaks AI (TEAMID)` |
+| `APPLE_SIGNING_IDENTITY` | The exact identity name from `security find-identity -v -p codesigning`, currently `Developer ID Application: LEOPOLDO CORONA NIEBLAS (5LPS9633J2)` (individual account) |
 | `APPLE_ID` | The Apple ID email of the Developer Program account used for notarization |
 | `APPLE_PASSWORD` | An app-specific password for that Apple ID (not the account password) |
 | `APPLE_TEAM_ID` | The 10-character Team ID, shown in the Developer account Membership details |
