@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-completed-session-eco"
+description = "Enables the completed_session_eco command without any pre-configured scope."
+commands.allow = ["completed_session_eco"]
+
+[[permission]]
+identifier = "deny-completed-session-eco"
+description = "Denies the completed_session_eco command without any pre-configured scope."
+commands.deny = ["completed_session_eco"]

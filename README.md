@@ -13,16 +13,17 @@ Requires macOS 15 or later on Apple Silicon. The DMG is Developer ID signed and 
 
 ## What it does
 
-The app has exactly two tabs:
+The app has three tabs:
 
-- **Workout Builder**: choose an athlete and day, describe a workout in natural language or dictate it, build an editable structured draft, review the analysis, and upload to TrainingPeaks after explicit confirmation.
+- **Workout Builder**: choose an athlete and day, describe a workout in natural language or dictate it, build an editable structured draft, review the analysis, and upload to TrainingPeaks after explicit confirmation. A strip under the date fields shows the three days before and after the selected date; click a day to select it, or a session to see its details.
+- **Plan & Calendar**: view one athlete's Monday-to-Sunday week of planned and completed sessions, split by discipline, with TSS and an estimated ECO load. Click a day or session for its details and to build a workout for that day. ECO is estimated from the position of each training zone (run ×1, swim ×0.75, bike ×0.5).
 - **Settings**: sign in to TrainingPeaks and to a model account (Claude or ChatGPT), and manage the local Whisper model.
 
 ## Privacy summary
 
 - Audio recorded with **Dictate** is transcribed on this Mac with Whisper. The transcript becomes prompt text if you use Build.
 - **Build workout** sends your prompt and the selected athlete's zones and FTP to the model provider you chose (Anthropic or OpenAI/ChatGPT).
-- TrainingPeaks receives sign-in, status, athlete and upload traffic.
+- TrainingPeaks receives sign-in, status, athlete, calendar and upload traffic.
 - The Whisper Small model is downloaded once from Hugging Face when you ask for it.
 - No telemetry, analytics or crash reporting.
 

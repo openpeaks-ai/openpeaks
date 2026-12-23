@@ -1,0 +1,116 @@
+{
+  "5001": {
+    "workoutId": 5001,
+    "timeInHeartRateZones": null,
+    "timeInPowerZones": null,
+    "timeInSpeedZones": null
+  },
+  "5002": {
+    "workoutId": 5002,
+    "timeInHeartRateZones": null,
+    "timeInPowerZones": {
+      "maximum": 500,
+      "resting": 0,
+      "threshold": 250,
+      "timeInZones": [
+        {
+          "label": "Zone 1",
+          "minimum": 0,
+          "maximum": 125,
+          "seconds": 1200
+        },
+        {
+          "label": "Zone 2",
+          "minimum": 125,
+          "maximum": 187.5,
+          "seconds": 600
+        },
+        {
+          "label": "Zone 3",
+          "minimum": 187.5,
+          "maximum": 225,
+          "seconds": 300
+        },
+        {
+          "label": "Zone 4",
+          "minimum": 225,
+          "maximum": 262.5,
+          "seconds": 1200
+        },
+        {
+          "label": "Zone 5",
+          "minimum": 262.5,
+          "maximum": 300,
+          "seconds": 300
+        },
+        {
+          "label": "Zone 6",
+          "minimum": 300,
+          "maximum": 375,
+          "seconds": 120
+        },
+        {
+          "label": "Zone 7",
+          "minimum": 375,
+          "maximum": 500,
+          "seconds": 60
+        }
+      ]
+    },
+    "timeInSpeedZones": null
+  },
+  "5003": {
+    "workoutId": 5003,
+    "timeInHeartRateZones": null,
+    "timeInPowerZones": null,
+    "timeInSpeedZones": {
+      "maximum": 6.0,
+      "resting": 0,
+      "threshold": 3.8,
+      "timeInZones": [
+        {
+          "label": "Zone 1",
+          "minimum": 0,
+          "maximum": 2.5,
+          "seconds": 1500
+        },
+        {
+          "label": "Zone 2",
+          "minimum": 2.5,
+          "maximum": 3.0,
+          "seconds": 600
+        },
+        {
+          "label": "Zone 3",
+          "minimum": 3.0,
+          "maximum": 3.4,
+          "seconds": 300
+        },
+        {
+          "label": "Zone 4",
+          "minimum": 3.4,
+          "maximum": 3.8,
+          "seconds": 300
+        },
+        {
+          "label": "Zone 5",
+          "minimum": 3.8,
+          "maximum": 4.2,
+          "seconds": 0
+        },
+        {
+          "label": "Zone 6",
+          "minimum": 4.2,
+          "maximum": 4.8,
+          "seconds": 0
+        },
+        {
+          "label": "Zone 7",
+          "minimum": 4.8,
+          "maximum": 6.0,
+          "seconds": 0
+        }
+      ]
+    }
+  }
+}

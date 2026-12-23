@@ -1,0 +1,222 @@
+[
+  {
+    "athleteId": 1000,
+    "workoutId": 5001,
+    "workoutDay": "2026-01-05T00:00:00",
+    "workoutTypeValueId": 1,
+    "title": "Technique swim",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": "2026-01-05T07:00:00",
+    "startTimePlanned": null,
+    "totalTime": 0.9,
+    "totalTimePlanned": 1.0,
+    "distance": 2800,
+    "distancePlanned": 3000,
+    "tssActual": 45,
+    "tssPlanned": 50,
+    "structure": null
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5002,
+    "workoutDay": "2026-01-06T00:00:00",
+    "workoutTypeValueId": 2,
+    "title": "Threshold bike",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": "2026-01-06T18:00:00",
+    "startTimePlanned": null,
+    "totalTime": 1.05,
+    "totalTimePlanned": 1.0,
+    "distance": 32000,
+    "distancePlanned": null,
+    "tssActual": 78,
+    "tssPlanned": 75.3,
+    "structure": {
+      "primaryIntensityMetric": "percentOfFtp",
+      "primaryIntensityTargetOrRange": "range",
+      "primaryLengthMetric": "duration",
+      "structure": [
+        {
+          "begin": 0,
+          "end": 600,
+          "length": {
+            "unit": "repetition",
+            "value": 1
+          },
+          "steps": [
+            {
+              "intensityClass": "warmUp",
+              "length": {
+                "unit": "second",
+                "value": 600
+              },
+              "name": "Warm up",
+              "openDuration": false,
+              "targets": [
+                {
+                  "maxValue": 50,
+                  "minValue": 40
+                }
+              ],
+              "type": "step"
+            }
+          ],
+          "type": "step"
+        },
+        {
+          "begin": 600,
+          "end": 3000,
+          "length": {
+            "unit": "repetition",
+            "value": 2
+          },
+          "steps": [
+            {
+              "intensityClass": "active",
+              "length": {
+                "unit": "second",
+                "value": 1200
+              },
+              "name": "Threshold",
+              "openDuration": false,
+              "targets": [
+                {
+                  "maxValue": 99,
+                  "minValue": 90
+                }
+              ],
+              "type": "step"
+            }
+          ],
+          "type": "repetition"
+        },
+        {
+          "begin": 3000,
+          "end": 3600,
+          "length": {
+            "unit": "repetition",
+            "value": 1
+          },
+          "steps": [
+            {
+              "intensityClass": "coolDown",
+              "length": {
+                "unit": "second",
+                "value": 600
+              },
+              "name": "Cool down",
+              "openDuration": false,
+              "targets": [
+                {
+                  "maxValue": 50,
+                  "minValue": 40
+                }
+              ],
+              "type": "step"
+            }
+          ],
+          "type": "step"
+        }
+      ]
+    }
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5003,
+    "workoutDay": "2026-01-07T00:00:00",
+    "workoutTypeValueId": 3,
+    "title": "Steady run",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": "2026-01-07T06:30:00",
+    "startTimePlanned": null,
+    "totalTime": 0.75,
+    "totalTimePlanned": 0.75,
+    "distance": 9000,
+    "distancePlanned": null,
+    "tssActual": 52,
+    "tssPlanned": 50,
+    "structure": null
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5004,
+    "workoutDay": "2026-01-08T00:00:00",
+    "workoutTypeValueId": 9,
+    "totalTime": 0.6
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5005,
+    "workoutDay": "2026-01-09T00:00:00",
+    "workoutTypeValueId": 7,
+    "title": "Rest day",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": null,
+    "startTimePlanned": null,
+    "totalTime": null,
+    "totalTimePlanned": null,
+    "distance": null,
+    "distancePlanned": null,
+    "tssActual": null,
+    "tssPlanned": null,
+    "structure": null
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5006,
+    "workoutDay": "2026-01-10T00:00:00",
+    "workoutTypeValueId": 2,
+    "title": "Long ride",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": null,
+    "startTimePlanned": null,
+    "totalTime": null,
+    "totalTimePlanned": 3.0,
+    "distance": null,
+    "distancePlanned": 90000,
+    "tssActual": null,
+    "tssPlanned": 150,
+    "structure": null
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5007,
+    "workoutDay": "2026-01-10T00:00:00",
+    "workoutTypeValueId": 4,
+    "title": "Brick",
+    "completed": null,
+    "orderOnDay": 2,
+    "startTime": null,
+    "startTimePlanned": null,
+    "totalTime": null,
+    "totalTimePlanned": 1.0,
+    "distance": null,
+    "distancePlanned": null,
+    "tssActual": null,
+    "tssPlanned": 60,
+    "structure": null
+  },
+  {
+    "athleteId": 1000,
+    "workoutId": 5008,
+    "workoutDay": "2026-01-11T00:00:00",
+    "workoutTypeValueId": 777,
+    "title": "Padel",
+    "completed": null,
+    "orderOnDay": 1,
+    "startTime": null,
+    "startTimePlanned": null,
+    "totalTime": 1.0,
+    "totalTimePlanned": null,
+    "distance": null,
+    "distancePlanned": null,
+    "tssActual": 30,
+    "tssPlanned": null,
+    "structure": null
+  }
+]

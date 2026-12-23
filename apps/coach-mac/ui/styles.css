@@ -624,6 +624,7 @@ label.field-check {
 }
 
 .error:empty,
+#calendar-error:empty,
 #tp-error:empty,
 #model-error:empty,
 #athlete-error:empty,
@@ -1692,7 +1693,8 @@ textarea.issue {
   align-self: flex-start;
 }
 
-#builder-tab .field-label {
+#builder-tab .field-label,
+.calendar-controls .field-label {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
@@ -1701,14 +1703,16 @@ textarea.issue {
 }
 
 #builder-tab input,
-#builder-tab select {
+#builder-tab select,
+.calendar-controls select {
   min-height: 34px;
   border-radius: 6px;
   background: transparent;
 }
 
 /* WKWebView ignores box styles on a native select; reset appearance so height and padding hold. */
-#builder-tab select {
+#builder-tab select,
+.calendar-controls select {
   -webkit-appearance: none;
   appearance: none;
   background-color: transparent;
@@ -1721,7 +1725,8 @@ textarea.issue {
 }
 
 @media (prefers-color-scheme: dark) {
-  #builder-tab select {
+  #builder-tab select,
+  .calendar-controls select {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a1a1a8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   }
 }
@@ -2074,6 +2079,528 @@ textarea.issue {
   padding: 0;
 }
 
+/* ---------- Plan & Calendar ---------- */
+
+.calendar-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.calendar-content.hidden {
+  display: none;
+}
+
+.calendar-controls {
+  grid-template-columns: minmax(160px, 1fr) auto;
+  align-items: end;
+}
+
+/* Status shares the range's row, so loading ECO does not move the table. */
+.calendar-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-height: 22px;
+}
+
+.calendar-heading p {
+  margin: 0;
+}
+
+.calendar-heading:not(:has(> :not(:empty))) {
+  display: none;
+}
+
+.calendar-controls .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.calendar-table thead th:last-child {
+  text-align: left;
+  padding-left: 10px;
+}
+
+.calendar-range {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.calendar-range:empty,
+#calendar-status:empty,
+#calendar-upcoming:empty {
+  display: none;
+}
+
+#calendar-retry,
+#calendar-settings {
+  align-self: flex-start;
+}
+
+.calendar-controls .btn.small {
+  min-height: 34px;
+}
+
+#calendar-refresh {
+  margin-left: 8px;
+}
+
+.calendar-table-wrap {
+  overflow-x: auto;
+}
+
+.calendar-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.calendar-table th,
+.calendar-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  vertical-align: baseline;
+}
+
+/* Completed rows have no discipline cell, so body columns are picked by class. */
+.calendar-table thead th:first-child,
+.calendar-table .calendar-discipline-cell {
+  text-align: left;
+  padding-left: 0;
+}
+
+.calendar-table thead th:nth-child(2),
+.calendar-table .calendar-side-cell {
+  text-align: left;
+}
+
+.calendar-table th:last-child,
+.calendar-table td:last-child {
+  padding-right: 0;
+}
+
+.calendar-table tbody:last-child tr:last-child :is(th, td),
+.calendar-table tbody:last-child .calendar-discipline-cell {
+  border-bottom: 0;
+}
+
+.calendar-table thead th {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.calendar-table tbody :is(th, td) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.calendar-table .calendar-discipline-cell {
+  font-weight: 650;
+  white-space: normal;
+}
+
+.calendar-table .calendar-side-cell {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.calendar-table .calendar-row-all td {
+  font-weight: 600;
+}
+
+.calendar-partial {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.eco-cell {
+  min-width: 112px;
+}
+
+.eco-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* One value column and one equal slot, so every bar starts and ends together. */
+.eco-number {
+  min-width: 44px;
+  text-align: right;
+}
+
+.eco-slot {
+  flex: 1;
+  min-width: 36px;
+  text-align: left;
+}
+
+.eco-bar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.eco-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.eco-bar-planned > span {
+  background: var(--muted);
+}
+
+.eco-bar-completed > span {
+  background: var(--accent);
+}
+
+.day-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.day-card {
+  position: relative;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.day-card.selected {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+
+.day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.day-weekday {
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.day-card.today .day-weekday {
+  color: var(--jade-deep);
+}
+
+@media (prefers-color-scheme: dark) {
+  .day-card.today .day-weekday {
+    color: var(--jade);
+  }
+}
+
+.day-date {
+  color: var(--muted);
+}
+
+.day-today {
+  font-weight: 650;
+}
+
+.day-empty {
+  margin: 0;
+  font-size: 11px;
+}
+
+.day-open,
+.session-open {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.day-open {
+  padding: 0;
+  font-size: 11px;
+}
+
+/* The day button covers its whole card; session buttons sit above it. */
+.day-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-sm);
+}
+
+.day-open:hover::after {
+  background: var(--hover);
+}
+
+.day-open:active::after {
+  background: var(--jade-soft);
+}
+
+.day-open:focus-visible {
+  outline: none;
+}
+
+.day-open:focus-visible::after {
+  outline: 2px solid var(--focus);
+}
+
+.day-open[aria-disabled="true"],
+.day-card.selected .day-open {
+  cursor: default;
+}
+
+.day-open[aria-disabled="true"]::after,
+.day-card.selected .day-open::after {
+  background: none;
+}
+
+.session-open {
+  position: relative;
+  z-index: 1;
+}
+
+.day-session {
+  min-width: 0;
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-open:hover {
+  background: var(--hover);
+}
+
+.session-open:active {
+  background: var(--jade-soft);
+}
+
+.session-open:focus-visible {
+  outline: 2px solid var(--focus);
+}
+
+#calendar-this[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.upload-warning {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.upload-warning:empty,
+#upload-target:empty {
+  display: none;
+}
+
+/* Not a modal dialog (see index.html), so it is centred and backed by hand. */
+.day-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 1002;
+  margin: auto;
+  width: min(520px, calc(100vw - 32px));
+  height: fit-content;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.day-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1001;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.day-dialog[open] + .day-backdrop {
+  display: block;
+}
+
+#calendar-lock:empty {
+  display: none;
+}
+
+.day-dialog-body {
+  max-height: 80vh;
+  overflow-y: auto;
+  padding: 20px;
+}
+
+.day-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.day-dialog .btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.day-dialog-session {
+  margin-bottom: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.day-dialog-session:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.day-dialog-session h3 {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.day-dialog-session p {
+  margin: 0;
+}
+
+.day-dialog-table {
+  width: 100%;
+  margin-top: 6px;
+  border-collapse: collapse;
+  /* Equal columns in every session, however wide its values are. */
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+
+.day-dialog-table :is(th, td) {
+  padding: 3px 4px;
+  text-align: right;
+}
+
+.day-dialog-table th {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.day-dialog-table tbody th {
+  padding-left: 0;
+  text-align: left;
+  font-weight: 400;
+}
+
+.day-session-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.day-session-disc {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.day-session-title {
+  font-size: 12px;
+  font-weight: 550;
+}
+
+/* The values move below the label together, then wrap between each other. */
+.day-session-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+
+.day-session-side-text {
+  white-space: nowrap;
+}
+
+.day-session-side {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.day-session-side-label {
+  font-weight: 600;
+}
+
+#day-context .day-session-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.day-strip {
+  position: relative;
+}
+
+#day-context {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#day-context.hidden {
+  display: none;
+}
+
+#day-context .day-context-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Holds roughly the strip's height so the prompt does not jump when days arrive. */
+.day-context-loading {
+  margin: 0;
+  min-height: 150px;
+  font-size: 12px;
+}
+
 /* ---------- Narrow widths ---------- */
 
 @media (max-width: 760px) {
@@ -2104,5 +2631,44 @@ textarea.issue {
   .prompt-actions,
   .prompt-build-actions {
     flex-wrap: wrap;
+  }
+  .calendar-controls {
+    grid-template-columns: 1fr;
+  }
+  .calendar-table th,
+  .calendar-table td {
+    padding-inline: 3px;
+  }
+  .eco-cell {
+    min-width: 0;
+  }
+  .eco-number {
+    min-width: 36px;
+  }
+  .eco-slot {
+    min-width: 16px;
+  }
+  .eco-value-row {
+    gap: 4px;
+  }
+  .day-grid {
+    grid-template-columns: 1fr;
+  }
+  /* Full-width cards: "Today" sits by the weekday, the date stays at the end. */
+  .day-today {
+    order: 1;
+    margin-right: auto;
+  }
+  .day-date {
+    order: 2;
+  }
+  /* The builder keeps one scrolling row so the prompt stays close. */
+  #day-context .day-strip {
+    overflow-x: auto;
+    padding: 2px;
+  }
+  #day-context .day-grid {
+    grid-template-columns: repeat(7, 132px);
+    width: max-content;
   }
 }

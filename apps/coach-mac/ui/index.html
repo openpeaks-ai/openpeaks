@@ -22,6 +22,10 @@
           <span class="tab-icon" data-icon="workout"></span>
           <span class="tab-label">Workout Builder</span>
         </button>
+        <button id="tab-calendar" class="tab" type="button" role="tab" aria-selected="false" aria-controls="calendar-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="calendar"></span>
+          <span class="tab-label">Plan &amp; Calendar</span>
+        </button>
         <button id="tab-settings" class="tab" type="button" role="tab" aria-selected="false" aria-controls="settings-tab" tabindex="-1">
           <span class="tab-icon" data-icon="settings"></span>
           <span class="tab-label">Settings</span>
@@ -54,6 +58,7 @@
           <p id="athlete-tz" class="muted"></p>
           <p id="athlete-error" class="error" role="alert"></p>
           <button id="athlete-retry" class="btn small hidden" type="button">Try again</button>
+          <div id="day-context"></div>
         </section>
 
         <section id="prompt-section" class="panel" aria-labelledby="prompt-heading">
@@ -110,8 +115,10 @@
 
         <section id="upload-section" class="panel" aria-labelledby="upload-heading" hidden>
           <h2 id="upload-heading" class="sr-only">Upload</h2>
+          <p id="upload-target"></p>
+          <p id="upload-warning" class="upload-warning" role="alert"></p>
           <div class="row">
-            <button id="upload-button" class="btn" type="button" disabled aria-describedby="upload-hint">
+            <button id="upload-button" class="btn" type="button" disabled aria-describedby="upload-target upload-hint">
               <span class="btn-label">Upload to TrainingPeaks</span>
             </button>
           </div>
@@ -119,6 +126,54 @@
           <div id="confirm-panel" class="confirm hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-heading" tabindex="-1"></div>
           <div id="upload-result" role="status" tabindex="-1"></div>
         </section>
+      </section>
+
+      <section id="calendar-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-calendar" hidden>
+        <section class="panel" aria-labelledby="calendar-range">
+          <div class="form-grid calendar-controls">
+            <label class="field" for="calendar-athlete">
+              <span class="field-label">Athlete</span>
+              <select id="calendar-athlete" disabled>
+                <option value="">Sign in to TrainingPeaks</option>
+              </select>
+            </label>
+            <div class="field">
+              <span class="field-label">Week</span>
+              <div class="row compact" role="group" aria-label="Week">
+                <button id="calendar-prev" class="btn small" type="button" disabled aria-keyshortcuts="Meta+[" title="Previous week (⌘[)">Previous week</button>
+                <button id="calendar-this" class="btn small" type="button" disabled>This week</button>
+                <button id="calendar-next" class="btn small" type="button" disabled aria-keyshortcuts="Meta+]" title="Next week (⌘])">Next week</button>
+                <button id="calendar-refresh" class="btn small" type="button" disabled>Refresh</button>
+              </div>
+            </div>
+          </div>
+          <div class="calendar-heading">
+            <h2 id="calendar-range" class="calendar-range"></h2>
+            <p id="calendar-status" class="muted" role="status"></p>
+          </div>
+          <p id="calendar-lock" class="muted"></p>
+          <p id="calendar-error" class="error" role="alert"></p>
+          <button id="calendar-retry" class="btn small hidden" type="button">Try again</button>
+          <button id="calendar-settings" class="btn small hidden" type="button">Open Settings</button>
+        </section>
+
+        <div id="calendar-content" class="calendar-content hidden">
+          <section class="panel" aria-labelledby="calendar-table-heading">
+            <div class="section-head">
+              <h2 id="calendar-table-heading">By discipline</h2>
+            </div>
+            <p id="calendar-upcoming" class="muted"></p>
+            <div id="calendar-table"></div>
+            <p id="calendar-eco-note" class="note">ECO is an estimated load: minutes × zone score × sport factor (run 1, swim 0.75, bike 0.5). The athlete’s zones are matched to ECO zones by position, lowest to highest. ≥ marks a total that leaves out sessions with no data, and “1 of 5” counts the sessions included; — means no value is available.</p>
+          </section>
+
+          <section class="panel" aria-labelledby="calendar-days-heading">
+            <div class="section-head">
+              <h2 id="calendar-days-heading">Days</h2>
+            </div>
+            <div id="calendar-days"></div>
+          </section>
+        </div>
       </section>
 
       <section id="settings-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -171,5 +226,9 @@
       </section>
     </main>
   </div>
+  <!-- Opened with show(), not showModal(): WebKit drops a modal dialog from the
+       accessibility tree after a tab switch. #app is made inert instead. -->
+  <dialog id="day-dialog" class="day-dialog" aria-modal="true" aria-labelledby="day-dialog-title"></dialog>
+  <div id="day-backdrop" class="day-backdrop"></div>
 </body>
 </html>

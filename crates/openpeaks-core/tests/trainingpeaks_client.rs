@@ -9,7 +9,7 @@ use tokio::net::{TcpListener, TcpStream};
 use openpeaks_core::error::CoreError;
 use openpeaks_core::secret::{InMemorySecretStore, SecretStore, SecretString};
 use openpeaks_core::trainingpeaks::{
-    Athlete, TpOrigin, TrainingPeaksClient, create_body, parse_loopback_origin,
+    Athlete, Discipline, TpOrigin, TrainingPeaksClient, create_body, parse_loopback_origin,
 };
 use openpeaks_core::workout::{
     Block, IntensityClass, IntensityMetric, LengthMetric, LengthUnit, PaceZoneDefaults, Sport,
@@ -550,6 +550,58 @@ async fn rate_limited_surfaces_retry_after() {
         })
     ));
     assert_eq!(server.count("GET", "/users/v3/user"), 1);
+}
+
+#[tokio::test]
+async fn calendar_sessions_requests_the_range_and_types_the_rows() {
+    let server = MockServer::start(|req, _| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/users/v3/token") => token_reply("tok", 3600),
+        ("GET", "/fitness/v7/athletes/1000/workouts/2026-01-05/2026-01-11") => MockReply::json(
+            200,
+            serde_json::from_str(include_str!(
+                "fixtures/trainingpeaks-calendar-week-synthetic.json"
+            ))
+            .unwrap(),
+        ),
+        _ => MockReply::status(404),
+    })
+    .await;
+    let (client, _) = make_client(&server, "cookie-value");
+    let sessions = client
+        .calendar_sessions(
+            1000,
+            NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 1, 11).unwrap(),
+            &[],
+        )
+        .await
+        .unwrap();
+    let ids: Vec<u64> = sessions.iter().map(|s| s.workout_id).collect();
+    assert_eq!(ids, [5001, 5002, 5003, 5004, 5005, 5006, 5007, 5008]);
+}
+
+#[tokio::test]
+async fn completed_session_eco_tolerates_withheld_details_only() {
+    let server = MockServer::start(|req, _| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/users/v3/token") => token_reply("tok", 3600),
+        ("GET", "/fitness/v6/athletes/1000/workouts/5002/details") => {
+            let details: Value = serde_json::from_str(include_str!(
+                "fixtures/trainingpeaks-workout-details-synthetic.json"
+            ))
+            .unwrap();
+            MockReply::json(200, details["5002"].clone())
+        }
+        ("GET", "/fitness/v6/athletes/1000/workouts/403/details") => MockReply::status(403),
+        ("GET", "/fitness/v6/athletes/1000/workouts/429/details") => MockReply::status(429),
+        _ => MockReply::status(404),
+    })
+    .await;
+    let (client, _) = make_client(&server, "cookie-value");
+    let eco = |id| client.completed_session_eco(1000, id, Discipline::Bike);
+    assert!((eco(5002).await.unwrap().unwrap() - 99.0).abs() < 1e-9);
+    assert_eq!(eco(403).await.unwrap(), None);
+    assert_eq!(eco(404).await.unwrap(), None);
+    assert!(matches!(eco(429).await, Err(CoreError::RateLimited { .. })));
 }
 
 #[tokio::test]

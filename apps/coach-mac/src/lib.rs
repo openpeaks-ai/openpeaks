@@ -13,7 +13,8 @@ use openpeaks_core::trainingpeaks::login::{
     CookieCandidate, CookieRejection, CookieRule, Harvest, LoginRefusal, harvest,
 };
 use openpeaks_core::trainingpeaks::{
-    Athlete, AthleteContext, TpOrigin, TrainingPeaksClient, UploadReceipt,
+    self, Athlete, AthleteContext, CalendarSession, CalendarSummary, Discipline, TpOrigin,
+    TrainingPeaksClient, UploadReceipt,
 };
 use openpeaks_core::workout::{AthleteZoneSet, DraftAnalysis, WorkoutDraft};
 use tauri::webview::NewWindowResponse;
@@ -304,6 +305,38 @@ async fn athlete_context(
 }
 
 #[tauri::command]
+async fn athlete_calendar(
+    athlete_id: u64,
+    start: NaiveDate,
+    end: NaiveDate,
+    athlete_zones: Vec<AthleteZoneSet>,
+    state: State<'_, AppState>,
+) -> Result<Vec<CalendarSession>, CoreError> {
+    state
+        .tp
+        .calendar_sessions(athlete_id, start, end, &athlete_zones)
+        .await
+}
+
+#[tauri::command]
+async fn completed_session_eco(
+    athlete_id: u64,
+    workout_id: u64,
+    discipline: Discipline,
+    state: State<'_, AppState>,
+) -> Result<Option<f64>, CoreError> {
+    state
+        .tp
+        .completed_session_eco(athlete_id, workout_id, discipline)
+        .await
+}
+
+#[tauri::command]
+async fn summarize_calendar(sessions: Vec<CalendarSession>) -> Result<CalendarSummary, CoreError> {
+    Ok(trainingpeaks::summarize(&sessions))
+}
+
+#[tauri::command]
 async fn model_status(state: State<'_, AppState>) -> Result<Vec<ModelAccountStatus>, CoreError> {
     ModelProvider::ALL
         .iter()
@@ -458,6 +491,9 @@ pub fn run() {
             trainingpeaks_sign_in,
             trainingpeaks_sign_out,
             athlete_context,
+            athlete_calendar,
+            completed_session_eco,
+            summarize_calendar,
             model_status,
             model_sign_in,
             model_sign_out,

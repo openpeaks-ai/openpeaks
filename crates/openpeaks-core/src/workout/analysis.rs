@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Block, ExpandedStep, IntensityClass, Issue, LengthUnit, RecoveryKind, Sport, Step, WorkoutDraft,
+    Block, EcoZone, ExpandedStep, IntensityClass, Issue, LengthUnit, RecoveryKind, Sport, Step,
+    WorkoutDraft,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -292,6 +293,24 @@ fn sport_factor(sport: Option<Sport>) -> Option<f64> {
         Some(Sport::Bike | Sport::Mtb) => Some(0.5),
         _ => None,
     }
+}
+
+/// ECO of time in the athlete's training zones, mapped to ECO zones by
+/// position: index 0 (the lowest zone) is A0. Only five to seven zones fit that
+/// mapping; `None` otherwise, without an ECO factor, or without any time.
+pub(crate) fn eco_from_zone_seconds(sport: Sport, seconds: &[f64]) -> Option<f64> {
+    let factor = sport_factor(Some(sport))?;
+    if !(5..=7).contains(&seconds.len()) || seconds.iter().sum::<f64>() <= 0.0 {
+        return None;
+    }
+    Some(
+        factor
+            * seconds
+                .iter()
+                .zip(EcoZone::ALL)
+                .map(|(seconds, zone)| seconds / 60.0 * zone.score())
+                .sum::<f64>(),
+    )
 }
 
 fn compute_eco(draft: &WorkoutDraft, expanded: &[ExpandedStep<'_>]) -> MetricValue {

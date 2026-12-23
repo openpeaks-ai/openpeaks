@@ -20,6 +20,7 @@ use crate::workout::{
     WorkoutDraft, ZoneFamily, needs_pace_zone_defaults, normalize_zone_id, pace_zone_defaults,
 };
 
+use super::calendar::{self, CalendarSession, Discipline};
 use super::login::SESSION_COOKIE_NAME;
 use super::{Athlete, AthleteContext, TpOrigin, UploadReceipt, create_body};
 
@@ -247,6 +248,49 @@ impl TrainingPeaksClient {
             "/fitness/v7/athletes/{athlete_id}/workouts/{start}/{end}"
         ))?;
         self.authorized_json("calendar", Method::GET, url, None, true)
+            .await
+    }
+
+    /// The typed sessions of an athlete-local day range (inclusive). `zones`
+    /// are the athlete's, for planned ECO.
+    pub async fn calendar_sessions(
+        &self,
+        athlete_id: u64,
+        start: NaiveDate,
+        end: NaiveDate,
+        zones: &[AthleteZoneSet],
+    ) -> Result<Vec<CalendarSession>, CoreError> {
+        let rows = self.calendar(athlete_id, start, end).await?;
+        calendar::parse_sessions(&rows, start, end, zones)
+    }
+
+    /// Estimated ECO of one completed session. `None` also when TrainingPeaks
+    /// withholds the workout details (403 or 404), as it does for some accounts.
+    pub async fn completed_session_eco(
+        &self,
+        athlete_id: u64,
+        workout_id: u64,
+        discipline: Discipline,
+    ) -> Result<Option<f64>, CoreError> {
+        match self.workout_details(athlete_id, workout_id).await {
+            Ok(details) => Ok(calendar::completed_eco(&details, discipline)),
+            Err(CoreError::Request {
+                status: 403 | 404, ..
+            }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Raw extended detail of one workout, including its time in zones.
+    pub async fn workout_details(
+        &self,
+        athlete_id: u64,
+        workout_id: u64,
+    ) -> Result<Value, CoreError> {
+        let url = self.endpoint_url(&format!(
+            "/fitness/v6/athletes/{athlete_id}/workouts/{workout_id}/details"
+        ))?;
+        self.authorized_json("workout-details", Method::GET, url, None, true)
             .await
     }
 

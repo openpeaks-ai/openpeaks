@@ -399,7 +399,21 @@ fn parse_server_target(value: &Value) -> ServerTarget {
     }
 }
 
-fn expand_server_structure(server: &Value) -> Result<Vec<Value>, String> {
+/// Midpoint of a server step's first non-cadence target.
+pub(crate) fn server_target_midpoint(step: &Value) -> Option<f64> {
+    let target = step
+        .get("targets")?
+        .as_array()?
+        .iter()
+        .map(parse_server_target)
+        .find(|target| target.unit.as_deref() != Some("roundOrStridePerMinute"))?;
+    match (target.min, target.max) {
+        (Some(min), Some(max)) => Some((min + max) / 2.0),
+        (min, max) => min.or(max),
+    }
+}
+
+pub(crate) fn expand_server_structure(server: &Value) -> Result<Vec<Value>, String> {
     let blocks = server
         .get("structure")
         .and_then(Value::as_array)

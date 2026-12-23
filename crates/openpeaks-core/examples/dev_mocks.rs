@@ -18,12 +18,17 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{Datelike, NaiveDate};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const TP_COOKIE_VALUE: &str = "mock-tp-cookie-value";
 const TP_BEARER: &str = "mock-tp-bearer";
+const CALENDAR_WEEK: &str =
+    include_str!("../tests/fixtures/trainingpeaks-calendar-week-synthetic.json");
+const WORKOUT_DETAILS: &str =
+    include_str!("../tests/fixtures/trainingpeaks-workout-details-synthetic.json");
 const WATT_PROMPT: &str = "Ciclismo: 3 por 30 minutos a 250–300 W.";
 const ANALYTICS_KEYS: [&str; 4] = [
     "estimated_duration",
@@ -495,6 +500,55 @@ async fn handle_model(req: Request) -> Vec<u8> {
     json_response(404, &json!({"error": "not_found"}))
 }
 
+/// Repeats the synthetic week over `start..=end`, followed by the workouts
+/// created during this run. Each week gets its own workout ids.
+fn calendar_rows(state: &State, athlete_id: u64, start: NaiveDate, end: NaiveDate) -> Vec<Value> {
+    let template: Vec<Value> = serde_json::from_str(CALENDAR_WEEK).unwrap_or_default();
+    let first_monday = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap_or_default();
+    let row_day = |row: &Value| {
+        row.get("workoutDay")
+            .and_then(Value::as_str)
+            .and_then(|day| day.get(..10))
+            .and_then(|day| day.parse::<NaiveDate>().ok())
+    };
+    let mut rows = Vec::new();
+    for day in start.iter_days().take_while(|day| *day <= end) {
+        let weeks = (day - first_monday).num_days().div_euclid(7);
+        for row in &template {
+            if row_day(row).map(|d| d.weekday()) != Some(day.weekday()) {
+                continue;
+            }
+            let mut row = row.clone();
+            let id = row["workoutId"].as_u64().unwrap_or_default();
+            row["athleteId"] = json!(athlete_id);
+            row["workoutId"] = json!(id + 100 * weeks.rem_euclid(1000).unsigned_abs());
+            row["workoutDay"] = json!(format!("{day}T00:00:00"));
+            for key in ["startTime", "startTimePlanned"] {
+                if let Some(time) = row
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.get(10..))
+                {
+                    row[key] = json!(format!("{day}{time}"));
+                }
+            }
+            rows.push(row);
+        }
+    }
+    if let Ok(workouts) = state.workouts.lock() {
+        rows.extend(
+            workouts
+                .values()
+                .filter(|row| {
+                    row.get("athleteId").and_then(Value::as_u64) == Some(athlete_id)
+                        && row_day(row).is_some_and(|day| (start..=end).contains(&day))
+                })
+                .cloned(),
+        );
+    }
+    rows
+}
+
 async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
     if req.method == "GET" && req.path == "/login" {
         let html = "<!doctype html><html><head><title>Mock TrainingPeaks login</title></head><body><h1>Mock TrainingPeaks login</h1><p>Mock TrainingPeaks login &mdash; signed in</p><a href=\"/login\">Continue</a></body></html>";
@@ -569,10 +623,61 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
                     "powerZones": [{
                         "workoutTypeId": 2,
                         "threshold": 250,
-                        "zones": [{"label": "Zone 2: Endurance", "minimum": 125, "maximum": 187.5}]
+                        "zones": [
+                            {"label": "Zone 1: Recovery", "minimum": 0, "maximum": 125},
+                            {"label": "Zone 2: Endurance", "minimum": 125, "maximum": 187.5},
+                            {"label": "Zone 3: Tempo", "minimum": 187.5, "maximum": 225},
+                            {"label": "Zone 4: Threshold", "minimum": 225, "maximum": 262.5},
+                            {"label": "Zone 5: VO2max", "minimum": 262.5, "maximum": 300},
+                            {"label": "Zone 6: Anaerobic", "minimum": 300, "maximum": 375},
+                            {"label": "Zone 7: Neuromuscular", "minimum": 375, "maximum": 500}
+                        ]
                     }]
                 }),
             );
+        }
+        return json_response(404, &json!({"error": "not_found"}));
+    }
+
+    if req.method == "GET"
+        && let [
+            "fitness",
+            "v7",
+            "athletes",
+            athlete_id,
+            "workouts",
+            start,
+            end,
+        ] = segments.as_slice()
+    {
+        if let (Ok(athlete_id), Ok(start), Ok(end)) =
+            (athlete_id.parse(), start.parse(), end.parse())
+        {
+            let rows = calendar_rows(&state, athlete_id, start, end);
+            return json_response(200, &Value::Array(rows));
+        }
+        return json_response(404, &json!({"error": "not_found"}));
+    }
+
+    if req.method == "GET"
+        && let [
+            "fitness",
+            "v6",
+            "athletes",
+            _,
+            "workouts",
+            workout_id,
+            "details",
+        ] = segments.as_slice()
+    {
+        let details: Value = serde_json::from_str(WORKOUT_DETAILS).unwrap_or_default();
+        if let Some(found) = workout_id
+            .parse::<u64>()
+            .ok()
+            .and_then(|id| id.checked_sub(5001))
+            .and_then(|offset| details.get((5001 + offset % 100).to_string()))
+        {
+            return json_response(200, found);
         }
         return json_response(404, &json!({"error": "not_found"}));
     }

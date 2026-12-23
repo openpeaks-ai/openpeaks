@@ -7,7 +7,7 @@ OpenPeaks Coach runs on your Mac. OpenPeaks AI operates no server for this app a
 | Destination | When | Data sent |
 | --- | --- | --- |
 | TrainingPeaks web login: `home.trainingpeaks.com`, `app.trainingpeaks.com`, Google reCAPTCHA | You sign in to TrainingPeaks | Normal browser traffic in an incognito login window. |
-| TrainingPeaks API: `tpapi.trainingpeaks.com` | Startup/status while signed in; roster, athlete zone and FTP lookup; explicit upload and readback | The `Production_tpAuth` session cookie (kept in Keychain) is exchanged at `/users/v3/token` for a bearer token used for API calls. Upload sends athlete ID, date, start time, title, description and workout structure. Readback also sends the created workout ID. |
+| TrainingPeaks API: `tpapi.trainingpeaks.com` | Startup/status while signed in; roster, athlete zone and FTP lookup; calendar and per-workout time-in-zones lookup; explicit upload and readback | The `Production_tpAuth` session cookie (kept in Keychain) is exchanged at `/users/v3/token` for a bearer token used for API calls. Upload sends athlete ID, date, start time, title, description and workout structure. Readback also sends the created workout ID. Calendar lookups send athlete ID and a date range; workout-detail lookups send athlete ID and workout ID. |
 | Claude: `claude.ai`, `api.anthropic.com`, `platform.claude.com` | Sign-in and refresh; optional identity fallback; Build with Claude | OAuth code exchange and refresh (`https://platform.claude.com/v1/oauth/token`); optional `GET /api/claude_cli/bootstrap` identity fallback with the bearer token; on Build, your prompt, the selected athlete's zones and FTP, generation rules, and the bearer token. |
 | ChatGPT/Codex: `auth.openai.com`, `chatgpt.com` | Sign-in and refresh; Build with ChatGPT | OAuth and account identity; on Build, the same prompt, zones/FTP and generation rules. Requests set `store: false`. |
 | Hugging Face: `ggerganov/whisper.cpp` (fallback `ggml-org/whisper.cpp`) | Only when you choose to download Whisper Small | A model file download, verified by size and SHA-256. No user data is sent. |
@@ -15,7 +15,7 @@ OpenPeaks Coach runs on your Mac. OpenPeaks AI operates no server for this app a
 ## Audio, drafts and local data
 
 - Dictated audio is transcribed locally with Whisper and is not uploaded. If you use Build, the dictated text becomes part of the prompt sent to the provider you chose.
-- Roster, drafts, analysis, audio and transcripts are held in memory only and are not written to disk.
+- Roster, calendar sessions, per-workout time in zones, drafts, analysis, audio and transcripts are held in memory only and are not written to disk.
 - The only browser storage is a sidebar collapsed/expanded flag in `localStorage`.
 - The Whisper model is stored at `~/Library/Application Support/ai.openpeaks.coach/whisper/ggml-small.bin`.
 

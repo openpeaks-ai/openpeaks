@@ -79,17 +79,46 @@ const state = {
   athlete: {
     id: null,
     date: "",
+    today: "",
     startTime: "",
     timeZone: "",
     zones: [],
     ftpWatts: null,
     pickedDates: {},
-    loadingContext: false
+    loadingContext: false,
+    contextLoaded: false
+  },
+  calendar: {
+    weekStart: "",
+    requestedKey: null,
+    seq: 0,
+    sessions: null,
+    summary: null,
+    loading: false,
+    ecoDone: 0,
+    ecoTargets: [],
+    error: "",
+    rendered: []
+  },
+  // Completed ECO looked up from the builder's day dialog, by "athlete|workout".
+  ecoCache: new Map(),
+  dayDialog: null,
+  dayContext: {
+    requestedKey: null,
+    seq: 0,
+    timer: null,
+    days: [],
+    sessions: null,
+    loading: false,
+    error: "",
+    rendered: []
   },
   athleteError: null,
   prompt: "",
   build: { running: false, error: null },
   draft: null,
+  // Whose zones the draft was built with; the upload target can differ.
+  draftAthleteId: null,
   analysis: null,
   analysisFresh: false,
   analysisError: null,
@@ -186,6 +215,12 @@ function setText(id, text) {
 const ICON_PATHS = {
   workout: ["M2.1 17.7V13.5H4.5V6.3H7.5V13.5H10.5V6.3H13.5V13.5H16.5V6.3H19.5V13.5H21.9V17.7H2.1Z"],
   settings: ["M4 7h9M17 7h3M4 17h3M11 17h9M13 4v6M7 14v6"],
+  calendar: [
+    "M8 2v3",
+    "M16 2v3",
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+    "M3 9h18"
+  ],
   "panel-collapse": [
     "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
     "M9 5v14",
@@ -319,7 +354,9 @@ function errorSourceLabel(endpoint) {
     name === "user" ||
     name === "athlete-settings" ||
     name === "create-workout" ||
-    name === "token-exchange"
+    name === "token-exchange" ||
+    name === "calendar" ||
+    name === "workout-details"
   ) {
     return "TrainingPeaks";
   }
@@ -2099,19 +2136,35 @@ function invalidateUploadForContextChange(options) {
 }
 
 async function setAthlete(id) {
+  const previousId = state.athlete.id;
   state.athlete.id = id;
+  state.athlete.today = "";
   state.athlete.timeZone = "";
   state.athlete.zones = [];
   state.athlete.ftpWatts = null;
   state.athlete.date = id !== null ? state.athlete.pickedDates[id] || "" : "";
   state.athleteError = null;
   state.athlete.loadingContext = id !== null;
+  state.athlete.contextLoaded = false;
+  if (previousId !== id) closeDayDialog(false);
+  if (id === null) {
+    resetCalendarForSignOut();
+    resetDayContext();
+  } else if (previousId !== id) {
+    resetCalendarForAthleteChange();
+    resetDayContext();
+  }
   // After the loading flags: zones are emptied, so an earlier refresh would plot the fixed fallback.
   refreshWorkoutTimeline();
-  invalidateUploadForContextChange();
+  // Switching athlete and back must not drop a "may already be uploaded" warning.
+  invalidateUploadForContextChange({ keepCreatedGuard: id !== null });
   renderAthlete();
   renderPromptState();
-  if (id === null) return;
+  if (id === null) {
+    ensureCalendarWeek();
+    ensureDayContext();
+    return;
+  }
   try {
     const context = await invokeCore("athlete_context", { athleteId: id });
     if (state.athlete.id !== id) return;
@@ -2119,12 +2172,15 @@ async function setAthlete(id) {
     state.athlete.zones = context && Array.isArray(context.zones) ? context.zones : [];
     state.athlete.ftpWatts =
       context && typeof context.ftp_watts === "number" ? context.ftp_watts : null;
+    state.athlete.today =
+      context && typeof context.default_date === "string" ? context.default_date : "";
     if (!state.athlete.pickedDates[id]) {
       state.athlete.date =
         context && typeof context.default_date === "string" ? context.default_date : "";
       const dateInput = document.getElementById("athlete-date");
       if (dateInput) dateInput.value = state.athlete.date;
     }
+    state.athlete.contextLoaded = true;
   } catch (error) {
     if (state.athlete.id !== id) return;
     const message = formatError(error);
@@ -2141,30 +2197,59 @@ async function setAthlete(id) {
   renderAthlete();
   renderPromptState();
   updateUploadState();
+  ensureCalendarWeek();
+  ensureDayContext();
 }
 
-function renderAthlete() {
-  const select = document.getElementById("athlete-select");
-  const dateInput = document.getElementById("athlete-date");
-  const startInput = document.getElementById("athlete-start-time");
-  const busy = state.build.running;
-  const options = [];
+function athleteSelectPlaceholderText() {
   if (!state.tp.signedIn || state.tp.athletes.length === 0) {
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = !state.tp.loaded
+    return !state.tp.loaded
       ? "Checking TrainingPeaks…"
       : state.tp.failed
         ? "TrainingPeaks check failed — Settings"
         : state.tp.signedIn
           ? "No athletes found"
           : "Sign in to TrainingPeaks";
-    options.push(placeholder);
-  } else {
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = "Select an athlete";
-    options.push(placeholder);
+  }
+  return "Select an athlete";
+}
+
+/** Why the athlete, date and start time can't change right now; "" when they can. */
+function targetLockReason() {
+  if (state.build.running) return "Wait for the draft to finish building.";
+  if (state.upload.running || state.confirmOpen) return "Finish or cancel the upload first.";
+  return "";
+}
+
+function applyTargetLock() {
+  const reason = targetLockReason();
+  const noList = !state.tp.loaded || !state.tp.signedIn || state.tp.athletes.length === 0;
+  const noAthlete = !state.tp.loaded || !state.tp.signedIn || state.athlete.id === null;
+  for (const [id, unavailable] of [
+    ["athlete-select", noList],
+    ["calendar-athlete", noList],
+    ["athlete-date", noAthlete],
+    ["athlete-start-time", noAthlete]
+  ]) {
+    const control = document.getElementById(id);
+    if (!control) continue;
+    control.disabled = Boolean(reason) || unavailable;
+    control.title = reason;
+  }
+  // The calendar has no upload panel to explain a disabled athlete menu.
+  setText("calendar-lock", reason);
+  applyDayLocks();
+  renderDayDialog();
+}
+
+function fillAthleteSelect(select, placeholderText) {
+  if (!select) return;
+  const options = [];
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = placeholderText;
+  options.push(placeholder);
+  if (state.tp.signedIn && state.tp.athletes.length > 0) {
     for (const athlete of state.tp.athletes) {
       const option = document.createElement("option");
       option.value = String(athlete.id);
@@ -2174,11 +2259,17 @@ function renderAthlete() {
   }
   select.replaceChildren(...options);
   select.value = state.athlete.id !== null ? String(state.athlete.id) : "";
-  select.disabled =
-    busy || !state.tp.loaded || !state.tp.signedIn || state.tp.athletes.length === 0;
+}
+
+function renderAthlete() {
+  const select = document.getElementById("athlete-select");
+  const dateInput = document.getElementById("athlete-date");
+  const startInput = document.getElementById("athlete-start-time");
+  const placeholderText = athleteSelectPlaceholderText();
+  fillAthleteSelect(select, placeholderText);
+  fillAthleteSelect(document.getElementById("calendar-athlete"), placeholderText);
   const hasAthlete = state.tp.loaded && state.tp.signedIn && state.athlete.id !== null;
-  dateInput.disabled = busy || !hasAthlete;
-  startInput.disabled = busy || !hasAthlete;
+  applyTargetLock();
   dateInput.value = state.athlete.date || "";
   startInput.value = state.athlete.startTime || "";
   startInput.classList.toggle("has-value", Boolean(state.athlete.startTime));
@@ -2204,10 +2295,12 @@ function renderAthlete() {
       !(state.athleteError && state.athlete.id !== null && !state.athlete.loadingContext)
     );
   }
+  renderCalendar();
+  renderDayContext();
 }
 
-function onAthleteSelectChange() {
-  const select = document.getElementById("athlete-select");
+function onAthleteSelectChanged(select) {
+  if (!select) return;
   const value = select.value;
   const id = value === "" ? null : Number(value);
   if (id !== null && !Number.isFinite(id)) return;
@@ -2216,6 +2309,14 @@ function onAthleteSelectChange() {
     renderAthlete();
     updateUploadState();
   });
+}
+
+function onAthleteSelectChange() {
+  onAthleteSelectChanged(document.getElementById("athlete-select"));
+}
+
+function onCalendarAthleteSelectChange() {
+  onAthleteSelectChanged(document.getElementById("calendar-athlete"));
 }
 
 function onAthleteRetry() {
@@ -2232,17 +2333,32 @@ function onAthleteRetry() {
 }
 
 function onDateChange() {
-  const dateInput = document.getElementById("athlete-date");
-  state.athlete.date = dateInput.value;
+  selectAthleteDate(document.getElementById("athlete-date").value, { fromField: true });
+}
+
+/** Sets the workout date and shows that week in Plan & Calendar. */
+function selectAthleteDate(day, options) {
+  const fromField = Boolean(options && options.fromField);
+  state.athlete.date = day;
   if (state.athlete.id !== null) {
-    if (dateInput.value) {
-      state.athlete.pickedDates[state.athlete.id] = dateInput.value;
+    if (day) {
+      state.athlete.pickedDates[state.athlete.id] = day;
     } else {
       delete state.athlete.pickedDates[state.athlete.id];
     }
   }
-  invalidateUploadForContextChange();
+  // Writing back to the field while it is being typed in would disturb the caret.
+  if (!fromField) document.getElementById("athlete-date").value = day;
+  invalidateUploadForContextChange({ keepCreatedGuard: true });
   renderPromptState();
+  if (isUsableDayContextDate(day) && mondayOfIso(day) !== displayedWeekStart()) {
+    setCalendarWeekStart(mondayOfIso(day));
+  } else {
+    renderCalendar();
+  }
+  // Typing is debounced; a click on a day is already final.
+  if (fromField) scheduleDayContext();
+  else ensureDayContext();
 }
 
 function onStartTimeChange() {
@@ -2593,6 +2709,7 @@ async function onBuildDraft() {
     athleteZones: state.athlete.zones,
     athleteFtpWatts: state.athlete.ftpWatts
   };
+  const builtFor = state.athlete.contextLoaded ? state.athlete.id : null;
   state.build.running = true;
   state.build.error = null;
   renderAthlete();
@@ -2607,6 +2724,7 @@ async function onBuildDraft() {
     }
     state.analyzeSeq += 1;
     state.draft = normalizeDraft(result && result.draft);
+    state.draftAthleteId = builtFor;
     state.analysis = result && result.analysis ? result.analysis : null;
     state.analysisFresh = Boolean(state.analysis);
     state.analysisError = null;
@@ -4060,6 +4178,22 @@ function updateUploadState() {
     }
   }
   if (hint.textContent !== hintText) hint.textContent = hintText;
+  const hasTarget = state.draft && state.athlete.id !== null && state.athlete.date;
+  setText(
+    "upload-target",
+    hasTarget
+      ? `Uploads to ${athleteDisplayName(state.athlete.id)} on ${formatSummaryDay(state.athlete.date)}.`
+      : ""
+  );
+  setText("upload-warning", draftAthleteWarning());
+  applyTargetLock();
+}
+
+function draftAthleteWarning() {
+  const built = state.draftAthleteId;
+  const target = state.athlete.id;
+  if (!state.draft || built === null || target === null || built === target) return "";
+  return `Built with ${athleteDisplayName(built)}’s zones. It will upload to ${athleteDisplayName(target)}.`;
 }
 
 function snapshotMeta() {
@@ -4136,6 +4270,17 @@ function renderReceipt(receipt, meta) {
           : null
   };
   box.appendChild(summaryList(merged));
+  if (isValidIsoDay(merged.day)) {
+    const view = h("button", { class: "btn small", type: "button", text: "View in calendar" });
+    view.addEventListener("click", () => {
+      if (mondayOfIso(merged.day) !== displayedWeekStart()) {
+        setCalendarWeekStart(mondayOfIso(merged.day));
+      }
+      switchTab("calendar");
+      document.getElementById("tab-calendar").focus();
+    });
+    box.appendChild(view);
+  }
   return box;
 }
 
@@ -4397,6 +4542,24 @@ function focusUploadOutcome() {
   }
 }
 
+/** Keeps Tab among `container`'s buttons. */
+function trapTab(event, container) {
+  const focusables = Array.from(container.querySelectorAll("button:not(:disabled)"));
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const index = focusables.indexOf(document.activeElement);
+  if (event.shiftKey) {
+    if (index <= 0) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (index === -1 || index === focusables.length - 1) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 function renderUpload() {
   const confirm = document.getElementById("confirm-panel");
   if (!confirm.dataset.escapeBound) {
@@ -4408,21 +4571,7 @@ function renderUpload() {
         closeConfirm();
         return;
       }
-      if (event.key !== "Tab") return;
-      const focusables = Array.from(confirm.querySelectorAll("button:not(:disabled)"));
-      if (!focusables.length) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const index = focusables.indexOf(document.activeElement);
-      if (event.shiftKey) {
-        if (index <= 0) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (index === -1 || index === focusables.length - 1) {
-        event.preventDefault();
-        first.focus();
-      }
+      if (event.key === "Tab") trapTab(event, confirm);
     });
   }
   confirm.replaceChildren();
@@ -4452,6 +4601,8 @@ function renderUpload() {
       );
       confirm.appendChild(notice);
     }
+    const mismatch = draftAthleteWarning();
+    if (mismatch) confirm.appendChild(h("p", { class: "upload-warning", text: mismatch }));
     confirm.appendChild(summaryList(meta));
     const actions = h("div", { class: "row compact" });
     const confirmBtn = h("button", {
@@ -4536,6 +4687,7 @@ function resetBuilderForNewWorkout() {
   state.prompt = "";
   state.build.error = null;
   state.draft = null;
+  state.draftAthleteId = null;
   state.analysis = null;
   state.analysisFresh = false;
   state.analysisError = null;
@@ -4606,7 +4758,1179 @@ async function onConfirmUpload() {
     renderUpload();
     updateUploadState();
     renderPromptState();
+    if (state.upload.receipt || maybeCreatedUploadError(state.upload.error)) {
+      state.calendar.requestedKey = null;
+      state.dayContext.requestedKey = null;
+      ensureCalendarWeek();
+      ensureDayContext();
+    }
     focusUploadOutcome();
+  }
+}
+
+/* ---------- Plan & Calendar ---------- */
+
+function parseIsoDateParts(day) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day || "");
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const value = new Date(Date.UTC(year, month - 1, date));
+  if (
+    value.getUTCFullYear() !== year ||
+    value.getUTCMonth() !== month - 1 ||
+    value.getUTCDate() !== date
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function isoFromUtcDate(date) {
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addDaysIso(day, delta) {
+  const date = parseIsoDateParts(day);
+  if (!date) return "";
+  date.setUTCDate(date.getUTCDate() + delta);
+  return isoFromUtcDate(date);
+}
+
+function isValidIsoDay(day) {
+  return parseIsoDateParts(day) !== null;
+}
+
+function isUsableDayContextDate(day) {
+  const date = parseIsoDateParts(day);
+  return date !== null && date.getUTCFullYear() >= 2000;
+}
+
+function mondayOfIso(day) {
+  const date = parseIsoDateParts(day);
+  if (!date) return "";
+  const weekday = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() - (weekday - 1));
+  return isoFromUtcDate(date);
+}
+
+function formatWeekRange(weekStart) {
+  const start = parseIsoDateParts(weekStart);
+  const end = parseIsoDateParts(addDaysIso(weekStart, 6));
+  if (!start || !end) return "";
+  const monthDay = (value) =>
+    value.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  const sameYear = start.getUTCFullYear() === end.getUTCFullYear();
+  const sameMonth = sameYear && start.getUTCMonth() === end.getUTCMonth();
+  if (sameMonth) {
+    return `${monthDay(start)} – ${end.getUTCDate()}, ${end.getUTCFullYear()}`;
+  }
+  if (sameYear) {
+    return `${monthDay(start)} – ${monthDay(end)}, ${end.getUTCFullYear()}`;
+  }
+  return `${monthDay(start)}, ${start.getUTCFullYear()} – ${monthDay(end)}, ${end.getUTCFullYear()}`;
+}
+
+function dayGridLabel(day) {
+  const date = parseIsoDateParts(day);
+  if (!date) return { weekday: day || "", date: "" };
+  return {
+    weekday: date.toLocaleDateString(undefined, { weekday: "short", timeZone: "UTC" }),
+    date: date.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" })
+  };
+}
+
+function disciplineLabel(discipline) {
+  switch (discipline) {
+    case "swim":
+      return "Swim";
+    case "bike":
+      return "Bike";
+    case "run":
+      return "Run";
+    case "brick":
+      return "Brick";
+    case "strength":
+      return "Strength";
+    case "day_off":
+      return "Day off";
+    case "other":
+      return "Other";
+    default:
+      return discipline ? humanize(discipline) : "Other";
+  }
+}
+
+/** Whole minutes for week views: "45m", "1h", "1h03". */
+function formatWeekDuration(seconds) {
+  const total = Math.round(seconds / 60);
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  if (hours === 0) return `${minutes}m`;
+  return minutes === 0 ? `${hours}h` : `${hours}h${String(minutes).padStart(2, "0")}`;
+}
+
+/** Time and TSS are separate items so a narrow card wraps between them. */
+function renderDaySide(label, measures) {
+  const parts = [];
+  if (measures && measures.duration_seconds != null) {
+    parts.push(formatWeekDuration(measures.duration_seconds));
+  }
+  if (measures && measures.tss != null) {
+    parts.push(`${Math.round(measures.tss)} TSS`);
+  }
+  return h(
+    "span",
+    { class: "day-session-side" },
+    h("span", { class: "day-session-side-label", text: label }),
+    h(
+      "span",
+      { class: "day-session-values" },
+      (parts.length ? parts : ["—"]).map((text) =>
+        h("span", { class: "day-session-side-text", text })
+      )
+    )
+  );
+}
+
+/** The sides a day card shows: the builder strip (`compact`) shows done, else planned. */
+function daySides(session, compact) {
+  if (session.discipline === "day_off") return [];
+  const sides = [];
+  if (session.planned && !(compact && session.completed)) sides.push(["Planned", session.planned]);
+  if (session.completed) sides.push(["Done", session.completed]);
+  return sides;
+}
+
+function spokenDuration(seconds) {
+  const total = Math.round(seconds / 60);
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  const parts = [];
+  if (hours) parts.push(`${hours} ${plural(hours, "hour", "hours")}`);
+  if (minutes || !hours) parts.push(`${minutes} ${plural(minutes, "minute", "minutes")}`);
+  return parts.join(" ");
+}
+
+function sessionSpokenLabel(session, compact) {
+  const parts = [disciplineLabel(session.discipline)];
+  if (session.title && session.title !== parts[0]) parts.push(session.title);
+  for (const [label, measures] of daySides(session, compact)) {
+    parts.push(label.toLowerCase());
+    if (measures.duration_seconds != null) parts.push(spokenDuration(measures.duration_seconds));
+    if (measures.tss != null) parts.push(`${Math.round(measures.tss)} TSS`);
+  }
+  return parts.join(", ");
+}
+
+/** A button, so its content is all phrasing elements. */
+function renderDaySession(session, compact) {
+  const label = disciplineLabel(session.discipline);
+  const title = session.title;
+  const button = h("button", {
+    class: "day-session session-open",
+    type: "button",
+    tabindex: "-1",
+    "aria-haspopup": "dialog",
+    "aria-label": sessionSpokenLabel(session, compact),
+    dataset: { workout: session.workout_id }
+  });
+  if (session.discipline === "day_off") {
+    button.appendChild(h("span", { class: "day-session-title", title, text: title || label }));
+    return button;
+  }
+  const head = h(
+    "span",
+    { class: "day-session-head" },
+    h("span", { class: "day-session-disc", text: label })
+  );
+  if (title && title !== label) {
+    head.appendChild(h("span", { class: "day-session-title", title, text: title }));
+  }
+  button.appendChild(head);
+  for (const [side, measures] of daySides(session, compact)) {
+    button.appendChild(renderDaySide(side, measures));
+  }
+  return button;
+}
+
+function fullDayName(day) {
+  const date = parseIsoDateParts(day);
+  if (!date) return day || "";
+  return date.toLocaleDateString(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC"
+  });
+}
+
+function sessionsOn(sessions, day) {
+  return Array.isArray(sessions)
+    ? sessions.filter((session) => session && session.day === day)
+    : [];
+}
+
+/**
+ * One tab stop per grid. Each card is a day button stretched over the card, with
+ * session buttons above it. `selectDay` sets the workout date; without it the
+ * day button opens the day instead.
+ */
+function renderDayGrid(days, sessions, options) {
+  const opts = options || {};
+  const selected = opts.selected || "";
+  const today = opts.today || "";
+  // WebKit drops list semantics with `list-style: none` unless the role is explicit.
+  const grid = h("ul", { class: "day-grid", role: "list" });
+  for (const day of days || []) {
+    const labels = dayGridLabel(day);
+    const classes = ["day-card"];
+    if (day === selected) classes.push("selected");
+    if (day === today) classes.push("today");
+    const card = h("li", { class: classes.join(" "), dataset: { day } });
+    const daySessions = sessionsOn(sessions, day);
+    const count = daySessions.length
+      ? `${daySessions.length} ${plural(daySessions.length, "session", "sessions")}`
+      : "no sessions";
+    const name = day === today ? `${fullDayName(day)}, today` : fullDayName(day);
+    let action = `Open ${name}`;
+    if (opts.selectDay) {
+      action = day === selected ? `Workout date, ${name}` : `Set workout date to ${name}`;
+    }
+    const open = h(
+      "button",
+      {
+        class: "day-head day-open",
+        type: "button",
+        tabindex: "-1",
+        "aria-label": `${action}, ${count}`,
+        "aria-haspopup": opts.selectDay ? null : "dialog",
+        "aria-current": day === selected ? "date" : null
+      },
+      h("span", { class: "day-weekday", text: labels.weekday }),
+      h("span", { class: "day-date", text: labels.date }),
+      day === today ? h("span", { class: "day-today", text: "Today" }) : null
+    );
+    open.addEventListener("click", (event) => {
+      if (!opts.selectDay) {
+        opts.openDay(day, null);
+        return;
+      }
+      // The cards move after a selection, so a double-click's second hit is stray.
+      if (event.detail > 1 || day === state.athlete.date || targetLockReason()) return;
+      opts.selectDay(day);
+    });
+    card.appendChild(open);
+    if (daySessions.length === 0) {
+      card.appendChild(h("p", { class: "day-empty muted", text: "No sessions" }));
+    }
+    for (const session of daySessions) {
+      const node = renderDaySession(session, opts.compact);
+      node.addEventListener("click", () => opts.openDay(day, session.workout_id));
+      card.appendChild(node);
+    }
+    grid.appendChild(card);
+  }
+  const start = grid.querySelector(".day-card.selected .day-open")
+    || grid.querySelector(".day-card.today .day-open")
+    || grid.querySelector(".day-open");
+  if (start) start.tabIndex = 0;
+  grid.addEventListener("focusin", (event) => setRovingTarget(grid, event.target));
+  grid.addEventListener("keydown", onDayGridKeydown);
+  return grid;
+}
+
+function setRovingTarget(grid, target) {
+  for (const button of grid.querySelectorAll("button")) {
+    button.tabIndex = button === target ? 0 : -1;
+  }
+}
+
+/** ←/→ and Home/End move between days; ↑/↓ between a day and its sessions. */
+function onDayGridKeydown(event) {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const card = event.target.closest(".day-card");
+  if (!card) return;
+  const cards = Array.from(event.currentTarget.children);
+  const index = cards.indexOf(card);
+  const buttons = Array.from(card.querySelectorAll("button"));
+  const position = buttons.indexOf(event.target);
+  let next;
+  if (event.key === "ArrowLeft") next = cards[index - 1]?.querySelector(".day-open");
+  else if (event.key === "ArrowRight") next = cards[index + 1]?.querySelector(".day-open");
+  else if (event.key === "Home") next = cards[0].querySelector(".day-open");
+  else if (event.key === "End") next = cards[cards.length - 1].querySelector(".day-open");
+  else if (event.key === "ArrowUp") next = buttons[position - 1];
+  else if (event.key === "ArrowDown") next = buttons[position + 1];
+  else return;
+  event.preventDefault();
+  if (next) next.focus();
+}
+
+/** The day, and session if any, that holds focus inside `container`. */
+function gridFocusTarget(container) {
+  const active = document.activeElement;
+  if (!active || !container.contains(active)) return null;
+  const card = active.closest(".day-card");
+  return card ? { day: card.dataset.day, workoutId: active.dataset.workout || "" } : null;
+}
+
+function focusGridTarget(container, target) {
+  const card = container.querySelector(`.day-card[data-day="${target.day}"]`);
+  if (!card) return;
+  const node =
+    (target.workoutId && card.querySelector(`[data-workout="${target.workoutId}"]`)) ||
+    card.querySelector(".day-open");
+  if (node) node.focus({ preventScroll: true });
+}
+
+/** Rebuilds a grid's container without dropping keyboard focus. */
+function replaceKeepingFocus(container, ...children) {
+  const held = gridFocusTarget(container);
+  container.replaceChildren(...children);
+  if (held) focusGridTarget(container, held);
+}
+
+/** Selecting a day is blocked while the upload target is locked. */
+function applyDayLocks() {
+  const reason = targetLockReason();
+  for (const button of document.querySelectorAll("#day-context .day-open")) {
+    if (reason) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+    button.title = reason;
+  }
+}
+
+/* ---------- Day dialog ---------- */
+
+function hasCompletedEco(session) {
+  return Boolean(
+    session &&
+      session.completed &&
+      (session.discipline === "swim" ||
+        session.discipline === "bike" ||
+        session.discipline === "run")
+  );
+}
+
+function openDayDialog(source, day, workoutId) {
+  const dialog = document.getElementById("day-dialog");
+  if (dialog.open) return;
+  const list = source === "calendar" ? state.calendar.sessions : state.dayContext.sessions;
+  state.dayDialog = {
+    source,
+    day,
+    workoutId,
+    athleteId: state.athlete.id,
+    sessions: sessionsOn(list, day),
+    ecoFailed: new Set(),
+    returnFocus: true,
+    signature: ""
+  };
+  renderDayDialog();
+  dialog.show();
+  document.getElementById("app").inert = true;
+  const target =
+    workoutId === null
+      ? dialog.querySelector("#day-dialog-primary, #day-dialog-close")
+      : dialog.querySelector(`[data-workout="${workoutId}"]`);
+  if (target) {
+    target.focus();
+    target.scrollIntoView({ block: "nearest" });
+  }
+  // The calendar already loads ECO for its week; the builder asks per day.
+  if (source === "builder") loadDialogEco(state.dayDialog);
+}
+
+async function loadDialogEco(view) {
+  for (const session of view.sessions.filter(hasCompletedEco)) {
+    if (state.dayDialog !== view) return;
+    const key = `${view.athleteId}|${session.workout_id}`;
+    if (state.ecoCache.has(key)) continue;
+    try {
+      const eco = await invokeCore("completed_session_eco", {
+        athleteId: view.athleteId,
+        workoutId: session.workout_id,
+        discipline: session.discipline
+      });
+      state.ecoCache.set(key, typeof eco === "number" && Number.isFinite(eco) ? eco : null);
+      renderDayDialog();
+    } catch (error) {
+      view.ecoFailed.add(key);
+      renderDayDialog();
+      await resyncAuthAfter(error);
+    }
+  }
+}
+
+function roundedOrDash(value) {
+  return typeof value === "number" ? String(Math.round(value)) : "—";
+}
+
+function completedEcoText(view, session) {
+  if (typeof session.completed.eco === "number") return roundedOrDash(session.completed.eco);
+  if (!hasCompletedEco(session)) return "—";
+  if (view.source === "calendar") {
+    if (state.calendar.ecoTargets.indexOf(session) < state.calendar.ecoDone) return "—";
+    if (state.calendar.loading) return "…";
+    return state.calendar.error ? "Couldn’t load ECO" : "—";
+  }
+  const key = `${view.athleteId}|${session.workout_id}`;
+  if (state.ecoCache.has(key)) return roundedOrDash(state.ecoCache.get(key));
+  return view.ecoFailed.has(key) ? "Couldn’t load ECO" : "…";
+}
+
+function renderDialogSession(view, session) {
+  const label = disciplineLabel(session.discipline);
+  const node = h(
+    "article",
+    { class: "day-dialog-session", tabindex: "-1", dataset: { workout: session.workout_id } },
+    h("p", { class: "day-session-disc", text: label }),
+    h("h3", { text: session.title || label })
+  );
+  if (session.start_time) {
+    node.appendChild(
+      h("p", {
+        class: "muted",
+        text: `${session.completed ? "Started" : "Planned for"} ${formatSummaryTime(session.start_time)}`
+      })
+    );
+  }
+  if (session.discipline === "day_off") return node;
+  const row = (side, measures, eco) =>
+    h(
+      "tr",
+      null,
+      h("th", { scope: "row", text: side }),
+      h("td", {
+        text:
+          measures.duration_seconds == null ? "—" : formatWeekDuration(measures.duration_seconds)
+      }),
+      h("td", {
+        text: measures.distance_meters == null ? "—" : formatDistance(measures.distance_meters)
+      }),
+      h("td", { text: roundedOrDash(measures.tss) }),
+      h("td", { text: eco })
+    );
+  node.appendChild(
+    h(
+      "table",
+      { class: "day-dialog-table" },
+      h(
+        "thead",
+        null,
+        h(
+          "tr",
+          null,
+          h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Planned or done" })),
+          ["Time", "Distance", "TSS", "ECO (est.)"].map((text) => h("th", { scope: "col", text }))
+        )
+      ),
+      h(
+        "tbody",
+        null,
+        session.planned
+          ? row("Planned", session.planned, roundedOrDash(session.planned.eco))
+          : null,
+        session.completed
+          ? row("Done", session.completed, completedEcoText(view, session))
+          : null
+      )
+    )
+  );
+  return node;
+}
+
+function renderDayDialog() {
+  const view = state.dayDialog;
+  if (!view) return;
+  const dialog = document.getElementById("day-dialog");
+  const list = view.source === "calendar" ? state.calendar.sessions : state.dayContext.sessions;
+  // While a reload is in flight, keep what was on screen.
+  if (list !== null) view.sessions = sessionsOn(list, view.day);
+  const reason = targetLockReason();
+  const canUse = view.source === "calendar" || view.day !== state.athlete.date;
+  const signature = JSON.stringify([
+    reason,
+    canUse,
+    view.sessions,
+    view.sessions.map((session) => (session.completed ? completedEcoText(view, session) : ""))
+  ]);
+  if (signature === view.signature) return;
+  view.signature = signature;
+
+  const heading = fullDayName(view.day);
+  const body = h(
+    "div",
+    { class: "day-dialog-body" },
+    h("h2", {
+      id: "day-dialog-title",
+      text: view.day === state.athlete.today ? `${heading} · Today` : heading
+    }),
+    view.sessions.length
+      ? view.sessions.map((session) => renderDialogSession(view, session))
+      : h("p", { class: "muted", text: "No sessions" })
+  );
+  const actions = h("div", { class: "row compact day-dialog-actions" });
+  if (canUse) {
+    const primary = h("button", {
+      id: "day-dialog-primary",
+      class: "btn primary",
+      type: "button",
+      "aria-disabled": reason ? "true" : null,
+      text: view.source === "calendar" ? "Build workout for this day" : "Use this day"
+    });
+    primary.addEventListener("click", onDayDialogPrimary);
+    actions.appendChild(primary);
+  }
+  const close = h("button", { id: "day-dialog-close", class: "btn", type: "button", text: "Close" });
+  close.addEventListener("click", () => closeDayDialog(true));
+  actions.appendChild(close);
+  body.appendChild(actions);
+  if (canUse && reason) body.appendChild(h("p", { class: "muted", text: reason }));
+
+  const focused = dialog.contains(document.activeElement) ? document.activeElement : null;
+  const focusedId = focused ? focused.id : "";
+  const focusedWorkout = focused ? focused.dataset.workout : "";
+  const scrolled = dialog.querySelector(".day-dialog-body")?.scrollTop || 0;
+  dialog.replaceChildren(body);
+  body.scrollTop = scrolled;
+  const again =
+    (focusedId && dialog.querySelector(`#${focusedId}`)) ||
+    (focusedWorkout && dialog.querySelector(`[data-workout="${focusedWorkout}"]`));
+  if (again) again.focus({ preventScroll: true });
+}
+
+function onDayDialogPrimary() {
+  const view = state.dayDialog;
+  if (!view || targetLockReason()) return;
+  if (view.source === "calendar") {
+    closeDayDialog(false);
+    switchTab("builder");
+    selectAthleteDate(view.day);
+    document.getElementById("prompt-input").focus();
+    return;
+  }
+  selectAthleteDate(view.day);
+  closeDayDialog(true);
+}
+
+function closeDayDialog(returnFocus) {
+  const dialog = document.getElementById("day-dialog");
+  if (!dialog.open) return;
+  if (state.dayDialog) state.dayDialog.returnFocus = returnFocus;
+  dialog.close();
+  onDayDialogClosed();
+}
+
+function onDayDialogClosed() {
+  const view = state.dayDialog;
+  if (!view) return;
+  state.dayDialog = null;
+  // Before returning focus: nothing inside an inert tree can take it.
+  document.getElementById("app").inert = false;
+  if (!view.returnFocus) return;
+  const container = document.getElementById(
+    view.source === "calendar" ? "calendar-days" : "day-context"
+  );
+  // The opener may have been rebuilt, so find it by day and workout.
+  focusGridTarget(container, {
+    day: view.day,
+    workoutId: view.workoutId === null ? "" : String(view.workoutId)
+  });
+}
+
+function resetCalendarForSignOut() {
+  state.ecoCache.clear();
+  state.calendar.seq += 1;
+  state.calendar.weekStart = "";
+  state.calendar.requestedKey = null;
+  state.calendar.sessions = null;
+  state.calendar.summary = null;
+  state.calendar.loading = false;
+  state.calendar.ecoDone = 0;
+  state.calendar.ecoTargets = [];
+  state.calendar.error = "";
+}
+
+function resetCalendarForAthleteChange() {
+  state.calendar.seq += 1;
+  state.calendar.requestedKey = null;
+  state.calendar.sessions = null;
+  state.calendar.summary = null;
+  state.calendar.loading = false;
+  state.calendar.ecoDone = 0;
+  state.calendar.ecoTargets = [];
+  state.calendar.error = "";
+}
+
+function resetDayContext() {
+  if (state.dayContext.timer !== null) {
+    clearTimeout(state.dayContext.timer);
+    state.dayContext.timer = null;
+  }
+  state.dayContext.seq += 1;
+  state.dayContext.requestedKey = null;
+  state.dayContext.days = [];
+  state.dayContext.sessions = null;
+  state.dayContext.loading = false;
+  state.dayContext.error = "";
+}
+
+function displayedWeekStart() {
+  if (state.calendar.weekStart) return state.calendar.weekStart;
+  return state.athlete.today ? mondayOfIso(state.athlete.today) : "";
+}
+
+function ensureCalendarWeek() {
+  if (state.activeTab !== "calendar") return;
+  if (!state.athlete.contextLoaded || state.athlete.id === null) return;
+  if (!state.calendar.weekStart && state.athlete.today) {
+    state.calendar.weekStart = mondayOfIso(state.athlete.today);
+  }
+  const weekStart = state.calendar.weekStart;
+  if (!weekStart) return;
+  const athleteId = state.athlete.id;
+  const key = `${athleteId}|${weekStart}`;
+  if (state.calendar.requestedKey === key) return;
+  state.calendar.requestedKey = key;
+  renderCalendar();
+  loadCalendarWeek(athleteId, weekStart, key);
+}
+
+async function loadCalendarWeek(athleteId, weekStart, key) {
+  const seq = ++state.calendar.seq;
+  state.calendar.loading = true;
+  state.calendar.error = "";
+  state.calendar.ecoDone = 0;
+  state.calendar.ecoTargets = [];
+  renderCalendar();
+  const end = addDaysIso(weekStart, 6);
+  try {
+    const sessions = await invokeCore("athlete_calendar", {
+      athleteId,
+      start: weekStart,
+      end,
+      athleteZones: state.athlete.zones
+    });
+    if (state.calendar.seq !== seq) return;
+    const list = Array.isArray(sessions) ? sessions : [];
+    const summary = await invokeCore("summarize_calendar", { sessions: list });
+    if (state.calendar.seq !== seq) return;
+    state.calendar.sessions = list;
+    state.calendar.summary = summary;
+    const targets = list.filter(hasCompletedEco);
+    state.calendar.ecoTargets = targets;
+    state.calendar.ecoDone = 0;
+    renderCalendar();
+    for (const session of targets) {
+      const eco = await invokeCore("completed_session_eco", {
+        athleteId,
+        workoutId: session.workout_id,
+        discipline: session.discipline
+      });
+      if (state.calendar.seq !== seq) return;
+      session.completed.eco = typeof eco === "number" && Number.isFinite(eco) ? eco : null;
+      const updated = await invokeCore("summarize_calendar", { sessions: list });
+      if (state.calendar.seq !== seq) return;
+      state.calendar.summary = updated;
+      state.calendar.ecoDone += 1;
+      renderCalendar();
+    }
+    state.calendar.loading = false;
+    renderCalendar();
+  } catch (error) {
+    if (state.calendar.seq !== seq) return;
+    state.calendar.loading = false;
+    state.calendar.error =
+      state.calendar.ecoDone < state.calendar.ecoTargets.length
+        ? `Sessions loaded, but ECO is incomplete. ${formatError(error)}`
+        : formatError(error);
+    renderCalendar();
+    await resyncAuthAfter(error);
+  }
+}
+
+function setCalendarWeekStart(weekStart) {
+  if (!weekStart) return;
+  state.calendar.seq += 1;
+  state.calendar.weekStart = weekStart;
+  state.calendar.requestedKey = null;
+  state.calendar.sessions = null;
+  state.calendar.summary = null;
+  state.calendar.loading = false;
+  state.calendar.ecoDone = 0;
+  state.calendar.ecoTargets = [];
+  state.calendar.error = "";
+  renderCalendar();
+  ensureCalendarWeek();
+}
+
+function onCalendarPreviousWeek() {
+  const start = displayedWeekStart();
+  if (start) setCalendarWeekStart(addDaysIso(start, -7));
+}
+
+function onCalendarThisWeek() {
+  const start = state.athlete.today ? mondayOfIso(state.athlete.today) : "";
+  if (start && start !== displayedWeekStart()) setCalendarWeekStart(start);
+}
+
+function onCalendarNextWeek() {
+  const start = displayedWeekStart();
+  if (start) setCalendarWeekStart(addDaysIso(start, 7));
+}
+
+function onCalendarRefresh() {
+  state.ecoCache.clear();
+  state.calendar.requestedKey = null;
+  state.calendar.error = "";
+  ensureCalendarWeek();
+}
+
+function onCalendarRetry() {
+  if (state.athleteError && state.athlete.id !== null) {
+    onAthleteRetry();
+    return;
+  }
+  state.calendar.requestedKey = null;
+  state.calendar.error = "";
+  renderCalendar();
+  ensureCalendarWeek();
+}
+
+/** A total that leaves some sessions out is a lower bound, never a plain number. */
+function totalText(value, missing) {
+  if (typeof value !== "number") return "—";
+  return `${Number(missing) > 0 ? "≥ " : ""}${Math.round(value)}`;
+}
+
+function includedText(totals, missing) {
+  return `${totals.sessions - missing} of ${totals.sessions}`;
+}
+
+function appendSideRow(body, side, totals, options) {
+  const { maxEco, pending, isAll } = options;
+  const row = h("tr", { class: isAll ? "calendar-row-all" : "" });
+  if (options.label) {
+    row.appendChild(
+      h("th", {
+        class: "calendar-discipline-cell",
+        scope: "rowgroup",
+        rowspan: 2,
+        text: options.label
+      })
+    );
+  }
+  row.appendChild(
+    h("th", {
+      class: "calendar-side-cell",
+      scope: "row",
+      text: side === "planned" ? "Planned" : "Done"
+    })
+  );
+  const num = (text) => h("td", { class: "calendar-num", text });
+  row.appendChild(num(String(totals.sessions)));
+  if (isAll) {
+    row.appendChild(h("td"));
+    row.appendChild(h("td"));
+  } else {
+    const time = totals.duration_seconds;
+    const distance = totals.distance_meters;
+    row.appendChild(num(time == null ? "—" : formatWeekDuration(time)));
+    row.appendChild(num(distance == null ? "—" : formatDistance(distance)));
+  }
+  const tss = num(totalText(totals.tss, totals.missing_tss));
+  if (typeof totals.tss === "number" && totals.missing_tss > 0) {
+    tss.title = `TSS from ${includedText(totals, totals.missing_tss)} sessions`;
+  }
+  row.appendChild(tss);
+
+  const value = h("span", {
+    class: "eco-number",
+    text: pending ? "…" : totalText(totals.eco, totals.missing_eco)
+  });
+  const slot = h("span", { class: "eco-slot" });
+  if (!pending && typeof totals.eco === "number") {
+    if (totals.missing_eco > 0) {
+      slot.appendChild(
+        h("span", { class: "calendar-partial", text: includedText(totals, totals.missing_eco) })
+      );
+    } else if (!isAll) {
+      const fill = h("span");
+      fill.style.width = `${maxEco > 0 ? Math.max(0, Math.min(100, (totals.eco / maxEco) * 100)) : 0}%`;
+      slot.appendChild(h("span", { class: `eco-bar eco-bar-${side}` }, fill));
+    }
+  }
+  row.appendChild(
+    h("td", { class: "calendar-num eco-cell" }, h("div", { class: "eco-value-row" }, value, slot))
+  );
+  body.appendChild(row);
+}
+
+function renderCalendarTable(summary) {
+  const container = document.getElementById("calendar-table");
+  if (!container) return;
+  const note = document.getElementById("calendar-eco-note");
+  const empty = Boolean(summary) && summary.disciplines.length === 0;
+  if (note) note.classList.toggle("hidden", !summary || empty);
+  if (!summary) {
+    container.replaceChildren();
+    return;
+  }
+  if (empty) {
+    container.replaceChildren(
+      h("p", { class: "muted", text: "No sessions planned or completed this week." })
+    );
+    return;
+  }
+  // Only complete totals get a bar, so only they set its scale.
+  let maxEco = 0;
+  for (const entry of summary.disciplines) {
+    for (const totals of [entry.planned, entry.completed]) {
+      if (typeof totals.eco === "number" && !totals.missing_eco) {
+        maxEco = Math.max(maxEco, totals.eco);
+      }
+    }
+  }
+  const pending = new Set(
+    state.calendar.loading
+      ? state.calendar.ecoTargets.slice(state.calendar.ecoDone).map((session) => session.discipline)
+      : []
+  );
+  const table = h(
+    "table",
+    { class: "calendar-table" },
+    h("caption", { class: "sr-only", text: "Planned and completed by discipline" })
+  );
+  table.appendChild(
+    h(
+      "thead",
+      null,
+      h(
+        "tr",
+        null,
+        h("th", { scope: "col", text: "Discipline" }),
+        h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Planned or done" })),
+        h("th", { scope: "col", text: "Sessions" }),
+        h("th", { scope: "col", text: "Time" }),
+        h("th", { scope: "col", text: "Distance" }),
+        h("th", { scope: "col", text: "TSS" }),
+        h("th", { scope: "col", text: "ECO (est.)" })
+      )
+    )
+  );
+  const appendGroup = (label, planned, completed, waiting, isAll) => {
+    const body = h("tbody");
+    appendSideRow(body, "planned", planned, { label, maxEco, isAll, pending: false });
+    appendSideRow(body, "completed", completed, { maxEco, isAll, pending: waiting });
+    table.appendChild(body);
+  };
+  appendGroup("All disciplines", summary.planned, summary.completed, pending.size > 0, true);
+  for (const entry of summary.disciplines) {
+    appendGroup(
+      disciplineLabel(entry.discipline),
+      entry.planned,
+      entry.completed,
+      pending.has(entry.discipline),
+      false
+    );
+  }
+  container.replaceChildren(h("div", { class: "calendar-table-wrap" }, table));
+}
+
+function upcomingPlannedCount(sessions, today) {
+  if (!today || !Array.isArray(sessions)) return 0;
+  let count = 0;
+  for (const session of sessions) {
+    if (!session || session.discipline === "day_off") continue;
+    if (session.day < today) continue;
+    if (session.planned && !session.completed) count += 1;
+  }
+  return count;
+}
+
+function renderCalendarDays(show, weekStart) {
+  const container = document.getElementById("calendar-days");
+  if (!container) return;
+  if (!show || !weekStart || state.calendar.sessions === null) {
+    container.replaceChildren();
+    return;
+  }
+  // ECO arrives session by session and the cards don't show it: keep them.
+  const shown = [weekStart, state.calendar.sessions, state.athlete.today];
+  if (
+    container.childElementCount > 0 &&
+    shown.every((value, index) => value === state.calendar.rendered[index])
+  ) {
+    return;
+  }
+  state.calendar.rendered = shown;
+  const days = [];
+  for (let offset = 0; offset < 7; offset += 1) days.push(addDaysIso(weekStart, offset));
+  replaceKeepingFocus(
+    container,
+    renderDayGrid(days, state.calendar.sessions, {
+      today: state.athlete.today,
+      openDay: (day, workoutId) => openDayDialog("calendar", day, workoutId)
+    })
+  );
+}
+
+function renderCalendar() {
+  const rangeEl = document.getElementById("calendar-range");
+  if (!rangeEl) return;
+  const hasAthlete = state.tp.loaded && state.tp.signedIn && state.athlete.id !== null;
+  const contextReady = hasAthlete && state.athlete.contextLoaded;
+  const weekStart = displayedWeekStart();
+  setText("calendar-range", weekStart ? formatWeekRange(weekStart) : "");
+  const navEnabled = contextReady && Boolean(weekStart);
+  for (const id of ["calendar-prev", "calendar-this", "calendar-next", "calendar-refresh"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = !navEnabled;
+  }
+  const thisWeek = document.getElementById("calendar-this");
+  if (navEnabled && state.athlete.today && weekStart === mondayOfIso(state.athlete.today)) {
+    thisWeek.setAttribute("aria-disabled", "true");
+  } else {
+    thisWeek.removeAttribute("aria-disabled");
+  }
+  let statusText = "";
+  let errorText = "";
+  let showRetry = false;
+  let showSettings = false;
+  let showContent = false;
+  if (!hasAthlete) {
+    if (!state.tp.loaded) {
+      statusText = athleteSelectPlaceholderText();
+    } else if (state.tp.failed) {
+      statusText = "Couldn’t check TrainingPeaks. See Settings.";
+      showSettings = true;
+    } else if (!state.tp.signedIn) {
+      statusText = "Sign in to TrainingPeaks in Settings to see an athlete’s week.";
+      showSettings = true;
+    } else if (state.tp.athletes.length === 0) {
+      statusText = "No athletes found in this TrainingPeaks account.";
+    } else {
+      statusText = athleteSelectPlaceholderText();
+    }
+  } else if (!state.athlete.contextLoaded) {
+    if (state.athleteError) {
+      errorText = state.athleteError;
+      showRetry = true;
+    } else if (state.athlete.loadingContext) {
+      statusText = "Loading athlete…";
+    } else {
+      statusText = athleteSelectPlaceholderText();
+    }
+  } else {
+    showContent = state.calendar.sessions !== null;
+    if (state.calendar.error) {
+      errorText = state.calendar.error;
+      showRetry = true;
+    } else if (state.calendar.loading) {
+      const total = state.calendar.ecoTargets.length;
+      if (state.calendar.sessions === null) {
+        statusText = "Loading calendar…";
+      } else if (state.calendar.ecoDone < total) {
+        statusText = `Calculating ECO: ${state.calendar.ecoDone} of ${total} sessions…`;
+      } else {
+        statusText = "Refreshing…";
+      }
+    }
+  }
+  const settingsBtn = document.getElementById("calendar-settings");
+  if (settingsBtn) settingsBtn.classList.toggle("hidden", !showSettings);
+  setText("calendar-status", statusText);
+  setText("calendar-error", errorText);
+  const retryBtn = document.getElementById("calendar-retry");
+  if (retryBtn) retryBtn.classList.toggle("hidden", !showRetry);
+  const content = document.getElementById("calendar-content");
+  if (content) content.classList.toggle("hidden", !showContent);
+  renderCalendarTable(showContent ? state.calendar.summary : null);
+  const upcoming = showContent
+    ? upcomingPlannedCount(state.calendar.sessions, state.athlete.today)
+    : 0;
+  setText(
+    "calendar-upcoming",
+    upcoming > 0
+      ? `${upcoming} planned ${plural(upcoming, "session is", "sessions are")} still to come.`
+      : ""
+  );
+  renderCalendarDays(showContent, weekStart);
+  renderDayDialog();
+}
+
+function ensureDayContext() {
+  if (state.dayContext.timer !== null) {
+    clearTimeout(state.dayContext.timer);
+    state.dayContext.timer = null;
+  }
+  if (state.activeTab !== "builder") {
+    renderDayContext();
+    return;
+  }
+  if (!state.athlete.contextLoaded) {
+    renderDayContext();
+    return;
+  }
+  const athleteId = state.athlete.id;
+  const date = state.athlete.date;
+  if (athleteId === null || !isUsableDayContextDate(date)) {
+    renderDayContext();
+    return;
+  }
+  const key = `${athleteId}|${date}`;
+  if (state.dayContext.requestedKey === key) {
+    renderDayContext();
+    return;
+  }
+  state.dayContext.requestedKey = key;
+  loadDayContext(athleteId, date);
+}
+
+async function loadDayContext(athleteId, date) {
+  const seq = ++state.dayContext.seq;
+  state.dayContext.loading = true;
+  state.dayContext.error = "";
+  renderDayContext();
+  const days = [];
+  for (let offset = -3; offset <= 3; offset += 1) days.push(addDaysIso(date, offset));
+  try {
+    const sessions = await invokeCore("athlete_calendar", {
+      athleteId,
+      start: days[0],
+      end: days[days.length - 1],
+      athleteZones: state.athlete.zones
+    });
+    if (state.dayContext.seq !== seq) return;
+    state.dayContext.days = days;
+    state.dayContext.sessions = Array.isArray(sessions) ? sessions : [];
+    state.dayContext.loading = false;
+    renderDayContext();
+  } catch (error) {
+    if (state.dayContext.seq !== seq) return;
+    state.dayContext.loading = false;
+    state.dayContext.error = formatError(error);
+    renderDayContext();
+    await resyncAuthAfter(error);
+  }
+}
+
+function scheduleDayContext() {
+  if (state.dayContext.timer !== null) {
+    clearTimeout(state.dayContext.timer);
+    state.dayContext.timer = null;
+  }
+  if (state.athlete.id === null || !isUsableDayContextDate(state.athlete.date)) {
+    state.dayContext.requestedKey = null;
+    state.dayContext.seq += 1;
+    state.dayContext.days = [];
+    state.dayContext.sessions = null;
+    state.dayContext.loading = false;
+    state.dayContext.error = "";
+    renderDayContext();
+    return;
+  }
+  if (state.activeTab !== "builder" || !state.athlete.contextLoaded) {
+    renderDayContext();
+    return;
+  }
+  state.dayContext.timer = setTimeout(() => {
+    state.dayContext.timer = null;
+    ensureDayContext();
+    renderDayContext();
+  }, 300);
+  renderDayContext();
+}
+
+function onDayContextRetry() {
+  state.dayContext.requestedKey = null;
+  state.dayContext.error = "";
+  ensureDayContext();
+}
+
+function renderDayContext() {
+  const container = document.getElementById("day-context");
+  if (!container) return;
+  const athleteId = state.athlete.id;
+  const date = state.athlete.date;
+  // A failed athlete context already has its own message and retry above.
+  const contextFailed = !state.athlete.contextLoaded && Boolean(state.athleteError);
+  if (athleteId === null || !isUsableDayContextDate(date) || contextFailed) {
+    state.dayContext.rendered = [];
+    container.classList.add("hidden");
+    container.replaceChildren();
+    container.removeAttribute("aria-busy");
+    return;
+  }
+  container.classList.remove("hidden");
+  const busy = state.dayContext.loading || state.dayContext.timer !== null;
+  container.setAttribute("aria-busy", busy ? "true" : "false");
+  // Unrelated renders must not rebuild the strip: that drops its focus and scroll.
+  const shown = [
+    state.dayContext.days,
+    state.dayContext.sessions,
+    state.dayContext.error,
+    date,
+    state.athlete.today
+  ];
+  if (
+    container.childElementCount > 0 &&
+    shown.every((value, index) => value === state.dayContext.rendered[index])
+  ) {
+    return;
+  }
+  state.dayContext.rendered = shown;
+  const children = [];
+  if (state.dayContext.error) {
+    const errorBox = h("div", { class: "day-context-error" });
+    errorBox.appendChild(
+      h("p", { class: "error", role: "alert", text: state.dayContext.error })
+    );
+    const retry = h("button", { class: "btn small", type: "button", text: "Try again" });
+    retry.addEventListener("click", onDayContextRetry);
+    errorBox.appendChild(retry);
+    children.push(errorBox);
+  }
+  if (state.dayContext.days.length > 0) {
+    if (state.dayContext.sessions !== null) {
+      const grid = renderDayGrid(state.dayContext.days, state.dayContext.sessions, {
+        selected: date,
+        today: state.athlete.today,
+        compact: true,
+        selectDay: (day) => selectAthleteDate(day),
+        openDay: (day, workoutId) => openDayDialog("builder", day, workoutId)
+      });
+      children.push(
+        h(
+          "div",
+          { class: "day-strip", role: "region", "aria-label": "Days around the selected date" },
+          grid
+        )
+      );
+    }
+  } else if (!state.dayContext.error) {
+    children.push(
+      h("p", { class: "muted day-context-loading", text: "Loading nearby days…" })
+    );
+  }
+  replaceKeepingFocus(container, ...children);
+  applyDayLocks();
+  centerDayStrip();
+}
+
+/** Where the strip scrolls (narrow windows), keep the selected day in view. */
+function centerDayStrip() {
+  const strip = document.querySelector("#day-context .day-strip");
+  if (!strip) return;
+  const selected = strip.querySelector(".day-card.selected");
+  if (strip.scrollWidth > strip.clientWidth && selected) {
+    strip.scrollLeft = selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2;
   }
 }
 
@@ -4651,27 +5975,42 @@ function switchSidebar() {
   state.sidebarCollapsed = !state.sidebarCollapsed;
   persistSidebarPreference(state.sidebarCollapsed);
   applySidebar();
+  centerDayStrip();
 }
 
-const tabScrollPositions = { builder: 0, settings: 0 };
+const TABS = [
+  { id: "builder", label: "Workout Builder" },
+  { id: "calendar", label: "Plan & Calendar" },
+  { id: "settings", label: "Settings" }
+];
+
+const tabScrollPositions = { builder: 0, calendar: 0, settings: 0 };
 
 function switchTab(tab) {
-  if (tab !== "builder" && tab !== "settings") return;
+  const target = TABS.find((entry) => entry.id === tab);
+  if (!target) return;
   const changed = state.activeTab !== tab;
   if (changed) tabScrollPositions[state.activeTab] = window.scrollY;
   state.activeTab = tab;
-  const onBuilder = tab === "builder";
-  const builderTab = document.getElementById("tab-builder");
-  const settingsTab = document.getElementById("tab-settings");
   const pageTitle = document.getElementById("page-title");
-  if (pageTitle) pageTitle.textContent = onBuilder ? "Workout Builder" : "Settings";
-  document.getElementById("builder-tab").hidden = !onBuilder;
-  document.getElementById("settings-tab").hidden = onBuilder;
-  builderTab.setAttribute("aria-selected", onBuilder ? "true" : "false");
-  settingsTab.setAttribute("aria-selected", onBuilder ? "false" : "true");
-  builderTab.tabIndex = onBuilder ? 0 : -1;
-  settingsTab.tabIndex = onBuilder ? -1 : 0;
+  if (pageTitle) pageTitle.textContent = target.label;
+  for (const entry of TABS) {
+    const button = document.getElementById(`tab-${entry.id}`);
+    const panel = document.getElementById(`${entry.id}-tab`);
+    const active = entry.id === tab;
+    if (button) {
+      button.setAttribute("aria-selected", active ? "true" : "false");
+      button.tabIndex = active ? 0 : -1;
+    }
+    if (panel) panel.hidden = !active;
+  }
   if (changed) window.scrollTo(0, tabScrollPositions[tab]);
+  renderCalendar();
+  renderDayContext();
+  ensureCalendarWeek();
+  ensureDayContext();
+  // The strip has no width while its tab is hidden, so centre it on arrival.
+  if (changed) centerDayStrip();
 }
 
 /* ---------- Speech: Whisper model and dictation ---------- */
@@ -5075,24 +6414,59 @@ async function onDictationCancel() {
 
 /* ---------- Wiring ---------- */
 
+/** The day dialog's Escape and Tab; otherwise ⌘1–3 for tabs and ⌘[ ⌘] for weeks. */
+function onShortcutKeydown(event) {
+  if (state.dayDialog) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeDayDialog(true);
+    } else if (event.key === "Tab") {
+      trapTab(event, document.getElementById("day-dialog"));
+    }
+    return;
+  }
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  const tab = TABS[["1", "2", "3"].indexOf(event.key)];
+  if (tab) {
+    event.preventDefault();
+    switchTab(tab.id);
+    document.getElementById(`tab-${tab.id}`).focus();
+    return;
+  }
+  if (state.activeTab !== "calendar") return;
+  // `code` covers layouts where brackets need another modifier.
+  const previous = event.key === "[" || event.code === "BracketLeft";
+  if (!previous && event.key !== "]" && event.code !== "BracketRight") return;
+  event.preventDefault();
+  if (document.getElementById("calendar-prev").disabled) return;
+  if (previous) onCalendarPreviousWeek();
+  else onCalendarNextWeek();
+}
+
 function bindStaticControls() {
   hydrateStaticIcons();
+  document.addEventListener("keydown", onShortcutKeydown);
+  document.getElementById("day-backdrop").addEventListener("click", () => closeDayDialog(true));
   document.getElementById("sidebar-toggle").addEventListener("click", switchSidebar);
-  document.getElementById("tab-builder").addEventListener("click", () => switchTab("builder"));
-  document.getElementById("tab-settings").addEventListener("click", () => switchTab("settings"));
-  for (const id of ["tab-builder", "tab-settings"]) {
-    document.getElementById(id).addEventListener("keydown", (event) => {
-      let next;
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        next = state.activeTab === "builder" ? "settings" : "builder";
+  for (const entry of TABS) {
+    const button = document.getElementById(`tab-${entry.id}`);
+    button.addEventListener("click", () => switchTab(entry.id));
+    button.addEventListener("keydown", (event) => {
+      const currentIndex = TABS.findIndex((item) => item.id === state.activeTab);
+      let nextIndex;
+      if (event.key === "ArrowDown") {
+        nextIndex = (currentIndex + 1) % TABS.length;
+      } else if (event.key === "ArrowUp") {
+        nextIndex = (currentIndex - 1 + TABS.length) % TABS.length;
       } else if (event.key === "Home") {
-        next = "builder";
+        nextIndex = 0;
       } else if (event.key === "End") {
-        next = "settings";
+        nextIndex = TABS.length - 1;
       } else {
         return;
       }
       event.preventDefault();
+      const next = TABS[nextIndex].id;
       switchTab(next);
       const nextTab = document.getElementById(`tab-${next}`);
       if (nextTab) nextTab.focus();
@@ -5114,6 +6488,19 @@ function bindStaticControls() {
   document
     .getElementById("athlete-select")
     .addEventListener("change", onAthleteSelectChange);
+  document
+    .getElementById("calendar-athlete")
+    .addEventListener("change", onCalendarAthleteSelectChange);
+  document.getElementById("calendar-prev").addEventListener("click", onCalendarPreviousWeek);
+  document.getElementById("calendar-this").addEventListener("click", onCalendarThisWeek);
+  document.getElementById("calendar-next").addEventListener("click", onCalendarNextWeek);
+  document.getElementById("calendar-refresh").addEventListener("click", onCalendarRefresh);
+  document.getElementById("calendar-retry").addEventListener("click", onCalendarRetry);
+  document.getElementById("calendar-settings").addEventListener("click", () => {
+    switchTab("settings");
+    document.getElementById("tab-settings").focus();
+  });
+  window.addEventListener("resize", centerDayStrip);
   document.getElementById("athlete-date").addEventListener("change", onDateChange);
   document
     .getElementById("athlete-start-time")

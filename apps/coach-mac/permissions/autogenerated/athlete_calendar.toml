@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-athlete-calendar"
+description = "Enables the athlete_calendar command without any pre-configured scope."
+commands.allow = ["athlete_calendar"]
+
+[[permission]]
+identifier = "deny-athlete-calendar"
+description = "Denies the athlete_calendar command without any pre-configured scope."
+commands.deny = ["athlete_calendar"]

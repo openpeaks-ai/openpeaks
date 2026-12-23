@@ -4,6 +4,7 @@
 //! every request, spaces calls per client and caches the cookie-derived Bearer
 //! only in memory. Errors never carry cookie values, tokens, URLs or bodies.
 
+pub mod calendar;
 pub mod client;
 pub mod login;
 
@@ -16,6 +17,10 @@ use url::{Host, Url};
 use crate::error::CoreError;
 use crate::workout::{AthleteZoneSet, LengthMetric, PaceZoneDefaults, WorkoutDraft};
 
+pub use calendar::{
+    CalendarSession, CalendarSummary, Discipline, DisciplineTotals, LoadTotals, SessionMeasures,
+    SideTotals, summarize,
+};
 pub use client::TrainingPeaksClient;
 pub use login::{
     CookieCandidate, CookieRule, Harvest, LoginRefusal, NavigationPolicy, RefusalReason,
