@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#06120E"></rect>
+  <g transform="translate(552 132) scale(5.5)">
+    <rect width="32" height="32" rx="8" fill="#1ECC96"></rect>
+    <g fill="none" stroke="#06120E" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M7 18.6 L13.6 11.6" stroke-width="2.6"></path>
+      <path d="M18.4 11.6 L25 18.6" stroke-width="2.6"></path>
+      <path d="M11.4 24 L16 19.2 L20.6 24" stroke-width="2.1" opacity="0.45"></path>
+    </g>
+  </g>
+  <text x="640" y="432" text-anchor="middle" fill="#F2F2F4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="100" font-weight="650" letter-spacing="-1">OpenPeaks</text>
+  <text x="640" y="494" text-anchor="middle" fill="#A1A1A8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="32" font-weight="500">Local-first TrainingPeaks workout builder</text>
+</svg>
