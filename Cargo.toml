@@ -7,7 +7,7 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["OpenPeaks AI"]
 repository = "https://github.com/openpeaks-ai/openpeaks"
-homepage = "https://openpeaks-ai.github.io/openpeaks/"
+homepage = "https://openpeaks.io"
 publish = false
 
 [workspace.dependencies]

@@ -7,7 +7,7 @@ A local-first TrainingPeaks workout builder for endurance coaches.
 - **[Download for macOS (Apple Silicon)](https://github.com/openpeaks-ai/openpeaks/releases/latest/download/OpenPeaks-Coach-aarch64.dmg)**
 - [SHA-256 checksum](https://github.com/openpeaks-ai/openpeaks/releases/latest/download/OpenPeaks-Coach-aarch64.dmg.sha256)
 - [Release notes](https://github.com/openpeaks-ai/openpeaks/releases/latest)
-- [Website](https://openpeaks-ai.github.io/openpeaks/)
+- [Website](https://openpeaks.io)
 
 Requires macOS 15 or later on Apple Silicon. The DMG is Developer ID signed and Apple-notarized. Updates are installed in the app: it checks automatically, and you restart when a new version is ready.
 
