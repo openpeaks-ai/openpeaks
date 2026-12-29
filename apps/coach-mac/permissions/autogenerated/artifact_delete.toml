@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-delete"
+description = "Enables the artifact_delete command without any pre-configured scope."
+commands.allow = ["artifact_delete"]
+
+[[permission]]
+identifier = "deny-artifact-delete"
+description = "Denies the artifact_delete command without any pre-configured scope."
+commands.deny = ["artifact_delete"]

@@ -25,8 +25,6 @@ use tokio::net::{TcpListener, TcpStream};
 
 const TP_COOKIE_VALUE: &str = "mock-tp-cookie-value";
 const TP_BEARER: &str = "mock-tp-bearer";
-const CALENDAR_WEEK: &str =
-    include_str!("../tests/fixtures/trainingpeaks-calendar-week-synthetic.json");
 const WORKOUT_DETAILS: &str =
     include_str!("../tests/fixtures/trainingpeaks-workout-details-synthetic.json");
 const WATT_PROMPT: &str = "Ciclismo: 3 por 30 minutos a 250–300 W.";
@@ -413,6 +411,494 @@ fn codex_sse_body(draft: &Value) -> String {
     frames
 }
 
+#[derive(Debug, Clone)]
+enum ScriptedTurn {
+    Text(&'static str),
+    Tool { name: &'static str, args: Value },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Scenario {
+    Chart,
+    Dashboard,
+    Report,
+    Workout,
+    Default,
+}
+
+#[derive(Default)]
+struct Transcript {
+    first_user_text: Option<String>,
+    latest_plain_user_text: Option<String>,
+    rounds: usize,
+}
+
+impl Transcript {
+    fn record_user_text(&mut self, text: String) {
+        if self.first_user_text.is_none() {
+            self.first_user_text = Some(text.clone());
+        }
+        self.latest_plain_user_text = Some(text);
+    }
+}
+
+fn transcript_from_anthropic(body: &Value) -> Transcript {
+    let mut transcript = Transcript::default();
+    let Some(messages) = body.get("messages").and_then(Value::as_array) else {
+        return transcript;
+    };
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let mut parts = Vec::new();
+        match message.get("content") {
+            Some(Value::String(text)) => parts.push(text.clone()),
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str) {
+                        Some("tool_result") => transcript.rounds += 1,
+                        Some("text") => {
+                            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                parts.push(text.to_owned());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !parts.is_empty() {
+            transcript.record_user_text(parts.join("\n"));
+        }
+    }
+    transcript
+}
+
+fn transcript_from_codex(body: &Value) -> Transcript {
+    let mut transcript = Transcript::default();
+    let Some(items) = body.get("input").and_then(Value::as_array) else {
+        return transcript;
+    };
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
+            transcript.rounds += 1;
+            continue;
+        }
+        if item.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let mut parts = Vec::new();
+        match item.get("content") {
+            Some(Value::String(text)) => parts.push(text.clone()),
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if let Some(text) = block
+                        .get("text")
+                        .or_else(|| block.get("content"))
+                        .and_then(Value::as_str)
+                    {
+                        parts.push(text.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !parts.is_empty() {
+            transcript.record_user_text(parts.join("\n"));
+        }
+    }
+    transcript
+}
+
+fn tss_query() -> Value {
+    json!({
+        "athlete_ids": [1],
+        "metric": "completed_tss",
+        "range": {"type": "last_weeks", "weeks": 4},
+        "bucket": "week",
+        "group_by": "none"
+    })
+}
+
+fn classify_scenario(text: &str) -> Scenario {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("chart") {
+        Scenario::Chart
+    } else if lower.contains("dashboard") {
+        Scenario::Dashboard
+    } else if lower.contains("weekly summary") || lower.contains("report") {
+        Scenario::Report
+    } else if lower.contains("workout") || lower.contains("propose") {
+        Scenario::Workout
+    } else if lower.contains("completed tss") && lower.contains("week") {
+        Scenario::Chart
+    } else {
+        Scenario::Default
+    }
+}
+
+fn scripted_turn(scenario: Scenario, round: usize) -> ScriptedTurn {
+    match scenario {
+        Scenario::Chart => match round {
+            0 => ScriptedTurn::Tool {
+                name: "list_athletes",
+                args: json!({}),
+            },
+            1 => ScriptedTurn::Tool {
+                name: "query_metrics",
+                args: json!({"query": tss_query()}),
+            },
+            2 => ScriptedTurn::Tool {
+                name: "create_chart",
+                args: json!({
+                    "title": "Completed TSS by week",
+                    "visual": {
+                        "title": "Completed TSS by week",
+                        "view": "bar",
+                        "queries": [tss_query()]
+                    }
+                }),
+            },
+            _ => ScriptedTurn::Text("Here is completed TSS by week."),
+        },
+        Scenario::Dashboard => match round {
+            0 => ScriptedTurn::Tool {
+                name: "create_dashboard",
+                args: json!({
+                    "title": "Training load",
+                    "visuals": [
+                        {
+                            "title": "Fitness",
+                            "view": "line",
+                            "queries": [{
+                                "athlete_ids": [1],
+                                "metric": "fitness",
+                                "range": {"type": "last_weeks", "weeks": 6},
+                                "bucket": "day",
+                                "group_by": "none"
+                            }]
+                        },
+                        {
+                            "title": "Completed TSS by week",
+                            "view": "bar",
+                            "queries": [tss_query()]
+                        }
+                    ]
+                }),
+            },
+            _ => ScriptedTurn::Text("I created a training load dashboard."),
+        },
+        Scenario::Report => match round {
+            0 => ScriptedTurn::Tool {
+                name: "query_metrics",
+                args: json!({"query": tss_query()}),
+            },
+            1 => ScriptedTurn::Tool {
+                name: "create_report",
+                args: json!({
+                    "title": "Weekly report",
+                    "markdown": "# Weekly report\n\nCompleted load by week:\n\n{{visual:0}}\n",
+                    "visuals": [{
+                        "title": "Completed TSS by week",
+                        "view": "bar",
+                        "queries": [tss_query()]
+                    }]
+                }),
+            },
+            _ => ScriptedTurn::Text("The weekly report is ready."),
+        },
+        Scenario::Workout => match round {
+            0 => ScriptedTurn::Tool {
+                name: "propose_workout",
+                args: json!({
+                    "athlete_id": 1,
+                    "day": "2026-12-30",
+                    "start_time": null,
+                    "prompt": WATT_PROMPT
+                }),
+            },
+            _ => ScriptedTurn::Text(
+                "I prepared a workout proposal. Review the card and click Approve upload to send it to TrainingPeaks.",
+            ),
+        },
+        Scenario::Default => ScriptedTurn::Text(
+            "I can help with athlete data, charts, dashboards, reports, scheduled tasks and workouts.",
+        ),
+    }
+}
+
+fn scripted_turn_for(body: &Value, anthropic: bool) -> ScriptedTurn {
+    let transcript = if anthropic {
+        transcript_from_anthropic(body)
+    } else {
+        transcript_from_codex(body)
+    };
+    let first = transcript.first_user_text.as_deref().unwrap_or("");
+    let latest = transcript.latest_plain_user_text.as_deref().unwrap_or("");
+    let is_follow_up_thanks = transcript.latest_plain_user_text.is_some()
+        && transcript.first_user_text.as_deref() != transcript.latest_plain_user_text.as_deref()
+        && latest.to_ascii_lowercase().contains("thanks");
+    let scenario = if is_follow_up_thanks {
+        Scenario::Default
+    } else {
+        classify_scenario(first)
+    };
+    scripted_turn(scenario, transcript.rounds)
+}
+
+fn json_chunks(text: &str) -> Vec<String> {
+    let len = text.len();
+    if len == 0 {
+        return Vec::new();
+    }
+    let parts = if len >= 12 { 3 } else { 2 };
+    let mut chunks = Vec::new();
+    let mut start = 0usize;
+    for index in 1..parts {
+        let mut cut = len * index / parts;
+        while cut < len && !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        if cut <= start || cut >= len {
+            continue;
+        }
+        chunks.push(text[start..cut].to_owned());
+        start = cut;
+    }
+    if start < len {
+        chunks.push(text[start..].to_owned());
+    }
+    chunks
+}
+
+fn anthropic_chat_sse(turn: &ScriptedTurn) -> String {
+    let mut frames = String::new();
+    frames.push_str(&sse_frame(
+        "message_start",
+        &json!({
+            "type": "message_start",
+            "message": {
+                "id": "msg_mock",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [],
+                "stop_reason": null,
+                "stop_sequence": null,
+                "usage": {"input_tokens": 10, "output_tokens": 1}
+            }
+        }),
+    ));
+    match turn {
+        ScriptedTurn::Text(text) => {
+            frames.push_str(&sse_frame(
+                "content_block_start",
+                &json!({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""}
+                }),
+            ));
+            frames.push_str(&sse_frame(
+                "content_block_delta",
+                &json!({
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": text}
+                }),
+            ));
+            frames.push_str(&sse_frame(
+                "content_block_stop",
+                &json!({"type": "content_block_stop", "index": 0}),
+            ));
+            frames.push_str(&sse_frame(
+                "message_delta",
+                &json!({
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+                    "usage": {"output_tokens": 20}
+                }),
+            ));
+        }
+        ScriptedTurn::Tool { name, args } => {
+            let id = "toolu_mock_1";
+            frames.push_str(&sse_frame(
+                "content_block_start",
+                &json!({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": id,
+                        "name": name,
+                        "input": {}
+                    }
+                }),
+            ));
+            let arguments = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
+            for chunk in json_chunks(&arguments) {
+                frames.push_str(&sse_frame(
+                    "content_block_delta",
+                    &json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "input_json_delta", "partial_json": chunk}
+                    }),
+                ));
+            }
+            frames.push_str(&sse_frame(
+                "content_block_stop",
+                &json!({"type": "content_block_stop", "index": 0}),
+            ));
+            frames.push_str(&sse_frame(
+                "message_delta",
+                &json!({
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+                    "usage": {"output_tokens": 20}
+                }),
+            ));
+        }
+    }
+    frames.push_str(&sse_frame("message_stop", &json!({"type": "message_stop"})));
+    frames
+}
+
+fn codex_chat_sse(turn: &ScriptedTurn) -> String {
+    let mut frames = String::new();
+    frames.push_str(&sse_frame(
+        "response.created",
+        &json!({
+            "type": "response.created",
+            "response": {"id": "resp_mock", "status": "in_progress"}
+        }),
+    ));
+    let output_item = match turn {
+        ScriptedTurn::Text(text) => {
+            let item_id = "msg_mock_1";
+            frames.push_str(&sse_frame(
+                "response.output_item.added",
+                &json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": {
+                        "type": "message",
+                        "id": item_id,
+                        "role": "assistant",
+                        "content": []
+                    }
+                }),
+            ));
+            frames.push_str(&sse_frame(
+                "response.output_text.delta",
+                &json!({
+                    "type": "response.output_text.delta",
+                    "item_id": item_id,
+                    "output_index": 0,
+                    "content_index": 0,
+                    "delta": text
+                }),
+            ));
+            let item = json!({
+                "type": "message",
+                "id": item_id,
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": text}]
+            });
+            frames.push_str(&sse_frame(
+                "response.output_item.done",
+                &json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": item
+                }),
+            ));
+            item
+        }
+        ScriptedTurn::Tool { name, args } => {
+            let item_id = "fc_mock_1";
+            let call_id = "call_mock_1";
+            frames.push_str(&sse_frame(
+                "response.output_item.added",
+                &json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": {
+                        "type": "function_call",
+                        "id": item_id,
+                        "call_id": call_id,
+                        "name": name,
+                        "arguments": ""
+                    }
+                }),
+            ));
+            let arguments = serde_json::to_string(args).unwrap_or_else(|_| "{}".into());
+            for chunk in json_chunks(&arguments) {
+                frames.push_str(&sse_frame(
+                    "response.function_call_arguments.delta",
+                    &json!({
+                        "type": "response.function_call_arguments.delta",
+                        "item_id": item_id,
+                        "call_id": call_id,
+                        "output_index": 0,
+                        "delta": chunk
+                    }),
+                ));
+            }
+            frames.push_str(&sse_frame(
+                "response.function_call_arguments.done",
+                &json!({
+                    "type": "response.function_call_arguments.done",
+                    "item_id": item_id,
+                    "call_id": call_id,
+                    "output_index": 0,
+                    "arguments": arguments
+                }),
+            ));
+            let item = json!({
+                "type": "function_call",
+                "id": item_id,
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments
+            });
+            frames.push_str(&sse_frame(
+                "response.output_item.done",
+                &json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": item
+                }),
+            ));
+            item
+        }
+    };
+    frames.push_str(&sse_frame(
+        "response.completed",
+        &json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_mock",
+                "status": "completed",
+                "output": [output_item]
+            }
+        }),
+    ));
+    frames
+}
+
+fn codex_has_workout_draft(body: &Value) -> bool {
+    body.get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|tool| tool.get("name").and_then(Value::as_str) == Some("workout_draft"))
+        })
+}
+
 async fn handle_model(req: Request) -> Vec<u8> {
     let draft = if request_prompt(&req).as_deref() == Some(WATT_PROMPT) {
         watt_draft_value()
@@ -468,6 +954,23 @@ async fn handle_model(req: Request) -> Vec<u8> {
                 );
             }
             "/anthropic/v1/messages" => {
+                let parsed = req.body_json();
+                let is_stream = parsed
+                    .as_ref()
+                    .and_then(|body| body.get("stream"))
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if is_stream {
+                    let body = parsed.unwrap_or(Value::Null);
+                    let turn = scripted_turn_for(&body, true);
+                    let frames = anthropic_chat_sse(&turn);
+                    return build_response(
+                        200,
+                        "text/event-stream",
+                        &[("Cache-Control", "no-cache")],
+                        frames.as_bytes(),
+                    );
+                }
                 return json_response(
                     200,
                     &json!({
@@ -486,6 +989,18 @@ async fn handle_model(req: Request) -> Vec<u8> {
                 );
             }
             "/codex/backend-api/codex/responses" => {
+                if let Some(body) = req.body_json()
+                    && !codex_has_workout_draft(&body)
+                {
+                    let turn = scripted_turn_for(&body, false);
+                    let frames = codex_chat_sse(&turn);
+                    return build_response(
+                        200,
+                        "text/event-stream",
+                        &[("Cache-Control", "no-cache")],
+                        frames.as_bytes(),
+                    );
+                }
                 let body = codex_sse_body(&draft);
                 return build_response(
                     200,
@@ -500,11 +1015,9 @@ async fn handle_model(req: Request) -> Vec<u8> {
     json_response(404, &json!({"error": "not_found"}))
 }
 
-/// Repeats the synthetic week over `start..=end`, followed by the workouts
-/// created during this run. Each week gets its own workout ids.
+/// Deterministic synthetic sessions inside `start..=end`, followed by the
+/// workouts created during this run.
 fn calendar_rows(state: &State, athlete_id: u64, start: NaiveDate, end: NaiveDate) -> Vec<Value> {
-    let template: Vec<Value> = serde_json::from_str(CALENDAR_WEEK).unwrap_or_default();
-    let first_monday = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap_or_default();
     let row_day = |row: &Value| {
         row.get("workoutDay")
             .and_then(Value::as_str)
@@ -513,27 +1026,71 @@ fn calendar_rows(state: &State, athlete_id: u64, start: NaiveDate, end: NaiveDat
     };
     let mut rows = Vec::new();
     for day in start.iter_days().take_while(|day| *day <= end) {
-        let weeks = (day - first_monday).num_days().div_euclid(7);
-        for row in &template {
-            if row_day(row).map(|d| d.weekday()) != Some(day.weekday()) {
-                continue;
-            }
-            let mut row = row.clone();
-            let id = row["workoutId"].as_u64().unwrap_or_default();
-            row["athleteId"] = json!(athlete_id);
-            row["workoutId"] = json!(id + 100 * weeks.rem_euclid(1000).unsigned_abs());
-            row["workoutDay"] = json!(format!("{day}T00:00:00"));
-            for key in ["startTime", "startTimePlanned"] {
-                if let Some(time) = row
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .and_then(|v| v.get(10..))
-                {
-                    row[key] = json!(format!("{day}{time}"));
-                }
-            }
-            rows.push(row);
-        }
+        let (
+            type_id,
+            title,
+            planned_hours,
+            tss_planned,
+            distance_planned,
+            actual_hours,
+            tss_actual,
+            distance,
+            start_hour,
+        ) = match day.weekday() {
+            chrono::Weekday::Mon => (
+                2,
+                "Bike endurance",
+                1.0,
+                80.0,
+                30_000.0,
+                1.0,
+                85.0,
+                31_000.0,
+                7,
+            ),
+            chrono::Weekday::Wed => (
+                3,
+                "Steady run",
+                40.0 / 60.0,
+                45.0,
+                7_000.0,
+                40.0 / 60.0,
+                50.0,
+                7_500.0,
+                6,
+            ),
+            chrono::Weekday::Sat => (
+                2,
+                "Long ride",
+                2.0,
+                110.0,
+                60_000.0,
+                2.0,
+                100.0,
+                65_000.0,
+                8,
+            ),
+            _ => continue,
+        };
+        let workout_id = day.num_days_from_ce().unsigned_abs() as u64 * 10 + 1;
+        rows.push(json!({
+            "athleteId": athlete_id,
+            "workoutId": workout_id,
+            "workoutDay": format!("{day}T00:00:00"),
+            "workoutTypeValueId": type_id,
+            "title": title,
+            "completed": true,
+            "orderOnDay": 1,
+            "startTime": format!("{day}T{start_hour:02}:00:00"),
+            "startTimePlanned": Value::Null,
+            "totalTime": actual_hours,
+            "totalTimePlanned": planned_hours,
+            "distance": distance,
+            "distancePlanned": distance_planned,
+            "tssActual": tss_actual,
+            "tssPlanned": tss_planned,
+            "structure": Value::Null
+        }));
     }
     if let Ok(workouts) = state.workouts.lock() {
         rows.extend(
@@ -547,6 +1104,150 @@ fn calendar_rows(state: &State, athlete_id: u64, start: NaiveDate, end: NaiveDat
         );
     }
     rows
+}
+
+const PEAK_INTERVALS: [u64; 13] = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600];
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// Synthetic `/detaildata` for one workout: peaks, zones, laps and 120 samples.
+fn synthetic_detaildata(workout_id: u64) -> Value {
+    let peak_series = |value: &dyn Fn(f64) -> f64| -> Vec<Value> {
+        PEAK_INTERVALS
+            .iter()
+            .map(|&interval| {
+                let seconds = interval as f64;
+                json!({
+                    "begin": 0,
+                    "end": interval,
+                    "interval": interval,
+                    "value": value(seconds)
+                })
+            })
+            .collect()
+    };
+    let peak_powers = peak_series(&|seconds| (250.0 + 20000.0 / seconds).round());
+    let peak_heart_rates = peak_series(&|seconds| (188.0 - 9.0 * (seconds + 1.0).ln()).round());
+    let peak_speeds = peak_series(&|seconds| round2((6.5 - 0.6 * (seconds + 1.0).ln()).max(0.0)));
+    let peak_cadences = peak_series(&|seconds| (88.0 + 12.0 / seconds.sqrt()).min(100.0).round());
+
+    let stats = |name: &str, begin: u64, end: u64, index: u64| -> Value {
+        let duration = end.saturating_sub(begin);
+        let index_f = index as f64;
+        let mut map = Map::new();
+        map.insert("name".into(), json!(name));
+        map.insert("rangeLabel".into(), json!(format!("{begin} - {end}")));
+        map.insert("begin".into(), json!(begin));
+        map.insert("end".into(), json!(end));
+        map.insert("elapsedTime".into(), json!(duration));
+        map.insert("stoppedTime".into(), json!(0));
+        map.insert("distance".into(), json!(round2(duration as f64 * 6.5)));
+        map.insert("averagePower".into(), json!(260.0 - index_f * 10.0));
+        map.insert("maximumPower".into(), json!(520.0));
+        map.insert("minimumPower".into(), json!(0.0));
+        map.insert(
+            "normalizedPowerActual".into(),
+            json!(270.0 - index_f * 10.0),
+        );
+        map.insert("averageHeartRate".into(), json!(148.0));
+        map.insert("maximumHeartRate".into(), json!(172.0));
+        map.insert("minimumHeartRate".into(), json!(120.0));
+        map.insert("averageCadence".into(), json!(90.0));
+        map.insert("maximumCadence".into(), json!(105.0));
+        map.insert("minimumCadence".into(), json!(60.0));
+        map.insert("averageSpeed".into(), json!(6.5));
+        map.insert("maximumSpeed".into(), json!(8.2));
+        map.insert("minimumSpeed".into(), json!(4.0));
+        map.insert("elevationGain".into(), json!(45.0));
+        map.insert("elevationLoss".into(), json!(45.0));
+        map.insert("calories".into(), json!(210.0));
+        map.insert("energy".into(), json!(750.0));
+        map.insert("grade".into(), json!(0.5));
+        map.insert("trainingStressScoreActual".into(), json!(25.0));
+        map.insert("vi".into(), json!(1.03));
+        map.insert("efficiencyFactor".into(), json!(0.95));
+        map.insert("intensityFactorActual".into(), json!(0.92));
+        map.insert("wattsPerKg".into(), json!(3.4));
+        map.insert("powerBalanceLeft".into(), json!(50.0));
+        map.insert("powerBalanceRight".into(), json!(50.0));
+        map.insert("averageTorque".into(), json!(90.0));
+        map.insert("maximumTorque".into(), json!(140.0));
+        map.insert("averagePedalSmoothness".into(), json!(22.0));
+        map.insert("averageLeftPedalSmoothness".into(), json!(22.0));
+        map.insert("averageRightPedalSmoothness".into(), json!(22.0));
+        map.insert("averageVerticalOscillation".into(), json!(8.5));
+        map.insert("averageVerticalRatio".into(), json!(7.2));
+        map.insert("averageGroundContactTime".into(), json!(220.0));
+        map.insert("averageStrideLength".into(), json!(1.25));
+        map.insert("averageLegSpringStiffness".into(), json!(9.1));
+        Value::Object(map)
+    };
+    let laps = vec![
+        stats("Lap 1", 0, 600, 0),
+        stats("Lap 2", 600, 1200, 1),
+        stats("Lap 3", 1200, 1800, 2),
+    ];
+    let total_stats = stats("Total", 0, 1800, 0);
+
+    // Live `/detaildata` sends the channel names as plain strings.
+    let channel_set: Vec<Value> = [
+        "heartRate",
+        "speed",
+        "cadence",
+        "power",
+        "elevation",
+        "distance",
+    ]
+    .into_iter()
+    .map(|channel| json!(channel))
+    .collect();
+    let samples: Vec<Value> = (0..120u64)
+        .map(|index| {
+            let index_f = index as f64;
+            let seconds = index_f * 5.0;
+            let heart_rate = (140.0 + 15.0 * (seconds / 60.0).sin()).round();
+            let speed = round2(7.0 + 0.5 * (seconds / 45.0).sin());
+            let cadence = (86.0 + 5.0 * (seconds / 40.0).sin()).round();
+            let power = (250.0 + 20000.0 / (index_f * 5.0 + 1.0)).round();
+            let elevation = (100.0 + 10.0 * (seconds / 90.0).sin()).round();
+            let distance = round2(seconds * 6.5);
+            json!({
+                "evt": "",
+                "ms": index * 5000,
+                "values": [heart_rate, speed, cadence, power, elevation, distance]
+            })
+        })
+        .collect();
+
+    json!({
+        "workoutId": workout_id,
+        "boundingBox": Value::Null,
+        "fivePointSignature": Value::Null,
+        "lapsStats": laps,
+        "peakPowers": peak_powers,
+        "peakHeartRates": peak_heart_rates,
+        "peakSpeeds": peak_speeds,
+        "peakCadences": peak_cadences,
+        "totalStats": total_stats,
+        "sampleRate": 5,
+        "workoutSampleList": {
+            "channelSet": channel_set,
+            "isEventBased": false,
+            "samples": samples
+        }
+    })
+}
+
+fn is_mock_calendar_workout(state: &State, workout_id: u64) -> bool {
+    // Synthetic calendar rows use `day.num_days_from_ce() * 10 + 1`; uploaded
+    // workouts during this run live in `state.workouts`.
+    workout_id % 10 == 1
+        || state
+            .workouts
+            .lock()
+            .is_ok_and(|workouts| workouts.contains_key(&workout_id))
 }
 
 async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
@@ -597,8 +1298,7 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
                     "userId": 1,
                     "personId": 1,
                     "athletes": [
-                        {"athleteId": 1001, "firstName": "Test", "lastName": "Athlete"},
-                        {"athleteId": 1002, "firstName": "Second", "lastName": "Athlete"}
+                        {"athleteId": 1, "firstName": "Synthetic", "lastName": "Athlete"}
                     ]
                 }
             }),
@@ -619,7 +1319,7 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
                 200,
                 &json!({
                     "athleteId": athlete_id,
-                    "timeZone": "Europe/Madrid",
+                    "timeZone": "America/New_York",
                     "powerZones": [{
                         "workoutTypeId": 2,
                         "threshold": 250,
@@ -678,6 +1378,25 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
             .and_then(|offset| details.get((5001 + offset % 100).to_string()))
         {
             return json_response(200, found);
+        }
+        return json_response(404, &json!({"error": "not_found"}));
+    }
+
+    if req.method == "GET"
+        && let [
+            "fitness",
+            "v6",
+            "athletes",
+            _,
+            "workouts",
+            workout_id,
+            "detaildata",
+        ] = segments.as_slice()
+    {
+        if let Ok(workout_id) = workout_id.parse::<u64>()
+            && is_mock_calendar_workout(&state, workout_id)
+        {
+            return json_response(200, &synthetic_detaildata(workout_id));
         }
         return json_response(404, &json!({"error": "not_found"}));
     }

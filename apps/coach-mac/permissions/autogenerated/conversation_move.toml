@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-conversation-move"
+description = "Enables the conversation_move command without any pre-configured scope."
+commands.allow = ["conversation_move"]
+
+[[permission]]
+identifier = "deny-conversation-move"
+description = "Denies the conversation_move command without any pre-configured scope."
+commands.deny = ["conversation_move"]

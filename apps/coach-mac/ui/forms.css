@@ -1,0 +1,33 @@
+/* View-specific form styles (projects, scheduled). */
+
+.page-action-group {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+body:has(#projects-tab:not([hidden])) .projects-actions,
+body:has(#scheduled-tab:not([hidden])) .scheduled-actions {
+  display: inline-flex;
+}
+
+.view-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.view-notes p {
+  margin: 0;
+}
+
+.task-form-panel .schedule-preview,
+.task-form-panel .schedule-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.task-form-panel .hint {
+  margin: 0;
+}

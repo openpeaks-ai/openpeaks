@@ -1,0 +1,4078 @@
+/*
+ * OpenPeaksCharts — renders ResolvedVisual metric results as accessible inline SVG,
+ * stat cards or data tables. Null values are gaps and are never drawn as zero.
+ */
+(function () {
+  "use strict";
+
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var VIEWS = {
+    line: true,
+    bar: true,
+    stacked_bar: true,
+    area: true,
+    scatter: true,
+    stat: true,
+    table: true,
+  };
+  var NON_ADDITIVE = {
+    planned_duration: true,
+    completed_duration: true,
+    planned_distance: true,
+    completed_distance: true,
+  };
+  var METRIC_LABELS = {
+    planned_duration: "Planned duration",
+    completed_duration: "Completed duration",
+    planned_distance: "Planned distance",
+    completed_distance: "Completed distance",
+    planned_tss: "Planned TSS",
+    completed_tss: "Completed TSS",
+    planned_sessions: "Planned sessions",
+    completed_sessions: "Completed sessions",
+    duration_compliance: "Duration compliance",
+    fitness: "Fitness",
+    fatigue: "Fatigue",
+    form: "Form",
+  };
+  var UNIT_LABELS = {
+    seconds: "Duration (h:mm)",
+    meters: "Distance",
+    tss: "TSS",
+    sessions: "Sessions",
+    percent: "Percent (%)",
+  };
+  var SERIES_COLOR_COUNT = 6;
+  var SERIES_DASH_COUNT = 4;
+  var DISCIPLINE_LABELS = {
+    swim: true,
+    bike: true,
+    run: true,
+    brick: true,
+    strength: true,
+    other: true,
+    "day off": true,
+    day_off: true,
+  };
+  // Fixed metric palette for single-athlete multi-metric plots. Fitness, Fatigue,
+  // Form and compliance always keep the same colour and line style.
+  var METRIC_PALETTE = {
+    fitness: { color: 0, dash: 0 },
+    fatigue: { color: 1, dash: 1 },
+    form: { color: 2, dash: 2 },
+    duration_compliance: { color: 3, dash: 3 },
+    planned_tss: { color: 4, dash: 0 },
+    completed_tss: { color: 4, dash: 0 },
+    planned_duration: { color: 5, dash: 0 },
+    completed_duration: { color: 5, dash: 0 },
+    planned_distance: { color: 0, dash: 3 },
+    completed_distance: { color: 0, dash: 3 },
+    planned_sessions: { color: 1, dash: 1 },
+    completed_sessions: { color: 1, dash: 1 },
+  };
+  var BUCKET_WORDS = {
+    day: "Day",
+    week: "Week",
+    month: "Month",
+    total: "Total",
+  };
+  var cleanups = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  function make(tag, className, text) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) {
+      node.appendChild(document.createTextNode(String(text)));
+    }
+    return node;
+  }
+
+  function svg(tag, attrs) {
+    var node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        if (attrs[key] === undefined || attrs[key] === null) return;
+        node.setAttribute(key, String(attrs[key]));
+      });
+    }
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function isNum(value) {
+    return typeof value === "number" && isFinite(value);
+  }
+
+  function round2(value) {
+    return Math.round(value * 100) / 100;
+  }
+
+  function isDisciplineLabel(label, key) {
+    var lower = String(label === undefined || label === null ? "" : label).trim().toLowerCase();
+    if (DISCIPLINE_LABELS[lower]) return true;
+    var keyLower = String(key === undefined || key === null ? "" : key).trim().toLowerCase();
+    return Boolean(DISCIPLINE_LABELS[keyLower]);
+  }
+
+  function paletteEntry(colorIndex, dashIndex) {
+    var color = ((colorIndex % SERIES_COLOR_COUNT) + SERIES_COLOR_COUNT) % SERIES_COLOR_COUNT;
+    var dashClass =
+      dashIndex > 0 ? " chart-dash-" + (((dashIndex - 1) % SERIES_DASH_COUNT) + 1) : "";
+    return { colorClass: "chart-series-" + (color + 1), dashClass: dashClass };
+  }
+
+  function labelsInResolved(resolved) {
+    var out = [];
+    var seen = {};
+    var results =
+      resolved && Array.isArray(resolved.results)
+        ? resolved.results.filter(function (result) {
+            return result && typeof result === "object";
+          })
+        : [];
+    results.forEach(function (result) {
+      var list = Array.isArray(result.series) ? result.series : [];
+      list.forEach(function (series, index) {
+        if (!series || typeof series !== "object") return;
+        var key =
+          series.key !== null && series.key !== undefined ? String(series.key) : "series-" + index;
+        var label =
+          series.label !== null && series.label !== undefined && series.label !== ""
+            ? String(series.label)
+            : key;
+        if (seen[label]) return;
+        seen[label] = true;
+        out.push({ key: key, label: label, discipline: isDisciplineLabel(label, key) });
+      });
+    });
+    return out;
+  }
+
+  function createColorMap(resolvedList) {
+    var list = Array.isArray(resolvedList) ? resolvedList : [resolvedList];
+    var panels = [];
+    var order = [];
+    var byLabel = {};
+    list.forEach(function (resolved) {
+      if (!resolved || typeof resolved !== "object") return;
+      var labels = labelsInResolved(resolved);
+      if (isDataVisual(resolved)) {
+        var seenLabel = {};
+        labels.forEach(function (item) {
+          seenLabel[item.label] = true;
+        });
+        dataLabelsInResolved(resolved).forEach(function (item) {
+          if (!seenLabel[item.label]) {
+            seenLabel[item.label] = true;
+            labels.push(item);
+          }
+        });
+      }
+      if (!labels.length) return;
+      var panel = {};
+      var panelIndex = panels.length;
+      labels.forEach(function (item) {
+        panel[item.label] = true;
+        var info = byLabel[item.label];
+        if (!info) {
+          info = byLabel[item.label] = {
+            label: item.label,
+            discipline: item.discipline,
+            panels: [],
+          };
+          order.push(info);
+        } else if (!item.discipline) {
+          info.discipline = false;
+        }
+        if (info.panels.indexOf(panelIndex) === -1) info.panels.push(panelIndex);
+      });
+      panels.push(panel);
+    });
+
+    var athletes = order.filter(function (item) {
+      return !item.discipline;
+    });
+    var disciplines = order.filter(function (item) {
+      return item.discipline;
+    });
+    var ordered = athletes.concat(disciplines);
+    var map = {};
+    ordered.forEach(function (info, index) {
+      var baseColor = index % SERIES_COLOR_COUNT;
+      var baseDash = Math.floor(index / SERIES_COLOR_COUNT);
+      var forbidden = {};
+      var usedDashes = {};
+      info.panels.forEach(function (panelIndex) {
+        var panel = panels[panelIndex];
+        Object.keys(panel).forEach(function (label) {
+          if (label === info.label) return;
+          var other = map[label];
+          if (!other) return;
+          forbidden[other.colorIndex] = true;
+          if (!usedDashes[other.colorIndex]) usedDashes[other.colorIndex] = {};
+          usedDashes[other.colorIndex][other.dashIndex] = true;
+        });
+      });
+      var colorIndex = baseColor;
+      if (forbidden[colorIndex]) {
+        for (var k = 1; k < SERIES_COLOR_COUNT; k++) {
+          var candidate = (baseColor + k) % SERIES_COLOR_COUNT;
+          if (!forbidden[candidate]) {
+            colorIndex = candidate;
+            break;
+          }
+        }
+      }
+      var dashIndex = baseDash;
+      if (forbidden[colorIndex]) {
+        var used = usedDashes[colorIndex] || {};
+        while (used[dashIndex]) dashIndex++;
+      }
+      var classes = paletteEntry(colorIndex, dashIndex);
+      map[info.label] = {
+        colorIndex: colorIndex,
+        dashIndex: dashIndex,
+        colorClass: classes.colorClass,
+        dashClass: classes.dashClass,
+      };
+    });
+    return map;
+  }
+
+  function applyPalette(seriesList, palette) {
+    seriesList.forEach(function (item, index) {
+      var entry = palette && palette[item.colorKey];
+      if (!entry) {
+        entry = paletteEntry(index % SERIES_COLOR_COUNT, Math.floor(index / SERIES_COLOR_COUNT));
+      }
+      item.athleteColorClass = entry.colorClass;
+      item.athleteDashClass = entry.dashClass || "";
+      item.colorClass = entry.colorClass;
+      item.dashClass = entry.dashClass || "";
+    });
+  }
+
+  function metricPaletteEntry(metric) {
+    var key = String(metric === undefined || metric === null ? "" : metric);
+    if (Object.prototype.hasOwnProperty.call(METRIC_PALETTE, key)) return METRIC_PALETTE[key];
+    var hash = 5381;
+    for (var i = 0; i < key.length; i++) {
+      hash = (hash * 33) ^ key.charCodeAt(i);
+    }
+    hash = Math.abs(hash | 0);
+    return { color: hash % SERIES_COLOR_COUNT, dash: hash % SERIES_DASH_COUNT };
+  }
+
+  function prepareSeriesStyles(seriesList) {
+    var labels = [];
+    (seriesList || []).forEach(function (item) {
+      var key = item.originalLabel || item.label;
+      if (labels.indexOf(key) === -1) labels.push(key);
+    });
+    var singleAthlete = labels.length === 1;
+    (seriesList || []).forEach(function (item) {
+      if (item.nature === "planned" || item.nature === "completed") {
+        item.colorClass = item.athleteColorClass || item.colorClass;
+        item.dashClass = item.athleteDashClass || "";
+        return;
+      }
+      var mp = metricPaletteEntry(item.metric);
+      var dashClass = mp.dash > 0 ? " chart-dash-" + mp.dash : "";
+      if (singleAthlete) {
+        item.colorClass = "chart-series-" + (mp.color + 1);
+      } else {
+        item.colorClass = item.athleteColorClass || item.colorClass;
+      }
+      item.dashClass = dashClass;
+    });
+  }
+
+  function styleTokenFor(item) {
+    return item.nature === "planned" ? "outline" : "fill";
+  }
+
+  function resolvePlotCollisions(groupSeries) {
+    var used = {};
+    var plannedOrCompleted = [];
+    // Fixed metric colours/styles are reserved first so athlete colours adapt to them.
+    (groupSeries || []).forEach(function (item) {
+      if (item.nature === "planned" || item.nature === "completed") {
+        plannedOrCompleted.push(item);
+        return;
+      }
+      var key = item.colorClass + "|" + (item.dashClass || "") + "|" + styleTokenFor(item);
+      if (!used[key]) {
+        used[key] = true;
+        return;
+      }
+      for (var d = 0; d < SERIES_DASH_COUNT; d++) {
+        var dashClass = d === 0 ? "" : " chart-dash-" + (d + 1);
+        var dashKey = item.colorClass + "|" + dashClass + "|" + styleTokenFor(item);
+        if (!used[dashKey]) {
+          item.dashClass = dashClass;
+          used[dashKey] = true;
+          return;
+        }
+      }
+      used[key] = true;
+    });
+    plannedOrCompleted.forEach(function (item) {
+      var key = item.colorClass + "|" + (item.dashClass || "") + "|" + styleTokenFor(item);
+      if (!used[key]) {
+        used[key] = true;
+        return;
+      }
+      for (var c = 1; c <= SERIES_COLOR_COUNT; c++) {
+        var colorClass = "chart-series-" + c;
+        var colorKey = colorClass + "|" + (item.dashClass || "") + "|" + styleTokenFor(item);
+        if (!used[colorKey]) {
+          item.colorClass = colorClass;
+          used[colorKey] = true;
+          return;
+        }
+      }
+      for (var d = 0; d < SERIES_DASH_COUNT; d++) {
+        var dashClass = d === 0 ? "" : " chart-dash-" + (d + 1);
+        var dashKey = item.colorClass + "|" + dashClass + "|" + styleTokenFor(item);
+        if (!used[dashKey]) {
+          item.dashClass = dashClass;
+          used[dashKey] = true;
+          return;
+        }
+      }
+      used[key] = true;
+    });
+  }
+
+  function clusterBarSeries(seriesList) {
+    var clusters = [];
+    var byLabel = {};
+    (seriesList || []).forEach(function (item) {
+      var key = item.originalLabel || item.label;
+      if (!byLabel[key]) {
+        byLabel[key] = { key: key, items: [] };
+        clusters.push(byLabel[key]);
+      }
+      byLabel[key].items.push(item);
+    });
+    var rank = { planned: 0, completed: 1, other: 2 };
+    clusters.forEach(function (cluster) {
+      cluster.items.sort(function (a, b) {
+        var ra = Object.prototype.hasOwnProperty.call(rank, a.nature) ? rank[a.nature] : 2;
+        var rb = Object.prototype.hasOwnProperty.call(rank, b.nature) ? rank[b.nature] : 2;
+        return ra - rb;
+      });
+    });
+    return clusters;
+  }
+
+  function fmtValue(value, unit) {
+    if (!isNum(value)) return "—";
+    var v = value;
+    switch (unit) {
+      case "seconds": {
+        var sign = v < 0 ? "-" : "";
+        var totalMin = Math.round(Math.abs(v) / 60);
+        var h = Math.floor(totalMin / 60);
+        var m = totalMin % 60;
+        return sign + h + ":" + (m < 10 ? "0" + m : String(m));
+      }
+      case "meters": {
+        if (Math.abs(v) >= 1000) return (v / 1000).toFixed(2) + " km";
+        return Math.round(v) + " m";
+      }
+      case "tss":
+        return String(Math.round(v));
+      case "sessions":
+        return String(Math.round(v));
+      case "percent":
+        return v.toFixed(1) + "%";
+      default:
+        return String(Math.round(v * 100) / 100);
+    }
+  }
+
+  function fmtDisplay(value, unit) {
+    if (!isNum(value)) return "no data";
+    var v = value;
+    switch (unit) {
+      case "seconds": {
+        var sign = v < 0 ? "-" : "";
+        var totalMin = Math.round(Math.abs(v) / 60);
+        var h = Math.floor(totalMin / 60);
+        var m = totalMin % 60;
+        if (h > 0 && m > 0) return sign + h + "h " + m + "m";
+        if (h > 0) return sign + h + "h";
+        return sign + m + "m";
+      }
+      case "tss":
+        return String(Math.round(v));
+      case "meters":
+        if (Math.abs(v) >= 1000) return (v / 1000).toFixed(2) + " km";
+        return Math.round(v) + " m";
+      case "sessions":
+        return String(Math.round(v));
+      case "percent":
+        return v.toFixed(1) + "%";
+      default:
+        return String(Math.round(v * 100) / 100);
+    }
+  }
+
+  function metricLabel(metric) {
+    if (!metric) return "";
+    if (METRIC_LABELS[metric]) return METRIC_LABELS[metric];
+    var text = String(metric).replace(/_/g, " ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function unitLabel(unit) {
+    if (!unit) return "Value";
+    if (UNIT_LABELS[unit]) return UNIT_LABELS[unit];
+    return String(unit);
+  }
+
+  function bucketWord(bucket) {
+    if (bucket && BUCKET_WORDS[bucket]) return BUCKET_WORDS[bucket];
+    return "Day";
+  }
+
+  function bucketPlural(bucket) {
+    if (bucket === "week") return "weeks";
+    if (bucket === "month") return "months";
+    if (bucket === "total") return "totals";
+    return "days";
+  }
+
+  function parseIso(value) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value === undefined || value === null ? "" : value));
+    if (!match) return null;
+    return { y: parseInt(match[1], 10), m: parseInt(match[2], 10), d: parseInt(match[3], 10) };
+  }
+
+  function sameDay(a, b) {
+    return a && b && a.y === b.y && a.m === b.m && a.d === b.d;
+  }
+
+  function dayStamp(parts) {
+    return Date.UTC(parts.y, parts.m - 1, parts.d);
+  }
+
+  function mondayStamp(parts) {
+    var date = new Date(dayStamp(parts));
+    var day = date.getUTCDay();
+    var offset = (day + 6) % 7;
+    return dayStamp(parts) - offset * 86400000;
+  }
+
+  function formatBucket(start, bucket) {
+    var parts = parseIso(start);
+    if (!parts) return String(start === undefined || start === null ? "" : start);
+    if (bucket === "month") return MONTHS[parts.m - 1] + " " + parts.y;
+    if (bucket === "total") return "Total";
+    if (bucket === "week") return "Week of " + MONTHS[parts.m - 1] + " " + parts.d;
+    return MONTHS[parts.m - 1] + " " + parts.d;
+  }
+
+  function formatTick(start, bucket) {
+    var parts = parseIso(start);
+    if (!parts) return String(start === undefined || start === null ? "" : start);
+    if (bucket === "month") return MONTHS[parts.m - 1] + " " + parts.y;
+    if (bucket === "total") return "Total";
+    return MONTHS[parts.m - 1] + " " + parts.d;
+  }
+
+  function formatDateRange(start, end) {
+    var s = parseIso(start);
+    var e = parseIso(end);
+    if (!s && !e) return "";
+    if (!s) return MONTHS[e.m - 1] + " " + e.d + ", " + e.y;
+    if (!e) return MONTHS[s.m - 1] + " " + s.d + ", " + s.y;
+    if (sameDay(s, e)) return MONTHS[s.m - 1] + " " + s.d + ", " + s.y;
+    if (s.y === e.y) {
+      return MONTHS[s.m - 1] + " " + s.d + " – " + MONTHS[e.m - 1] + " " + e.d + ", " + s.y;
+    }
+    return (
+      MONTHS[s.m - 1] + " " + s.d + ", " + s.y +
+      " – " + MONTHS[e.m - 1] + " " + e.d + ", " + e.y
+    );
+  }
+
+  function seriesGroupKey(series) {
+    return String(series && series.metric ? series.metric : "") + "|" + String(series && series.unit ? series.unit : "");
+  }
+
+  function seriesNature(metric) {
+    if (!metric) return "other";
+    if (/^planned_/.test(String(metric))) return "planned";
+    if (/^completed_/.test(String(metric))) return "completed";
+    return "other";
+  }
+
+  function emptyMessageForNature(nature) {
+    if (nature === "planned") return "No planned data in this range";
+    if (nature === "completed") return "No completed data in this range";
+    return "No data in this range";
+  }
+
+  function withinRange(date, series) {
+    if (!series) return true;
+    if (typeof series.start === "string" && date < series.start) return false;
+    if (typeof series.end === "string" && date > series.end) return false;
+    return true;
+  }
+
+  function isCurrentBucket(date, bucket, series) {
+    if (!series || !series.today) return false;
+    var today = parseIso(series.today);
+    var start = parseIso(date);
+    if (!today || !start) return false;
+    if (bucket === "day") return sameDay(start, today);
+    if (bucket === "week") return mondayStamp(start) === mondayStamp(today);
+    if (bucket === "month") return start.y === today.y && start.m === today.m;
+    if (bucket === "total") {
+      var rangeStart = parseIso(series.start);
+      var rangeEnd = parseIso(series.end);
+      return Boolean(rangeStart && rangeEnd && dayStamp(today) >= dayStamp(rangeStart) && dayStamp(today) <= dayStamp(rangeEnd));
+    }
+    return false;
+  }
+
+  function inProgressNote(bucket) {
+    if (bucket === "day") return "Day in progress";
+    if (bucket === "week") return "Week in progress";
+    if (bucket === "month") return "Month in progress";
+    if (bucket === "total") return "Total in progress";
+    return "";
+  }
+
+  function pointMap(points) {
+    var map = {};
+    (Array.isArray(points) ? points : []).forEach(function (point) {
+      if (point && typeof point.start === "string") map[point.start] = point;
+    });
+    return map;
+  }
+
+  function collectSeries(resolved) {
+    var results = Array.isArray(resolved.results)
+      ? resolved.results.filter(function (r) {
+          return r && typeof r === "object";
+        })
+      : [];
+    var raw = [];
+    results.forEach(function (res, ri) {
+      var list = Array.isArray(res.series) ? res.series : [];
+      list.forEach(function (series, si) {
+        if (!series || typeof series !== "object") return;
+        var key = series.key !== null && series.key !== undefined ? String(series.key) : "series-" + si;
+        var originalLabel =
+          series.label !== null && series.label !== undefined && series.label !== ""
+            ? String(series.label)
+            : key;
+        var points = Array.isArray(series.points)
+          ? series.points.filter(function (point) {
+              return point && typeof point === "object" && typeof point.start === "string";
+            })
+          : [];
+        raw.push({
+          key: key,
+          label: originalLabel,
+          originalLabel: originalLabel,
+          points: points,
+          metric: res.metric,
+          unit: res.unit,
+          bucket: typeof res.bucket === "string" ? res.bucket : "day",
+          start: typeof res.start === "string" ? res.start : null,
+          end: typeof res.end === "string" ? res.end : null,
+          today: typeof res.today === "string" ? res.today : null,
+          resultIndex: ri,
+          nature: seriesNature(res.metric),
+          colorKey: originalLabel || key,
+        });
+      });
+    });
+
+    var labelCounts = {};
+    var labelSeen = {};
+    raw.forEach(function (series) {
+      var groupKey = seriesGroupKey(series);
+      if (!labelCounts[groupKey]) labelCounts[groupKey] = {};
+      labelCounts[groupKey][series.label] = (labelCounts[groupKey][series.label] || 0) + 1;
+    });
+    raw.forEach(function (series) {
+      var groupKey = seriesGroupKey(series);
+      if (labelCounts[groupKey][series.label] > 1) {
+        var seenKey = groupKey + "\u0000" + series.label;
+        labelSeen[seenKey] = (labelSeen[seenKey] || 0) + 1;
+        if (labelSeen[seenKey] > 1) series.label = series.label + " (" + labelSeen[seenKey] + ")";
+      }
+    });
+
+    raw.forEach(function (series) {
+      series.map = pointMap(series.points);
+    });
+    return { results: results, series: raw };
+  }
+
+  function hasValues(series) {
+    if (!series || !Array.isArray(series.points)) return false;
+    for (var i = 0; i < series.points.length; i++) {
+      if (series.points[i] && isNum(series.points[i].value)) return true;
+    }
+    return false;
+  }
+
+  function collectDates(seriesList) {
+    var set = {};
+    seriesList.forEach(function (series) {
+      series.points.forEach(function (point) {
+        set[point.start] = true;
+      });
+    });
+    return Object.keys(set).sort();
+  }
+
+  function normalizeView(view) {
+    return typeof view === "string" && VIEWS[view] ? view : "table";
+  }
+
+  function niceStep(range, target) {
+    if (!(range > 0)) return 1;
+    var raw = range / Math.max(1, target);
+    var mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    var norm = raw / mag;
+    var pick = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+    return pick * mag;
+  }
+
+  function niceStepForUnit(range, target, unit) {
+    if (unit === "seconds") {
+      var raw = range / Math.max(1, target);
+      var steps = [
+        60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600,
+        28800, 43200, 86400, 172800, 259200, 604800, 1209600, 2592000,
+      ];
+      for (var i = 0; i < steps.length; i++) {
+        if (steps[i] >= raw) return steps[i];
+      }
+    }
+    return niceStep(range, target);
+  }
+
+  function niceDomain(minValue, maxValue, includeZero, unit) {
+    var minV = isNum(minValue) ? minValue : 0;
+    var maxV = isNum(maxValue) ? maxValue : 1;
+    if (maxV < minV) {
+      var tmp = minV;
+      minV = maxV;
+      maxV = tmp;
+    }
+    if (includeZero) {
+      minV = Math.min(minV, 0);
+      maxV = Math.max(maxV, 0);
+    }
+    if (minV === maxV) {
+      var extra = Math.abs(minV) > 0 ? Math.abs(minV) * 0.2 : 1;
+      if (includeZero) {
+        if (minV >= 0) {
+          minV = 0;
+          maxV += extra;
+        } else {
+          maxV = 0;
+          minV -= extra;
+        }
+      } else {
+        minV -= extra;
+        maxV += extra;
+      }
+    }
+    var target = 4;
+    var step = niceStepForUnit(maxV - minV, target, unit);
+    var min = Math.floor(minV / step) * step;
+    var max = Math.ceil(maxV / step) * step;
+    while (Math.round((max - min) / step) > 8) {
+      target += 1;
+      step = niceStepForUnit(maxV - minV, target, unit);
+      min = Math.floor(minV / step) * step;
+      max = Math.ceil(maxV / step) * step;
+    }
+    var ticks = [];
+    var count = Math.max(1, Math.round((max - min) / step));
+    for (var i = 0; i <= count; i++) {
+      var value = min + i * step;
+      if (Math.abs(value) < step * 1e-9) value = 0;
+      ticks.push(value);
+    }
+    return { min: min, max: max, ticks: ticks };
+  }
+
+  function createPlot(W, options) {
+    var opts = options || {};
+    var H = opts.height || 240;
+    var margin = {
+      left: 68,
+      right: 14,
+      top: 14,
+      bottom: opts.bottom !== undefined ? opts.bottom : 30,
+    };
+    var node = svg("svg", {
+      viewBox: "0 0 " + W + " " + H,
+      width: W,
+      height: H,
+      class: "chart-svg",
+      role: "img",
+      "aria-label": opts.label || "Chart",
+      focusable: "false",
+    });
+    return {
+      svg: node,
+      W: W,
+      H: H,
+      left: margin.left,
+      top: margin.top,
+      w: Math.max(10, W - margin.left - margin.right),
+      h: Math.max(10, H - margin.top - margin.bottom),
+    };
+  }
+
+  function measureWidth(host, fig, fallback) {
+    var raw = host && host.clientWidth ? host.clientWidth : 0;
+    if (!raw && fig && fig.clientWidth) raw = fig.clientWidth - 30;
+    var width = Math.round(raw || 0);
+    if (width > 0) return width;
+    return fallback || 320;
+  }
+
+  function yPos(plot, domain, value) {
+    var span = domain.max - domain.min || 1;
+    return plot.top + plot.h - ((value - domain.min) / span) * plot.h;
+  }
+
+  function zeroBaseline(plot, domain) {
+    if (domain.min <= 0 && domain.max >= 0) return yPos(plot, domain, 0);
+    return domain.min > 0 ? plot.top + plot.h : plot.top;
+  }
+
+  function xScale(plot, domain, value) {
+    var span = domain.max - domain.min || 1;
+    return plot.left + ((value - domain.min) / span) * plot.w;
+  }
+
+  function lineX(plot, index, count) {
+    if (count <= 1) return plot.left + plot.w / 2;
+    return plot.left + (index / (count - 1)) * plot.w;
+  }
+
+  function xTickIndices(count, maxLabels, currentIndex) {
+    if (count <= 0) return [];
+    if (count <= maxLabels) {
+      var all = [];
+      for (var j = 0; j < count; j++) all.push(j);
+      return all;
+    }
+    var minGap = Math.max(1, Math.ceil((count - 1) / Math.max(1, maxLabels - 1)));
+    var out = [0];
+    var current =
+      typeof currentIndex === "number" && currentIndex > 0 && currentIndex < count
+        ? currentIndex
+        : -1;
+    if (current > 0) out.push(current);
+    var last = count - 1;
+    for (var i = 1; i < count; i += minGap) {
+      var near = false;
+      for (var k = 0; k < out.length; k++) {
+        if (Math.abs(out[k] - i) < minGap) {
+          near = true;
+          break;
+        }
+      }
+      if (!near) out.push(i);
+    }
+    if (last !== current) {
+      var lastNear = false;
+      for (var m = 0; m < out.length; m++) {
+        if (Math.abs(out[m] - last) < minGap) {
+          lastNear = true;
+          break;
+        }
+      }
+      if (!lastNear) out.push(last);
+    }
+    out.sort(function (a, b) {
+      return a - b;
+    });
+    return out;
+  }
+
+  function xTickLimit(width, bucket) {
+    var perLabel = bucket === "month" ? 86 : 52;
+    return Math.max(2, Math.floor(width / perLabel));
+  }
+
+  function currentBucketIndex(dates, bucket, seriesList) {
+    for (var i = 0; i < dates.length; i++) {
+      for (var j = 0; j < seriesList.length; j++) {
+        if (isCurrentBucket(dates[i], bucket, seriesList[j])) return i;
+      }
+    }
+    return -1;
+  }
+
+  function drawYAxis(group, plot, domain, unit) {
+    domain.ticks.forEach(function (tick) {
+      var y = round2(yPos(plot, domain, tick));
+      group.appendChild(
+        svg("line", {
+          x1: plot.left,
+          y1: y,
+          x2: plot.left + plot.w,
+          y2: y,
+          class: "chart-grid-line",
+        })
+      );
+      var label = svg("text", {
+        x: plot.left - 8,
+        y: round2(y + 4),
+        "text-anchor": "end",
+        class: "chart-axis-text",
+      });
+      label.textContent = fmtValue(tick, unit);
+      group.appendChild(label);
+    });
+    group.appendChild(
+      svg("line", {
+        x1: plot.left,
+        y1: plot.top,
+        x2: plot.left,
+        y2: plot.top + plot.h,
+        class: "chart-axis-line",
+      })
+    );
+    group.appendChild(
+      svg("line", {
+        x1: plot.left,
+        y1: plot.top + plot.h,
+        x2: plot.left + plot.w,
+        y2: plot.top + plot.h,
+        class: "chart-axis-line",
+      })
+    );
+  }
+
+  function xAnchor(x, plot, pad) {
+    var margin = pad || 40;
+    if (x > plot.left + plot.w - margin) return "end";
+    if (x < plot.left + margin) return "start";
+    return "middle";
+  }
+
+  function drawXAxis(group, plot, entries) {
+    entries.forEach(function (entry) {
+      var label = svg("text", {
+        x: round2(entry.x),
+        y: plot.top + plot.h + 18,
+        "text-anchor": xAnchor(entry.x, plot, 44),
+        class: "chart-axis-text",
+      });
+      label.textContent = entry.label;
+      group.appendChild(label);
+    });
+  }
+
+  function addLegend(fig, entries) {
+    if (!Array.isArray(entries) || !entries.length) return;
+    var legend = make("div", "chart-legend");
+    entries.forEach(function (entry, index) {
+      var item = make("span", "chart-legend-item");
+      var colorClass = entry.colorClass || "chart-series-" + ((index % 6) + 1);
+      var dashClass = entry.dashClass || "";
+      if (entry.swatchClass) {
+        item.appendChild(make("span", "chart-swatch " + entry.swatchClass));
+      } else if (entry.shape === "line") {
+        var lineSwatch = svg("svg", {
+          class: "chart-swatch chart-swatch-line " + colorClass + dashClass,
+          viewBox: "0 0 20 8",
+          width: "20",
+          height: "8",
+          "aria-hidden": "true",
+          focusable: "false",
+        });
+        lineSwatch.appendChild(
+          svg("line", {
+            x1: "1",
+            y1: "4",
+            x2: "19",
+            y2: "4",
+            class: "chart-line",
+          })
+        );
+        item.appendChild(lineSwatch);
+      } else {
+        var swatchClass =
+          "chart-swatch " + colorClass + dashClass + (entry.planned ? " chart-swatch-planned" : "");
+        item.appendChild(make("span", swatchClass));
+      }
+      item.appendChild(document.createTextNode(entry.label));
+      legend.appendChild(item);
+    });
+    fig.appendChild(legend);
+  }
+
+  function addNotes(fig, notes) {
+    var unique = [];
+    (Array.isArray(notes) ? notes : []).forEach(function (note) {
+      if (typeof note === "string" && note.trim() && unique.indexOf(note) === -1) {
+        unique.push(note);
+      }
+    });
+    if (!unique.length) return;
+    var box = make("div", "chart-notes");
+    unique.forEach(function (note) {
+      box.appendChild(make("div", "chart-note", note));
+    });
+    fig.appendChild(box);
+  }
+
+  function buildDataTable(columns, rows, bucket) {
+    var table = make("table", "chart-data-table");
+    var thead = document.createElement("thead");
+    var headRow = document.createElement("tr");
+    var headLabels = [bucketWord(bucket)].concat(
+      columns.map(function (column) {
+        return typeof column === "string" ? column : column.label;
+      })
+    );
+    headLabels.forEach(function (label) {
+      var th = make("th", null, label);
+      th.scope = "col";
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    var tbody = document.createElement("tbody");
+    rows.forEach(function (row) {
+      var tr = document.createElement("tr");
+      var th = make("th", null, row.label);
+      th.scope = "row";
+      tr.appendChild(th);
+      row.cells.forEach(function (cell) {
+        tr.appendChild(make("td", null, cell));
+      });
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    return table;
+  }
+
+  function makeDataWrap(columns, rows, bucket) {
+    var wrapper = make("div", "chart-data");
+    wrapper.appendChild(buildDataTable(columns, rows, bucket));
+    return wrapper;
+  }
+
+  function categoricalTableWrap(series, dates, bucket) {
+    var columns = series.map(function (item) {
+      return item.label;
+    });
+    var rows = dates.map(function (date) {
+      return {
+        label: formatTick(date, bucket),
+        cells: series.map(function (item) {
+          var point = item.map[date];
+          return fmtValue(point && isNum(point.value) ? point.value : null, item.unit);
+        }),
+      };
+    });
+    return makeDataWrap(columns, rows, bucket);
+  }
+
+  function panelTitleFor(group) {
+    if (!group) return "";
+    if (group.metric) return metricLabel(group.metric);
+    return unitLabel(group.unit);
+  }
+
+  function groupedTableWrap(groups, dates, bucket) {
+    if (!groups || groups.length <= 1) {
+      return groups && groups.length ? categoricalTableWrap(groups[0].series, dates, bucket) : null;
+    }
+    var wrapper = make("div", "chart-data");
+    groups.forEach(function (group) {
+      var panel = make("div", "chart-data-panel");
+      panel.appendChild(make("div", "chart-data-title", panelTitleFor(group)));
+      var columns = group.series.map(function (item) {
+        return item.label;
+      });
+      var rows = dates.map(function (date) {
+        return {
+          label: formatTick(date, bucket),
+          cells: group.series.map(function (item) {
+            var point = item.map[date];
+            return fmtValue(point && isNum(point.value) ? point.value : null, item.unit);
+          }),
+        };
+      });
+      panel.appendChild(buildDataTable(columns, rows, bucket));
+      wrapper.appendChild(panel);
+    });
+    return wrapper;
+  }
+
+  function legendFromSeries(seriesList, options) {
+    var opts = options || {};
+    var out = [];
+    var seen = {};
+    (seriesList || []).forEach(function (item) {
+      var label = item.plotLabel || item.label;
+      var key = label + "|" + item.colorClass + (item.dashClass || "");
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({
+        label: label,
+        colorClass: item.colorClass,
+        dashClass: item.dashClass || "",
+        planned: opts.neutralSwatches ? false : item.nature === "planned",
+        shape: opts.shape || "",
+      });
+    });
+    return out;
+  }
+
+  function figureLegend(seriesList, shape) {
+    var styleEntries = styleLegendEntries(seriesList);
+    var entries = legendFromSeries(seriesList, {
+      neutralSwatches: styleEntries.length > 0,
+      shape: shape,
+    });
+    return entries.concat(styleEntries);
+  }
+
+  function finishFigure(fig, state, info) {
+    var data = info || {};
+    addLegend(fig, data.legend);
+    addNotes(fig, data.notes);
+    if (data.dataWrap) {
+      var toolbar = make("div", "chart-toolbar");
+      var toggle = make("button", "chart-toggle", state.tableOpen ? "Hide data" : "Show data");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", state.tableOpen ? "true" : "false");
+      data.dataWrap.hidden = !state.tableOpen;
+      toggle.addEventListener("click", function () {
+        state.tableOpen = !state.tableOpen;
+        data.dataWrap.hidden = !state.tableOpen;
+        toggle.setAttribute("aria-expanded", state.tableOpen ? "true" : "false");
+        toggle.textContent = state.tableOpen ? "Hide data" : "Show data";
+        if (typeof state.onTableToggle === "function") state.onTableToggle(state.tableOpen);
+      });
+      toolbar.appendChild(toggle);
+      fig.appendChild(toolbar);
+      fig.appendChild(data.dataWrap);
+    }
+  }
+
+  function groupByMetric(seriesList) {
+    var groups = [];
+    var byKey = {};
+    seriesList.forEach(function (item) {
+      var unit = item.unit || "";
+      var metric = item.metric || "";
+      var key = metric + "|" + unit;
+      if (!byKey[key]) {
+        byKey[key] = { key: key, metric: metric, unit: unit, series: [] };
+        groups.push(byKey[key]);
+      }
+      byKey[key].series.push(item);
+    });
+    return groups;
+  }
+
+  function groupByUnit(seriesList) {
+    var groups = [];
+    var byUnit = {};
+    seriesList.forEach(function (item) {
+      var unit = item.unit || "";
+      if (!byUnit[unit]) {
+        byUnit[unit] = { unit: unit, series: [] };
+        groups.push(byUnit[unit]);
+      }
+      byUnit[unit].series.push(item);
+    });
+    return groups;
+  }
+
+  function preparePlotLabels(groupSeries) {
+    var metrics = [];
+    groupSeries.forEach(function (item) {
+      if (item.metric && metrics.indexOf(item.metric) === -1) metrics.push(item.metric);
+    });
+    var multi = metrics.length > 1;
+    var hasPlanned = groupSeries.some(function (item) {
+      return item.nature === "planned";
+    });
+    var hasCompleted = groupSeries.some(function (item) {
+      return item.nature === "completed";
+    });
+    var mixedPlannedCompleted = hasPlanned && hasCompleted;
+    groupSeries.forEach(function (item) {
+      if (!multi) {
+        item.plotLabel = item.label;
+        return;
+      }
+      var keepAthleteOnly =
+        mixedPlannedCompleted && (item.nature === "planned" || item.nature === "completed");
+      if (keepAthleteOnly) {
+        item.plotLabel = item.label;
+      } else {
+        var prefix = metricLabel(item.metric);
+        item.plotLabel = prefix && prefix !== item.label ? prefix + " · " + item.label : item.label;
+      }
+    });
+  }
+
+  function metricCount(seriesList) {
+    var metrics = [];
+    (seriesList || []).forEach(function (item) {
+      if (item.metric && metrics.indexOf(item.metric) === -1) metrics.push(item.metric);
+    });
+    return metrics.length;
+  }
+
+  function styleLegendEntries(seriesList) {
+    if (metricCount(seriesList) <= 1) return [];
+    var hasPlanned = false;
+    var hasCompleted = false;
+    (seriesList || []).forEach(function (item) {
+      if (item.nature === "planned") hasPlanned = true;
+      if (item.nature === "completed") hasCompleted = true;
+    });
+    var out = [];
+    if (hasPlanned) {
+      out.push({
+        label: "Planned",
+        swatchClass: "chart-swatch-meaning chart-swatch-planned",
+      });
+    }
+    if (hasCompleted) {
+      out.push({ label: "Completed", swatchClass: "chart-swatch-meaning" });
+    }
+    return out;
+  }
+
+  function subtitleParts(results, seriesForWho) {
+    var parts = [];
+    var who = [];
+    (seriesForWho || []).forEach(function (series) {
+      var label = series.originalLabel || series.label;
+      if (label && who.indexOf(label) === -1) who.push(label);
+    });
+    if (who.length) parts.push(who.join(", "));
+
+    var metrics = [];
+    (results || []).forEach(function (result) {
+      var label = metricLabel(result.metric);
+      if (label && metrics.indexOf(label) === -1) metrics.push(label);
+    });
+    if (metrics.length) parts.push(metrics.join(", "));
+
+    var start = null;
+    var end = null;
+    (results || []).forEach(function (result) {
+      if (typeof result.start === "string" && (!start || result.start < start)) start = result.start;
+      if (typeof result.end === "string" && (!end || result.end > end)) end = result.end;
+    });
+    if (start || end) {
+      var range = formatDateRange(start, end);
+      if (range) parts.push(range);
+    }
+    return parts;
+  }
+
+  function createHoverHandle(opts) {
+    var wrapper = opts.wrapper;
+    var plot = opts.plot;
+    var W = opts.W;
+    var H = opts.H;
+    var tooltip = make("div", "chart-tooltip");
+    tooltip.hidden = true;
+    tooltip.setAttribute("aria-hidden", "true");
+    wrapper.appendChild(tooltip);
+    var guide = svg("line", {
+      x1: 0,
+      y1: plot.top,
+      x2: 0,
+      y2: plot.top + plot.h,
+      class: "chart-hover-line",
+      visibility: "hidden",
+    });
+    opts.overlay.appendChild(guide);
+
+    function fillTooltip(index) {
+      clear(tooltip);
+      var date = opts.dates[index];
+      tooltip.appendChild(make("div", "chart-tooltip-date", formatBucket(date, opts.bucket)));
+      var any = false;
+      opts.series.forEach(function (series) {
+        var point = series.map[date];
+        var hasVal = point && isNum(point.value);
+        if (!hasVal && !withinRange(date, series)) return;
+        var row = make("div", "chart-tooltip-row");
+        var swatchClass =
+          "chart-swatch " +
+          series.colorClass +
+          (series.dashClass || "") +
+          (series.nature === "planned" ? " chart-swatch-planned" : "");
+        row.appendChild(make("span", swatchClass));
+        row.appendChild(make("span", "chart-tooltip-label", series.plotLabel || series.label));
+        row.appendChild(
+          make("span", "chart-tooltip-value", hasVal ? fmtDisplay(point.value, series.unit) : "no data")
+        );
+        tooltip.appendChild(row);
+        any = true;
+      });
+      if (!any) tooltip.appendChild(make("div", "chart-tooltip-row", "No data"));
+    }
+
+    var handle = {
+      dates: opts.dates,
+      bucket: opts.bucket,
+      series: opts.series,
+      mode: opts.mode,
+      band: opts.band || 0,
+      xFor: opts.xFor,
+      showGuide: function (index) {
+        var x = round2(opts.xFor(index));
+        guide.setAttribute("x1", x);
+        guide.setAttribute("x2", x);
+        guide.setAttribute("visibility", "visible");
+      },
+      hideGuide: function () {
+        guide.setAttribute("visibility", "hidden");
+      },
+      showTooltip: function (index) {
+        fillTooltip(index);
+        tooltip.hidden = false;
+        var rect = wrapper.getBoundingClientRect();
+        var wpx = rect.width || W;
+        var hpx = rect.height || H;
+        var x = opts.xFor(index);
+        var y = opts.yFor(index);
+        var leftPx = (x / W) * wpx;
+        var topPx = (y / H) * hpx;
+        var tw = tooltip.offsetWidth || 140;
+        var th = tooltip.offsetHeight || 40;
+        var left = Math.max(tw / 2 + 4, Math.min(wpx - tw / 2 - 4, leftPx));
+        tooltip.style.left = round2(left) + "px";
+        if (topPx < th + 20) {
+          tooltip.classList.add("chart-tooltip-below");
+          tooltip.style.top = round2(Math.min(hpx - th - 4, topPx + 12)) + "px";
+        } else {
+          tooltip.classList.remove("chart-tooltip-below");
+          tooltip.style.top = round2(topPx - 8) + "px";
+        }
+      },
+      hideTooltip: function () {
+        tooltip.hidden = true;
+      },
+      attachPointer: function (onIndex, onOut) {
+        wrapper.addEventListener("pointermove", function (event) {
+          var rect = wrapper.getBoundingClientRect();
+          if (!rect.width) return;
+          var localX = (event.clientX - rect.left) * (W / rect.width);
+          if (localX < plot.left || localX > plot.left + plot.w) {
+            onOut();
+            return;
+          }
+          var idx;
+          if (handle.mode === "bar") {
+            idx = Math.floor((localX - plot.left) / (handle.band || 1));
+          } else {
+            idx = 0;
+            var best = Infinity;
+            for (var i = 0; i < opts.dates.length; i++) {
+              var distance = Math.abs(opts.xFor(i) - localX);
+              if (distance < best) {
+                best = distance;
+                idx = i;
+              }
+            }
+          }
+          idx = Math.max(0, Math.min(opts.dates.length - 1, idx));
+          onIndex(idx);
+        });
+        wrapper.addEventListener("pointerleave", function () {
+          onOut();
+        });
+      },
+    };
+    return handle;
+  }
+
+  function createHoverController(fig, handles) {
+    if (!handles.length) return;
+    var activeIndex = null;
+    var activeHandle = handles[0];
+    var live = fig.querySelector(".chart-live");
+    if (!live) {
+      live = make("div", "chart-live");
+      live.setAttribute("aria-live", "polite");
+      live.setAttribute("aria-atomic", "true");
+      fig.appendChild(live);
+    }
+
+    function announce(handle, index) {
+      var date = handle.dates[index];
+      var parts = [formatBucket(date, handle.bucket)];
+      handle.series.forEach(function (series) {
+        var point = series.map[date];
+        var value =
+          point && isNum(point.value) ? fmtDisplay(point.value, series.unit) : "no data";
+        parts.push((series.plotLabel || series.label) + " " + value);
+      });
+      live.textContent = parts.join(", ");
+    }
+
+    function hideAll() {
+      activeIndex = null;
+      handles.forEach(function (handle) {
+        handle.hideGuide();
+        handle.hideTooltip();
+      });
+    }
+
+    function showAt(index, source, shouldAnnounce) {
+      var count = handles[0].dates.length;
+      if (!count) return;
+      index = Math.max(0, Math.min(count - 1, index));
+      var target = source || activeHandle || handles[0];
+      activeIndex = index;
+      activeHandle = target;
+      handles.forEach(function (handle) {
+        handle.showGuide(index);
+        if (handle !== target) handle.hideTooltip();
+      });
+      target.showTooltip(index);
+      if (shouldAnnounce) announce(target, index);
+    }
+
+    handles.forEach(function (handle) {
+      handle.attachPointer(
+        function (index) {
+          showAt(index, handle);
+        },
+        function () {
+          hideAll();
+        }
+      );
+    });
+
+    fig.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (
+        event.target &&
+        event.target !== fig &&
+        event.target.closest &&
+        event.target.closest("button, .chart-data")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      var count = handles[0].dates.length;
+      if (!count) return;
+      var next;
+      if (activeIndex === null) {
+        next = event.key === "ArrowRight" ? 0 : count - 1;
+      } else {
+        next = (activeIndex + (event.key === "ArrowRight" ? 1 : -1) + count) % count;
+      }
+      showAt(next, activeHandle || handles[0], true);
+    });
+
+    fig.addEventListener("blur", function () {
+      hideAll();
+    });
+  }
+
+  function renderLineOrArea(fig, state, ctx, view) {
+    var title = ctx.title;
+    var series = ctx.series;
+    var dates = ctx.dates;
+    var bucket = ctx.bucket;
+    if (!series.length || !dates.length) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      return { legend: null, notes: ctx.notes, dataWrap: null, summary: title + ". No data." };
+    }
+    prepareSeriesStyles(series);
+    var groups = groupByUnit(series);
+    groups.forEach(function (group) {
+      preparePlotLabels(group.series);
+      resolvePlotCollisions(group.series);
+    });
+    var tableGroups = groupByMetric(series);
+    var host = make("div", "chart-plots");
+    fig.appendChild(host);
+    var handles = [];
+    var n = dates.length;
+
+    groups.forEach(function (group, gi) {
+      var isLast = gi === groups.length - 1;
+      var subplot = make("div", "chart-subplot");
+      if (groups.length > 1) {
+        subplot.appendChild(make("div", "chart-unit-label", unitLabel(group.unit)));
+      }
+      var wrapper = make("div", "chart-plot");
+      subplot.appendChild(wrapper);
+      host.appendChild(subplot);
+
+      var W = measureWidth(host, fig, 320);
+      var plot = createPlot(W, {
+        bottom: isLast ? 30 : 14,
+        label: title + (groups.length > 1 ? " — " + unitLabel(group.unit) : ""),
+      });
+      var axes = svg("g", { class: "chart-axes" });
+      var marks = svg("g", { class: "chart-marks" });
+      var overlay = svg("g", { class: "chart-overlay" });
+      plot.svg.appendChild(axes);
+      plot.svg.appendChild(marks);
+      plot.svg.appendChild(overlay);
+
+      var min = Infinity;
+      var max = -Infinity;
+      var hasZero = false;
+      group.series.forEach(function (item) {
+        dates.forEach(function (date) {
+          var point = item.map[date];
+          if (point && isNum(point.value)) {
+            if (point.value < min) min = point.value;
+            if (point.value > max) max = point.value;
+            if (point.value === 0) hasZero = true;
+          }
+        });
+      });
+      if (!isFinite(min) || !isFinite(max)) return;
+      var includeZero = view === "area" || hasZero;
+      var domain = niceDomain(min, max, includeZero, group.unit);
+      drawYAxis(axes, plot, domain, group.unit);
+
+      var xs = dates.map(function (date, index) {
+        return lineX(plot, index, n);
+      });
+      var tickIdx = xTickIndices(
+        n,
+        xTickLimit(plot.w, bucket),
+        currentBucketIndex(dates, bucket, group.series)
+      );
+      if (isLast) {
+        drawXAxis(
+          axes,
+          plot,
+          tickIdx.map(function (index) {
+            return { x: xs[index], label: formatTick(dates[index], bucket) };
+          })
+        );
+      }
+      var baselineY = zeroBaseline(plot, domain);
+      var missingByDate = {};
+      var showDots = n <= 31;
+
+      group.series.forEach(function (item) {
+        var g = svg("g", { class: "chart-series " + item.colorClass + (item.dashClass || "") });
+        var valid = [];
+        dates.forEach(function (date, idx) {
+          var point = item.map[date];
+          var val = point && isNum(point.value) ? point.value : null;
+          if (val === null) {
+            if (withinRange(date, item)) {
+              var cur = isCurrentBucket(date, bucket, item);
+              if (!missingByDate[idx]) missingByDate[idx] = { current: cur };
+              else if (cur) missingByDate[idx].current = true;
+            }
+            return;
+          }
+          valid.push({
+            idx: idx,
+            x: xs[idx],
+            y: yPos(plot, domain, val),
+            value: val,
+            current: isCurrentBucket(date, bucket, item),
+          });
+        });
+
+        var validSet = {};
+        valid.forEach(function (pt) {
+          validSet[pt.idx] = true;
+        });
+
+        var drawArea =
+          Math.abs(domain.min) < 1e-9 &&
+          (item.nature === "completed" || (item.nature !== "planned" && view === "area"));
+        for (var i = 0; i < valid.length - 1; i++) {
+          var p0 = valid[i];
+          var p1 = valid[i + 1];
+          if (p1.idx !== p0.idx + 1) continue;
+          var currentSeg = p0.current || p1.current;
+          if (drawArea) {
+            var areaPath =
+              "M " + round2(p0.x) + " " + round2(baselineY) +
+              " L " + round2(p0.x) + " " + round2(p0.y) +
+              " L " + round2(p1.x) + " " + round2(p1.y) +
+              " L " + round2(p1.x) + " " + round2(baselineY) + " Z";
+            g.appendChild(
+              svg("path", { d: areaPath, class: "chart-area", opacity: currentSeg ? 0.45 : null })
+            );
+          }
+          var linePath =
+            "M " + round2(p0.x) + " " + round2(p0.y) + " L " + round2(p1.x) + " " + round2(p1.y);
+          g.appendChild(
+            svg("path", { d: linePath, class: "chart-line", opacity: currentSeg ? 0.45 : null })
+          );
+        }
+
+        valid.forEach(function (pt) {
+          var isolated = !validSet[pt.idx - 1] && !validSet[pt.idx + 1];
+          if (showDots || isolated) {
+            var dotClass = "chart-dot" + (item.nature === "planned" ? " chart-dot-planned" : "");
+            g.appendChild(
+              svg("circle", {
+                cx: round2(pt.x),
+                cy: round2(pt.y),
+                r: 2.6,
+                class: dotClass,
+                opacity: pt.current ? 0.45 : null,
+              })
+            );
+          }
+          if (pt.value === 0) {
+            g.appendChild(
+              svg("line", {
+                x1: round2(pt.x - 4),
+                x2: round2(pt.x + 4),
+                y1: round2(baselineY),
+                y2: round2(baselineY),
+                class: "chart-zero",
+                opacity: pt.current ? 0.45 : null,
+              })
+            );
+          }
+        });
+        marks.appendChild(g);
+      });
+
+      Object.keys(missingByDate).forEach(function (key) {
+        var idx = parseInt(key, 10);
+        var info = missingByDate[idx];
+        var mark = svg("text", {
+          x: round2(xs[idx]),
+          y: round2(baselineY + 4),
+          "text-anchor": "middle",
+          class: "chart-missing-mark",
+          "aria-label": "no data",
+          opacity: info.current ? 0.45 : null,
+        });
+        mark.textContent = "–";
+        marks.appendChild(mark);
+      });
+
+      wrapper.appendChild(plot.svg);
+      handles.push(
+        createHoverHandle({
+          wrapper: wrapper,
+          overlay: overlay,
+          plot: plot,
+          W: W,
+          H: plot.H,
+          dates: dates,
+          bucket: bucket,
+          series: group.series,
+          mode: "line",
+          xFor: function (index) {
+            return xs[index];
+          },
+          yFor: function (index) {
+            var best = null;
+            group.series.forEach(function (item) {
+              var point = item.map[dates[index]];
+              if (point && isNum(point.value)) {
+                var y = yPos(plot, domain, point.value);
+                if (best === null || y < best) best = y;
+              }
+            });
+            return best === null ? baselineY : best;
+          },
+        })
+      );
+    });
+
+    createHoverController(fig, handles);
+
+    var kind = view === "area" ? "Area chart" : "Line chart";
+    var summary =
+      title + ". " + kind + ". " +
+      (ctx.subtitle ? ctx.subtitle + ". " : "") +
+      dates.length + " " + bucketPlural(bucket) + ".";
+    return {
+      legend: figureLegend(series, "line"),
+      notes: ctx.notes,
+      dataWrap: groupedTableWrap(tableGroups, dates, bucket),
+      summary: summary,
+    };
+  }
+
+  function renderBars(fig, state, ctx, view) {
+    var title = ctx.title;
+    var series = ctx.series;
+    var dates = ctx.dates;
+    var bucket = ctx.bucket;
+    var notes = ctx.notes;
+    if (!series.length || !dates.length) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      return { legend: null, notes: notes, dataWrap: null, summary: title + ". No data." };
+    }
+    prepareSeriesStyles(series);
+    var groups = groupByUnit(series);
+    groups.forEach(function (group) {
+      preparePlotLabels(group.series);
+      resolvePlotCollisions(group.series);
+    });
+    var tableGroups = groupByMetric(series);
+    if (groups.length > 1) {
+      notes.push("Series with different units are shown in separate panels.");
+    }
+    var host = make("div", "chart-plots");
+    fig.appendChild(host);
+    var handles = [];
+    var n = dates.length;
+    var sideBySideNoted = false;
+    var anyStacked = false;
+
+    groups.forEach(function (group, gi) {
+      var isLast = gi === groups.length - 1;
+      var clusters = clusterBarSeries(group.series);
+      var plotSeries = [];
+      clusters.forEach(function (cluster) {
+        cluster.items.forEach(function (item) {
+          plotSeries.push(item);
+        });
+      });
+      var hasNonAdditive = group.series.some(function (item) {
+        return NON_ADDITIVE[item.metric];
+      });
+      var stacked = view === "stacked_bar" && !hasNonAdditive;
+      if (stacked) anyStacked = true;
+      if (
+        view === "stacked_bar" &&
+        !stacked &&
+        group.series.length > 1 &&
+        !sideBySideNoted
+      ) {
+        notes.push("Durations and distances are shown side by side, not stacked.");
+        sideBySideNoted = true;
+      }
+
+      var subplot = make("div", "chart-subplot");
+      if (groups.length > 1) {
+        subplot.appendChild(make("div", "chart-unit-label", unitLabel(group.unit)));
+      }
+      var wrapper = make("div", "chart-plot");
+      subplot.appendChild(wrapper);
+      host.appendChild(subplot);
+
+      var W = measureWidth(host, fig, 320);
+      var plot = createPlot(W, {
+        bottom: isLast ? 30 : 14,
+        label: title + (groups.length > 1 ? " — " + unitLabel(group.unit) : ""),
+      });
+      var axes = svg("g", { class: "chart-axes" });
+      var marks = svg("g", { class: "chart-marks" });
+      var overlay = svg("g", { class: "chart-overlay" });
+      plot.svg.appendChild(axes);
+      plot.svg.appendChild(marks);
+      plot.svg.appendChild(overlay);
+
+      var min = Infinity;
+      var max = -Infinity;
+      var hasAny = false;
+      if (stacked) {
+        dates.forEach(function (date) {
+          var pos = 0;
+          var neg = 0;
+          plotSeries.forEach(function (item) {
+            var point = item.map[date];
+            if (point && isNum(point.value)) {
+              hasAny = true;
+              if (point.value >= 0) pos += point.value;
+              else neg += point.value;
+            }
+          });
+          if (pos > max) max = pos;
+          if (neg < min) min = neg;
+        });
+      } else {
+        plotSeries.forEach(function (item) {
+          dates.forEach(function (date) {
+            var point = item.map[date];
+            if (point && isNum(point.value)) {
+              hasAny = true;
+              if (point.value < min) min = point.value;
+              if (point.value > max) max = point.value;
+            }
+          });
+        });
+      }
+      if (!hasAny) return;
+
+      var domain = niceDomain(min, max, true, group.unit);
+      drawYAxis(axes, plot, domain, group.unit);
+      var band = plot.w / n;
+      var tickIdx = xTickIndices(
+        n,
+        xTickLimit(plot.w, bucket),
+        currentBucketIndex(dates, bucket, group.series)
+      );
+      if (isLast) {
+        drawXAxis(
+          axes,
+          plot,
+          tickIdx.map(function (index) {
+            return {
+              x: plot.left + (index + 0.5) * band,
+              label: formatTick(dates[index], bucket),
+            };
+          })
+        );
+      }
+      var zeroY = yPos(plot, domain, 0);
+      var missingByDate = {};
+
+      if (stacked) {
+        var stackedWidth = Math.max(1, band * 0.58);
+        dates.forEach(function (date, index) {
+          var posBase = 0;
+          var negBase = 0;
+          var x = plot.left + index * band + (band - stackedWidth) / 2;
+          var dateZero = false;
+          var dateCurrentZero = false;
+          var dateCurrent = false;
+          var missingCurrent = false;
+          plotSeries.forEach(function (item) {
+            var point = item.map[date];
+            var val = point && isNum(point.value) ? point.value : null;
+            var current = isCurrentBucket(date, bucket, item);
+            if (val === null) {
+              if (withinRange(date, item)) {
+                missingByDate[index] = true;
+                if (current) missingCurrent = true;
+              }
+              return;
+            }
+            if (current) dateCurrent = true;
+            if (val === 0) {
+              dateZero = true;
+              if (current) dateCurrentZero = true;
+              return;
+            }
+            var base = val >= 0 ? posBase : negBase;
+            var top = base + val;
+            var y0 = yPos(plot, domain, base);
+            var y1 = yPos(plot, domain, top);
+            var y = Math.min(y0, y1);
+            var height = Math.abs(y1 - y0);
+            if (height > 0) {
+              var rectClass =
+                "chart-bar " +
+                item.colorClass +
+                (item.dashClass || "") +
+                (item.nature === "planned" ? " chart-bar-planned" : "");
+              marks.appendChild(
+                svg("rect", {
+                  x: round2(x),
+                  y: round2(y),
+                  width: round2(stackedWidth),
+                  height: round2(height),
+                  rx: 1,
+                  class: rectClass,
+                  opacity: current ? 0.45 : null,
+                })
+              );
+            }
+            if (val >= 0) posBase = top;
+            else negBase = top;
+          });
+          if (dateZero) {
+            marks.appendChild(
+              svg("line", {
+                x1: round2(x),
+                x2: round2(x + stackedWidth),
+                y1: round2(zeroY),
+                y2: round2(zeroY),
+                class: "chart-zero",
+                opacity: dateCurrentZero || dateCurrent ? 0.45 : null,
+              })
+            );
+          }
+          if (missingByDate[index]) {
+            var dash = svg("text", {
+              x: round2(plot.left + (index + 0.5) * band),
+              y: round2(zeroY + 4),
+              "text-anchor": "middle",
+              class: "chart-missing-mark",
+              "aria-label": "no data",
+              opacity: missingCurrent ? 0.45 : null,
+            });
+            dash.textContent = "–";
+            marks.appendChild(dash);
+          }
+        });
+      } else {
+        var groupWidth = band * 0.72;
+        var count = plotSeries.length;
+        var clusterCount = clusters.length;
+        var clusterGap =
+          clusterCount > 1 ? Math.max(2, Math.min(6, band * 0.04)) : 0;
+        var totalClusterGap = clusterCount > 1 ? clusterGap * (clusterCount - 1) : 0;
+        var eachWidth = Math.max(1, (groupWidth - totalClusterGap) / Math.max(1, count));
+        var gap = eachWidth > 4 ? 1 : 0;
+        var slots = [];
+        var cursorX = 0;
+        clusters.forEach(function (cluster) {
+          cluster.items.forEach(function (item, si) {
+            slots.push({ item: item, offset: cursorX + si * eachWidth });
+          });
+          cursorX += cluster.items.length * eachWidth + clusterGap;
+        });
+        slots.forEach(function (slot) {
+          var item = slot.item;
+          dates.forEach(function (date, index) {
+            var point = item.map[date];
+            var val = point && isNum(point.value) ? point.value : null;
+            var current = isCurrentBucket(date, bucket, item);
+            var slotX = plot.left + index * band + (band - groupWidth) / 2 + slot.offset;
+            var barX = slotX + gap / 2;
+            var width = Math.max(1, eachWidth - gap);
+            if (val === null) {
+              if (withinRange(date, item)) {
+                var dash = svg("text", {
+                  x: round2(slotX + eachWidth / 2),
+                  y: round2(zeroY + 4),
+                  "text-anchor": "middle",
+                  class: "chart-missing-mark",
+                  "aria-label": "no data",
+                  opacity: current ? 0.45 : null,
+                });
+                dash.textContent = "–";
+                marks.appendChild(dash);
+              }
+              return;
+            }
+            if (val === 0) {
+              marks.appendChild(
+                svg("line", {
+                  x1: round2(barX),
+                  x2: round2(barX + width),
+                  y1: round2(zeroY),
+                  y2: round2(zeroY),
+                  class: "chart-zero " + item.colorClass + (item.dashClass || ""),
+                  opacity: current ? 0.45 : null,
+                })
+              );
+              return;
+            }
+            var valueY = yPos(plot, domain, val);
+            var y = Math.min(zeroY, valueY);
+            var height = Math.abs(valueY - zeroY);
+            if (!(height > 0)) return;
+            var rectClass =
+              "chart-bar " +
+              item.colorClass +
+              (item.dashClass || "") +
+              (item.nature === "planned" ? " chart-bar-planned" : "");
+            marks.appendChild(
+              svg("rect", {
+                x: round2(barX),
+                y: round2(y),
+                width: round2(width),
+                height: round2(height),
+                rx: 1,
+                class: rectClass,
+                opacity: current ? 0.45 : null,
+              })
+            );
+          });
+        });
+      }
+
+      wrapper.appendChild(plot.svg);
+      handles.push(
+        createHoverHandle({
+          wrapper: wrapper,
+          overlay: overlay,
+          plot: plot,
+          W: W,
+          H: plot.H,
+          dates: dates,
+          bucket: bucket,
+          series: plotSeries,
+          mode: "bar",
+          band: band,
+          xFor: function (index) {
+            return plot.left + (index + 0.5) * band;
+          },
+          yFor: function (index) {
+            if (stacked) {
+              var pos = 0;
+              var neg = 0;
+              plotSeries.forEach(function (item) {
+                var point = item.map[dates[index]];
+                if (point && isNum(point.value)) {
+                  if (point.value >= 0) pos += point.value;
+                  else neg += point.value;
+                }
+              });
+              if (pos !== 0) return yPos(plot, domain, pos);
+              if (neg !== 0) return yPos(plot, domain, neg);
+              return zeroY;
+            }
+            var best = null;
+            plotSeries.forEach(function (item) {
+              var point = item.map[dates[index]];
+              if (point && isNum(point.value)) {
+                var y = yPos(plot, domain, point.value);
+                if (best === null || y < best) best = y;
+              }
+            });
+            return best === null ? zeroY : best;
+          },
+        })
+      );
+    });
+
+    createHoverController(fig, handles);
+
+    var kind = view === "stacked_bar" && anyStacked ? "Stacked bar chart" : "Bar chart";
+    var summary =
+      title + ". " + kind + ". " +
+      (ctx.subtitle ? ctx.subtitle + ". " : "") +
+      dates.length + " " + bucketPlural(bucket) + ".";
+    return {
+      legend: figureLegend(series),
+      notes: notes,
+      dataWrap: groupedTableWrap(tableGroups, dates, bucket),
+      summary: summary,
+    };
+  }
+
+  function renderScatter(fig, state, ctx) {
+    var title = ctx.title;
+    var results = ctx.results;
+    var bucket = ctx.bucket;
+    var notes = ctx.notes;
+    if (results.length < 2) {
+      var message = "Scatter view needs two metric results.";
+      fig.appendChild(make("div", "chart-empty", message));
+      return { legend: null, notes: notes, dataWrap: null, summary: title + ". " + message };
+    }
+    var xResult = results[0];
+    var yResult = results[1];
+    var xSeriesList = Array.isArray(xResult.series) ? xResult.series : [];
+    var ySeriesList = Array.isArray(yResult.series) ? yResult.series : [];
+    var pairs = [];
+
+    xSeriesList.forEach(function (xSeries, xi) {
+      if (!xSeries || typeof xSeries !== "object") return;
+      var key = xSeries.key !== null && xSeries.key !== undefined ? String(xSeries.key) : "series-" + xi;
+      var ySeries = null;
+      for (var j = 0; j < ySeriesList.length; j++) {
+        if (ySeriesList[j] && String(ySeriesList[j].key) === key) {
+          ySeries = ySeriesList[j];
+          break;
+        }
+      }
+      if (!ySeries && xSeriesList.length === 1 && ySeriesList.length === 1) {
+        ySeries = ySeriesList[0];
+      }
+      if (!ySeries) return;
+      var yMap = pointMap(ySeries.points);
+      var points = [];
+      (Array.isArray(xSeries.points) ? xSeries.points : []).forEach(function (xPoint) {
+        if (!xPoint || typeof xPoint.start !== "string" || !isNum(xPoint.value)) return;
+        var yPoint = yMap[xPoint.start];
+        if (!yPoint || !isNum(yPoint.value)) return;
+        points.push({ start: xPoint.start, x: xPoint.value, y: yPoint.value });
+      });
+      if (!points.length) return;
+      var label =
+        xSeries.label !== null && xSeries.label !== undefined && xSeries.label !== ""
+          ? String(xSeries.label)
+          : ySeries.label !== null && ySeries.label !== undefined && ySeries.label !== ""
+          ? String(ySeries.label)
+          : key;
+      var entry =
+        state.palette && state.palette[label]
+          ? state.palette[label]
+          : paletteEntry(pairs.length % SERIES_COLOR_COUNT, Math.floor(pairs.length / SERIES_COLOR_COUNT));
+      pairs.push({
+        label: label,
+        points: points,
+        colorClass: entry.colorClass,
+        dashClass: entry.dashClass || "",
+      });
+    });
+
+    if (!pairs.length) {
+      var emptyMsg = "No paired values in this range.";
+      fig.appendChild(make("div", "chart-empty", emptyMsg));
+      return { legend: null, notes: notes, dataWrap: null, summary: title + ". " + emptyMsg };
+    }
+
+    var allPoints = [];
+    pairs.forEach(function (pair) {
+      pair.points.forEach(function (point) {
+        allPoints.push(point);
+      });
+    });
+    var xValues = allPoints.map(function (point) {
+      return point.x;
+    });
+    var yValues = allPoints.map(function (point) {
+      return point.y;
+    });
+    var xDomain = niceDomain(
+      Math.min.apply(null, xValues),
+      Math.max.apply(null, xValues),
+      false,
+      xResult.unit
+    );
+    var yDomain = niceDomain(
+      Math.min.apply(null, yValues),
+      Math.max.apply(null, yValues),
+      false,
+      yResult.unit
+    );
+
+    var host = make("div", "chart-plots");
+    fig.appendChild(host);
+    var subplot = make("div", "chart-subplot");
+    var wrapper = make("div", "chart-plot");
+    subplot.appendChild(wrapper);
+    host.appendChild(subplot);
+    var W = measureWidth(host, fig, 320);
+    var plot = createPlot(W, {
+      bottom: 30,
+      label:
+        title +
+        " — " +
+        metricLabel(xResult.metric) +
+        " vs " +
+        metricLabel(yResult.metric),
+    });
+    var axes = svg("g", { class: "chart-axes" });
+    var marks = svg("g", { class: "chart-marks" });
+    plot.svg.appendChild(axes);
+    plot.svg.appendChild(marks);
+
+    drawYAxis(axes, plot, yDomain, yResult.unit);
+    xDomain.ticks.forEach(function (tick) {
+      var x = round2(xScale(plot, xDomain, tick));
+      axes.appendChild(
+        svg("line", {
+          x1: x,
+          y1: plot.top,
+          x2: x,
+          y2: plot.top + plot.h,
+          class: "chart-grid-line",
+        })
+      );
+      var label = svg("text", {
+        x: x,
+        y: plot.top + plot.h + 18,
+        "text-anchor": xAnchor(x, plot, 28),
+        class: "chart-axis-text",
+      });
+      label.textContent = fmtValue(tick, xResult.unit);
+      axes.appendChild(label);
+    });
+
+    pairs.forEach(function (pair) {
+      var group = svg("g", { class: "chart-series " + pair.colorClass + (pair.dashClass || "") });
+      pair.points.forEach(function (point) {
+        var circle = svg("circle", {
+          cx: round2(xScale(plot, xDomain, point.x)),
+          cy: round2(yPos(plot, yDomain, point.y)),
+          r: 3.5,
+          class: "chart-dot",
+        });
+        var tip = svg("title", {});
+        tip.textContent =
+          formatBucket(point.start, bucket) +
+          ": " +
+          pair.label +
+          " — x " +
+          fmtDisplay(point.x, xResult.unit) +
+          ", y " +
+          fmtDisplay(point.y, yResult.unit);
+        circle.appendChild(tip);
+        group.appendChild(circle);
+      });
+      marks.appendChild(group);
+    });
+
+    wrapper.appendChild(plot.svg);
+
+    var dateSet = {};
+    pairs.forEach(function (pair) {
+      pair.points.forEach(function (point) {
+        dateSet[point.start] = true;
+      });
+    });
+    var dates = Object.keys(dateSet).sort();
+    var pairMaps = pairs.map(function (pair) {
+      var map = {};
+      pair.points.forEach(function (point) {
+        map[point.start] = point;
+      });
+      return map;
+    });
+    var columns = [];
+    pairs.forEach(function (pair) {
+      columns.push("X · " + pair.label);
+      columns.push("Y · " + pair.label);
+    });
+    var rows = dates.map(function (date) {
+      var cells = [];
+      pairs.forEach(function (pair, pi) {
+        var point = pairMaps[pi][date];
+        cells.push(point ? fmtValue(point.x, xResult.unit) : "—");
+        cells.push(point ? fmtValue(point.y, yResult.unit) : "—");
+      });
+      return { label: formatTick(date, bucket), cells: cells };
+    });
+    var dataWrap = makeDataWrap(columns, rows, bucket);
+    var summary =
+      title + ". Scatter chart with " + pairs.length + " series and " + allPoints.length + " points." +
+      (ctx.subtitle ? " " + ctx.subtitle + "." : "");
+    return {
+      legend: pairs.map(function (pair) {
+        return {
+          label: pair.label,
+          colorClass: pair.colorClass,
+          dashClass: pair.dashClass || "",
+          planned: false,
+        };
+      }),
+      notes: notes,
+      dataWrap: dataWrap,
+      summary: summary,
+    };
+  }
+
+  function renderStat(fig, state, ctx) {
+    var title = ctx.title;
+    var series = ctx.series;
+    var bucket = ctx.bucket;
+    var notes = ctx.notes;
+    if (!series.length) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      return { legend: null, notes: notes, dataWrap: null, summary: title + ". No data." };
+    }
+    var grid = make("div", "chart-stat-grid");
+    var parts = [];
+    series.forEach(function (item) {
+      var latest = null;
+      item.points.forEach(function (point) {
+        if (!point || typeof point.start !== "string" || !isNum(point.value)) return;
+        if (!latest || point.start > latest.start) latest = point;
+      });
+      var tile = make("div", "chart-stat");
+      tile.appendChild(make("div", "chart-stat-label", item.label));
+      tile.appendChild(
+        make("div", "chart-stat-value", latest ? fmtValue(latest.value, item.unit) : "—")
+      );
+      grid.appendChild(tile);
+      parts.push(item.label + " " + (latest ? fmtDisplay(latest.value, item.unit) : "no data"));
+    });
+    fig.appendChild(grid);
+    var dates = collectDates(series);
+    var dataWrap = dates.length ? categoricalTableWrap(series, dates, bucket) : null;
+    var summary =
+      title + ". Stat. " + parts.join(", ") + "." +
+      (ctx.subtitle ? " " + ctx.subtitle + "." : "");
+    return { legend: null, notes: notes, dataWrap: dataWrap, summary: summary };
+  }
+
+  function renderTable(fig, state, ctx) {
+    var title = ctx.title;
+    var series = ctx.series;
+    var dates = ctx.dates;
+    var bucket = ctx.bucket;
+    var notes = ctx.notes;
+    if (!series.length || !dates.length) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      return { legend: null, notes: notes, dataWrap: null, summary: title + ". No data." };
+    }
+    var groups = groupByMetric(series);
+    if (groups.length > 1) {
+      groups.forEach(function (group) {
+        fig.appendChild(make("div", "chart-unit-label", panelTitleFor(group)));
+        var groupDates = collectDates(group.series);
+        fig.appendChild(categoricalTableWrap(group.series, groupDates, bucket));
+      });
+    } else {
+      fig.appendChild(categoricalTableWrap(series, dates, bucket));
+    }
+    var summary =
+      title + ". Data table with " + series.length + " series and " +
+      dates.length + " " + bucketPlural(bucket) + "." +
+      (ctx.subtitle ? " " + ctx.subtitle + "." : "");
+    return { legend: null, notes: notes, dataWrap: null, summary: summary };
+  }
+
+  function isDataVisual(resolved) {
+    return Boolean(
+      resolved && typeof resolved === "object" && resolved.table && typeof resolved.table === "object"
+    );
+  }
+
+  function columnLabel(column) {
+    if (!column || typeof column !== "object") return "";
+    if (column.label !== null && column.label !== undefined && column.label !== "") {
+      return String(column.label);
+    }
+    return column.name !== null && column.name !== undefined ? String(column.name) : "";
+  }
+
+  function columnKind(column) {
+    var kind = column && column.kind;
+    if (kind === "number" || kind === "text" || kind === "date") return kind;
+    return "text";
+  }
+
+  function columnUnit(column) {
+    if (!column || column.unit === null || column.unit === undefined) return "";
+    return String(column.unit).trim();
+  }
+
+  function findColumnIndex(columns, name) {
+    if (typeof name !== "string" || !name) return -1;
+    for (var i = 0; i < columns.length; i++) {
+      if (columns[i] && String(columns[i].name) === name) return i;
+    }
+    return -1;
+  }
+
+  function cellNumber(cell, kind) {
+    if (isNum(cell)) return cell;
+    if (typeof cell === "string" && cell.trim() !== "" && (kind === "number" || kind === undefined)) {
+      var parsed = Number(cell);
+      if (isFinite(parsed)) return parsed;
+    }
+    return null;
+  }
+
+  function categoryText(cell) {
+    if (cell === null || cell === undefined || cell === "") return "(none)";
+    if (typeof cell === "number") return trimNumber(cell, 4);
+    return String(cell);
+  }
+
+  function unitKind(unit) {
+    var lower = String(unit === null || unit === undefined ? "" : unit).trim().toLowerCase();
+    if (lower === "s" || lower === "sec" || lower === "secs" || lower === "second" || lower === "seconds") {
+      return "duration";
+    }
+    if (lower === "%" || lower === "percent") return "percent";
+    return "number";
+  }
+
+  function trimNumber(value, decimals) {
+    if (!isNum(value)) return "—";
+    var d = decimals === undefined ? 2 : decimals;
+    var factor = Math.pow(10, d);
+    var rounded = Math.round(value * factor) / factor;
+    if (rounded === 0) rounded = 0;
+    var text = rounded.toFixed(d);
+    if (text.indexOf(".") >= 0) text = text.replace(/0+$/, "").replace(/\.$/, "");
+    return text;
+  }
+
+  function formatDuration(seconds) {
+    if (!isNum(seconds)) return "—";
+    var negative = seconds < 0;
+    var total = Math.round(Math.abs(seconds));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    var text;
+    if (h > 0) {
+      text = h + ":" + (m < 10 ? "0" + m : m) + ":" + (s < 10 ? "0" + s : s);
+    } else {
+      text = m + ":" + (s < 10 ? "0" + s : s);
+    }
+    return negative ? "-" + text : text;
+  }
+
+  function fmtDatum(value, unit) {
+    if (!isNum(value)) return "—";
+    var u = String(unit === null || unit === undefined ? "" : unit).trim();
+    if (unitKind(u) === "duration") return formatDuration(value);
+    var text = trimNumber(value, 2);
+    if (!u) return text;
+    if (u === "%" || u.toLowerCase() === "percent") return text + "%";
+    return text + " " + u;
+  }
+
+  function formatDateCellText(value) {
+    var parts = parseIso(value);
+    if (!parts) return value === null || value === undefined ? "—" : String(value);
+    return MONTHS[parts.m - 1] + " " + parts.d + ", " + parts.y;
+  }
+
+  function formatDateCategory(value, includeYear) {
+    var parts = parseIso(value);
+    if (!parts) return String(value === null || value === undefined ? "" : value);
+    return MONTHS[parts.m - 1] + " " + parts.d + (includeYear ? ", " + parts.y : "");
+  }
+
+  function dataSeriesLabel(seriesValue, hasSeriesColumn, yColumn, yCount) {
+    var yLabel = columnLabel(yColumn) || (yColumn && yColumn.name ? String(yColumn.name) : "");
+    if (yCount === 1) {
+      if (hasSeriesColumn) return seriesValue === null ? "(none)" : String(seriesValue);
+      return yLabel;
+    }
+    if (hasSeriesColumn) {
+      return (seriesValue === null ? "(none)" : String(seriesValue)) + " · " + yLabel;
+    }
+    return yLabel;
+  }
+
+  function fitParamLabel(name) {
+    var key = String(name === null || name === undefined ? "" : name).trim();
+    var lower = key.toLowerCase();
+    if (lower === "cp") return "CP";
+    if (lower === "w_prime" || lower === "wprime" || lower === "w'") return "W′";
+    if (lower === "intercept") return "Intercept";
+    if (lower === "slope") return "Slope";
+    var text = key.replace(/_/g, " ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function fittedSubtitle(fitted) {
+    if (!fitted || typeof fitted !== "object") return "";
+    var parts = [];
+    var params = Array.isArray(fitted.params) ? fitted.params : [];
+    params.forEach(function (param) {
+      if (!param || !isNum(param.value)) return;
+      var unit = param.unit ? " " + String(param.unit) : "";
+      parts.push(fitParamLabel(param.name) + " " + trimNumber(param.value, 1) + unit);
+    });
+    if (isNum(fitted.r_squared)) parts.push("R² " + trimNumber(fitted.r_squared, 3));
+    return parts.join(" · ");
+  }
+
+  function logTicksBetween(minLog, maxLog) {
+    var ticks = [];
+    var startExp = Math.floor(minLog) - 1;
+    var endExp = Math.ceil(maxLog) + 1;
+    var mults = [1, 2, 5];
+    for (var e = startExp; e <= endExp; e++) {
+      for (var i = 0; i < mults.length; i++) {
+        var value = mults[i] * Math.pow(10, e);
+        var logValue = Math.log10(value);
+        if (logValue >= minLog - 1e-9 && logValue <= maxLog + 1e-9) ticks.push(value);
+      }
+    }
+    return ticks;
+  }
+
+  function prepareLogScale(minValue, maxValue) {
+    if (!(minValue > 0)) minValue = 1e-9;
+    if (!(maxValue > 0)) maxValue = minValue;
+    if (maxValue < minValue) {
+      var tmp = minValue;
+      minValue = maxValue;
+      maxValue = tmp;
+    }
+    var lo = Math.log10(minValue);
+    var hi = Math.log10(maxValue);
+    if (!(hi > lo)) {
+      lo -= 0.5;
+      hi += 0.5;
+    }
+    var pad = (hi - lo) * 0.04;
+    lo -= pad;
+    hi += pad;
+    var ticks = logTicksBetween(lo, hi);
+    if (ticks.length < 2) {
+      var lower = null;
+      var upper = null;
+      var mults = [1, 2, 5];
+      for (var e = Math.floor(lo) - 2; e <= Math.ceil(hi) + 2; e++) {
+        for (var i = 0; i < mults.length; i++) {
+          var lv = e + Math.log10(mults[i]);
+          if (lv <= lo + 1e-9 && (lower === null || lv > lower)) lower = lv;
+          if (lv >= hi - 1e-9 && (upper === null || lv < upper)) upper = lv;
+        }
+      }
+      if (lower !== null && upper !== null && upper > lower) {
+        lo = lower;
+        hi = upper;
+      } else if (lower !== null) {
+        lo = lower;
+        hi = lower + 1;
+      }
+      ticks = logTicksBetween(lo, hi);
+    }
+    if (!ticks.length) ticks = [minValue, maxValue];
+    return {
+      log: true,
+      min: Math.pow(10, lo),
+      max: Math.pow(10, hi),
+      minLog: lo,
+      maxLog: hi,
+      ticks: ticks,
+    };
+  }
+
+  function dataLabelsInResolved(resolved) {
+    if (!isDataVisual(resolved)) return [];
+    var model = buildDataModel(resolved);
+    var out = [];
+    var seen = {};
+    model.series.forEach(function (item) {
+      if (!item.label || seen[item.label]) return;
+      seen[item.label] = true;
+      out.push({ key: item.label, label: item.label, discipline: false });
+    });
+    return out;
+  }
+
+  function buildDataModel(resolved) {
+    var table = resolved.table || {};
+    var encoding =
+      resolved.encoding && typeof resolved.encoding === "object" ? resolved.encoding : {};
+    var columns = Array.isArray(table.columns) ? table.columns : [];
+    var rows = Array.isArray(table.rows) ? table.rows : [];
+    var xIndex = findColumnIndex(columns, typeof encoding.x === "string" ? encoding.x : "");
+    if (xIndex < 0 && columns.length) xIndex = 0;
+    var xCol = xIndex >= 0 ? columns[xIndex] || {} : {};
+    var xKind = columnKind(xCol);
+    var xLog = encoding.x_scale === "log";
+    var yNames = Array.isArray(encoding.y) ? encoding.y : [];
+    var yCols = [];
+    var usedY = {};
+    yNames.forEach(function (name) {
+      var index = findColumnIndex(columns, name);
+      if (index >= 0 && !usedY[index]) {
+        usedY[index] = true;
+        yCols.push({ column: columns[index] || {}, index: index, order: yCols.length });
+      }
+    });
+    if (!yCols.length) {
+      columns.forEach(function (column, index) {
+        if (index === xIndex || usedY[index]) return;
+        if (columnKind(column) === "number") {
+          usedY[index] = true;
+          yCols.push({ column: column || {}, index: index, order: yCols.length });
+        }
+      });
+    }
+    var seriesIndex =
+      typeof encoding.series === "string" ? findColumnIndex(columns, encoding.series) : -1;
+    if (seriesIndex === xIndex) seriesIndex = -1;
+    var yLog = encoding.y_scale === "log";
+    var reverseY = Boolean(encoding.reverse_y);
+    var refs = Array.isArray(encoding.reference_lines)
+      ? encoding.reference_lines.filter(function (ref) {
+          return ref && typeof ref === "object" && isNum(ref.value);
+        })
+      : [];
+
+    var records = [];
+    var categorySeen = {};
+    var categories = [];
+    var numericSeen = {};
+    var numericXs = [];
+    var xNonPositive = 0;
+    rows.forEach(function (row, rowIndex) {
+      if (!Array.isArray(row)) row = [];
+      var xRaw = row[xIndex];
+      var xNum = null;
+      var xCat = null;
+      if (xKind === "number") {
+        xNum = cellNumber(xRaw, "number");
+        if (xNum === null) return;
+        if (xLog && xNum <= 0) {
+          xNonPositive++;
+          return;
+        }
+        var key = String(xNum);
+        if (!numericSeen[key]) {
+          numericSeen[key] = true;
+          numericXs.push(xNum);
+        }
+      } else {
+        xCat = categoryText(xRaw);
+        if (!Object.prototype.hasOwnProperty.call(categorySeen, xCat)) {
+          categorySeen[xCat] = true;
+          categories.push(xCat);
+        }
+      }
+      records.push({
+        row: row,
+        rowIndex: rowIndex,
+        xNum: xNum,
+        xCat: xCat,
+        seriesValue: seriesIndex >= 0 ? categoryText(row[seriesIndex]) : null,
+      });
+    });
+
+    var categoriesAreDates = false;
+    if (xKind !== "number" && categories.length) {
+      var allIso = categories.every(function (cat) {
+        return Boolean(parseIso(cat));
+      });
+      categoriesAreDates = xKind === "date" || allIso;
+      if (categoriesAreDates) categories.sort();
+    }
+    numericXs.sort(function (a, b) {
+      return a - b;
+    });
+
+    var slots = [];
+    var slotIndexByKey = {};
+    if (xKind === "number") {
+      numericXs.forEach(function (value, index) {
+        var mapKey = String(value);
+        slotIndexByKey[mapKey] = index;
+        slots.push({ num: value, key: mapKey });
+      });
+    } else {
+      categories.forEach(function (cat, index) {
+        slotIndexByKey[cat] = index;
+        slots.push({ cat: cat, key: cat });
+      });
+    }
+    records.forEach(function (record) {
+      record.slotIndex =
+        xKind === "number" ? slotIndexByKey[String(record.xNum)] : slotIndexByKey[record.xCat];
+    });
+
+    var seriesValues = [];
+    if (seriesIndex >= 0) {
+      var svSeen = {};
+      records.forEach(function (record) {
+        var sv = record.seriesValue;
+        if (!Object.prototype.hasOwnProperty.call(svSeen, sv)) {
+          svSeen[sv] = true;
+          seriesValues.push(sv);
+        }
+      });
+    } else if (rows.length) {
+      seriesValues.push(null);
+    }
+
+    var series = [];
+    var seriesByKey = {};
+    var yCount = yCols.length;
+    function addSeries(sv, yc) {
+      var yName =
+        yc.column.name !== null && yc.column.name !== undefined
+          ? String(yc.column.name)
+          : "y" + yc.index;
+      var key = String(yc.index) + "|" + (sv === null ? "" : sv);
+      var entry = {
+        key: key,
+        label: dataSeriesLabel(sv, seriesIndex >= 0, yc.column, yCount),
+        yName: yName,
+        yIndex: yc.index,
+        yOrder: yc.order,
+        unit: columnUnit(yc.column),
+        seriesValue: sv,
+        lineOverlay: false,
+        points: [],
+        valuesBySlot: {},
+        nullSlots: {},
+        hasData: false,
+      };
+      series.push(entry);
+      seriesByKey[key] = entry;
+    }
+    if (seriesIndex >= 0) {
+      seriesValues.forEach(function (sv) {
+        yCols.forEach(function (yc) {
+          addSeries(sv, yc);
+        });
+      });
+    } else {
+      yCols.forEach(function (yc) {
+        addSeries(null, yc);
+      });
+    }
+
+    var yNonPositive = 0;
+    records.forEach(function (record) {
+      var svKey = seriesIndex >= 0 ? record.seriesValue : "";
+      yCols.forEach(function (yc) {
+        var entry = seriesByKey[String(yc.index) + "|" + (seriesIndex >= 0 ? svKey : "")];
+        if (!entry) return;
+        var value = cellNumber(record.row[yc.index], columnKind(yc.column));
+        if (value !== null && yLog && value <= 0) {
+          value = null;
+          yNonPositive++;
+        }
+        if (value === null) {
+          entry.nullSlots[record.slotIndex] = true;
+        } else {
+          entry.valuesBySlot[record.slotIndex] = value;
+          entry.hasData = true;
+        }
+        entry.points.push({ slotIndex: record.slotIndex, xNum: record.xNum, y: value });
+      });
+    });
+
+    var xUnit = columnUnit(xCol);
+    var includeYear = false;
+    if (categoriesAreDates) {
+      var years = {};
+      categories.forEach(function (cat) {
+        var parts = parseIso(cat);
+        if (parts) years[parts.y] = true;
+      });
+      includeYear = Object.keys(years).length > 1;
+    }
+    function xSlotLabel(slot) {
+      if (xKind === "number") return fmtDatum(slot.num, xUnit);
+      if (categoriesAreDates) return formatDateCategory(slot.cat, includeYear);
+      return String(slot.cat);
+    }
+
+    var xScale = null;
+    if (xKind === "number" && slots.length) {
+      var xMin = slots[0].num;
+      var xMax = slots[slots.length - 1].num;
+      if (xLog) {
+        xScale = prepareLogScale(xMin, xMax);
+      } else {
+        var xDomain = niceDomain(
+          xMin,
+          xMax,
+          false,
+          unitKind(xUnit) === "duration" ? "seconds" : xUnit
+        );
+        xScale = { log: false, min: xDomain.min, max: xDomain.max, ticks: xDomain.ticks };
+      }
+    }
+    var xLayout = {
+      category: xKind !== "number",
+      kind: xKind,
+      count: slots.length,
+      slots: slots,
+      scale: xScale,
+      unit: xUnit,
+      dates: categoriesAreDates,
+      includeYear: includeYear,
+      label: xSlotLabel,
+    };
+
+    var notes = [];
+    if (Array.isArray(table.notes)) {
+      table.notes.forEach(function (note) {
+        if (typeof note === "string" && note.trim()) notes.push(note);
+      });
+    }
+    if (table.coverage && Array.isArray(table.coverage.missing)) {
+      table.coverage.missing.forEach(function (missing) {
+        if (typeof missing === "string" && missing.trim()) notes.push("Missing: " + missing);
+      });
+    }
+    if (xLog && xNonPositive > 0) notes.push("Rows with x ≤ 0 are not shown on a log x axis.");
+    if (yLog && yNonPositive > 0) notes.push("Values ≤ 0 are not shown on a log y axis.");
+
+    return {
+      table: table,
+      encoding: encoding,
+      columns: columns,
+      rows: rows,
+      xIndex: xIndex,
+      xCol: xCol,
+      xKind: xKind,
+      xName:
+        xCol && xCol.name !== null && xCol.name !== undefined
+          ? String(xCol.name)
+          : typeof encoding.x === "string"
+          ? encoding.x
+          : "",
+      xLog: xLog,
+      yCols: yCols,
+      seriesIndex: seriesIndex,
+      series: series,
+      slots: slots,
+      xLayout: xLayout,
+      yLog: yLog,
+      reverseY: reverseY,
+      refs: refs,
+      notes: notes,
+      records: records,
+      fitted: table.fitted || null,
+      title: "",
+    };
+  }
+
+  function applyDataPalette(seriesList, palette) {
+    seriesList.forEach(function (item, index) {
+      var entry = palette && palette[item.label];
+      if (!entry || !entry.colorClass) {
+        entry = paletteEntry(index % SERIES_COLOR_COUNT, Math.floor(index / SERIES_COLOR_COUNT));
+      }
+      item.colorClass = entry.colorClass;
+      item.dashClass = entry.dashClass || "";
+      if (item.lineOverlay && !item.dashClass) item.dashClass = " chart-dash-1";
+    });
+  }
+
+  function groupDataSeries(seriesList) {
+    var groups = [];
+    var byUnit = {};
+    seriesList.forEach(function (item) {
+      var unit = item.unit || "";
+      if (!byUnit[unit]) {
+        byUnit[unit] = { unit: unit, series: [] };
+        groups.push(byUnit[unit]);
+      }
+      byUnit[unit].series.push(item);
+    });
+    return groups;
+  }
+
+  function yDataPos(plot, scale, value, reverse) {
+    var t;
+    if (scale.log) {
+      if (!(value > 0)) return reverse ? plot.top : plot.top + plot.h;
+      var spanLog = scale.maxLog - scale.minLog;
+      t = spanLog > 0 ? (Math.log10(value) - scale.minLog) / spanLog : 0.5;
+    } else {
+      var span = scale.max - scale.min || 1;
+      t = (value - scale.min) / span;
+    }
+    if (reverse) return plot.top + t * plot.h;
+    return plot.top + plot.h - t * plot.h;
+  }
+
+  function xValuePos(plot, xLayout, value) {
+    var scale = xLayout.scale;
+    if (!scale) return plot.left;
+    var t;
+    if (scale.log) {
+      if (!(value > 0)) return plot.left;
+      var spanLog = scale.maxLog - scale.minLog;
+      t = spanLog > 0 ? (Math.log10(value) - scale.minLog) / spanLog : 0.5;
+    } else {
+      var span = scale.max - scale.min || 1;
+      t = (value - scale.min) / span;
+    }
+    return plot.left + t * plot.w;
+  }
+
+  function slotXPos(plot, xLayout, index) {
+    if (xLayout.category) {
+      var band = plot.w / Math.max(1, xLayout.count);
+      return plot.left + (index + 0.5) * band;
+    }
+    return xValuePos(plot, xLayout, xLayout.slots[index].num);
+  }
+
+  function dataBaselineY(plot, scale, reverse) {
+    if (!scale.log && scale.min <= 0 && scale.max >= 0) {
+      return yDataPos(plot, scale, 0, reverse);
+    }
+    return reverse ? plot.top : plot.top + plot.h;
+  }
+
+  function thinTicks(ticks, maxTicks) {
+    if (ticks.length <= maxTicks) return ticks;
+    var out = [ticks[0]];
+    var step = (ticks.length - 1) / (maxTicks - 1);
+    for (var i = 1; i < maxTicks - 1; i++) {
+      var index = Math.round(i * step);
+      if (out.indexOf(ticks[index]) === -1) out.push(ticks[index]);
+    }
+    var last = ticks[ticks.length - 1];
+    if (out.indexOf(last) === -1) out.push(last);
+    return out;
+  }
+
+  function drawDataYAxis(group, plot, scale, unit, reverse) {
+    (scale.ticks || []).forEach(function (tick) {
+      var y = round2(yDataPos(plot, scale, tick, reverse));
+      if (y < plot.top - 0.5 || y > plot.top + plot.h + 0.5) return;
+      group.appendChild(
+        svg("line", {
+          x1: plot.left,
+          y1: y,
+          x2: plot.left + plot.w,
+          y2: y,
+          class: "chart-grid-line",
+        })
+      );
+      var label = svg("text", {
+        x: plot.left - 8,
+        y: round2(y + 4),
+        "text-anchor": "end",
+        class: "chart-axis-text",
+      });
+      label.textContent = fmtDatum(tick, unit);
+      group.appendChild(label);
+    });
+    group.appendChild(
+      svg("line", {
+        x1: plot.left,
+        y1: plot.top,
+        x2: plot.left,
+        y2: plot.top + plot.h,
+        class: "chart-axis-line",
+      })
+    );
+    group.appendChild(
+      svg("line", {
+        x1: plot.left,
+        y1: plot.top + plot.h,
+        x2: plot.left + plot.w,
+        y2: plot.top + plot.h,
+        class: "chart-axis-line",
+      })
+    );
+  }
+
+  function drawDataXAxis(group, plot, xLayout, showLabels) {
+    if (xLayout.category) {
+      if (!showLabels) return;
+      var count = xLayout.count;
+      if (!count) return;
+      var maxLabels = Math.min(8, Math.max(2, Math.floor(plot.w / 60)));
+      var indices = xTickIndices(count, maxLabels, -1);
+      var band = plot.w / count;
+      indices.forEach(function (index) {
+        var x = round2(plot.left + (index + 0.5) * band);
+        var label = svg("text", {
+          x: x,
+          y: plot.top + plot.h + 18,
+          "text-anchor": xAnchor(x, plot, 40),
+          class: "chart-axis-text",
+        });
+        label.textContent = xLayout.label(xLayout.slots[index]);
+        group.appendChild(label);
+      });
+      return;
+    }
+    var scale = xLayout.scale;
+    if (!scale) return;
+    var maxTicks = Math.max(2, Math.floor(plot.w / 60));
+    var ticks = thinTicks(scale.ticks || [], maxTicks);
+    ticks.forEach(function (tick) {
+      if (scale.log && !(tick > 0)) return;
+      var x = round2(xValuePos(plot, xLayout, tick));
+      if (x < plot.left - 0.5 || x > plot.left + plot.w + 0.5) return;
+      group.appendChild(
+        svg("line", {
+          x1: x,
+          y1: plot.top,
+          x2: x,
+          y2: plot.top + plot.h,
+          class: "chart-grid-line",
+        })
+      );
+      if (!showLabels) return;
+      var label = svg("text", {
+        x: x,
+        y: plot.top + plot.h + 18,
+        "text-anchor": xAnchor(x, plot, 32),
+        class: "chart-axis-text",
+      });
+      label.textContent = fmtDatum(tick, xLayout.unit);
+      group.appendChild(label);
+    });
+  }
+
+  function drawDataReferenceLines(overlay, plot, xLayout, scale, reverse, refs) {
+    (refs || []).forEach(function (ref) {
+      if (!ref || !isNum(ref.value)) return;
+      var axis = ref.axis === "x" ? "x" : "y";
+      var labelText = ref.label !== null && ref.label !== undefined ? String(ref.label) : "";
+      if (axis === "x") {
+        if (xLayout.category) return;
+        var xScale = xLayout.scale;
+        if (!xScale) return;
+        if (xScale.log && !(ref.value > 0)) return;
+        if (ref.value < xScale.min || ref.value > xScale.max) return;
+        var x = round2(xValuePos(plot, xLayout, ref.value));
+        overlay.appendChild(
+          svg("line", {
+            x1: x,
+            y1: plot.top,
+            x2: x,
+            y2: plot.top + plot.h,
+            class: "chart-ref-line",
+          })
+        );
+        if (labelText) {
+          var topLabel = svg("text", {
+            x: x,
+            y: plot.top + 12,
+            "text-anchor": xAnchor(x, plot, 40),
+            class: "chart-ref-label",
+          });
+          topLabel.textContent = labelText;
+          overlay.appendChild(topLabel);
+        }
+        return;
+      }
+      if (scale.log && !(ref.value > 0)) return;
+      if (ref.value < scale.min || ref.value > scale.max) return;
+      var y = round2(yDataPos(plot, scale, ref.value, reverse));
+      overlay.appendChild(
+        svg("line", {
+          x1: plot.left,
+          y1: y,
+          x2: plot.left + plot.w,
+          y2: y,
+          class: "chart-ref-line",
+        })
+      );
+      if (labelText) {
+        var labelY = y - 4 < plot.top + 10 ? y + 12 : y - 4;
+        var rightLabel = svg("text", {
+          x: plot.left + plot.w - 4,
+          y: round2(labelY),
+          "text-anchor": "end",
+          class: "chart-ref-label",
+        });
+        rightLabel.textContent = labelText;
+        overlay.appendChild(rightLabel);
+      }
+    });
+  }
+
+  function buildYScale(group, view, model) {
+    var seriesList = group.series;
+    var min = Infinity;
+    var max = -Infinity;
+    var hasAny = false;
+    var hasZero = false;
+    var unit = unitKind(group.unit) === "duration" ? "seconds" : group.unit;
+    if (view === "stacked_bar") {
+      for (var si = 0; si < model.xLayout.count; si++) {
+        var pos = 0;
+        var neg = 0;
+        seriesList.forEach(function (item) {
+          var value = item.valuesBySlot[si];
+          if (!isNum(value)) return;
+          hasAny = true;
+          if (value >= 0) pos += value;
+          else neg += value;
+        });
+        if (pos > max) max = pos;
+        if (neg < min) min = neg;
+      }
+      if (!hasAny) return null;
+      var stackedDomain = niceDomain(min, max, true, unit);
+      return {
+        log: false,
+        min: stackedDomain.min,
+        max: stackedDomain.max,
+        ticks: stackedDomain.ticks,
+      };
+    }
+    seriesList.forEach(function (item) {
+      for (var si = 0; si < model.xLayout.count; si++) {
+        var value = item.valuesBySlot[si];
+        if (!isNum(value)) continue;
+        hasAny = true;
+        if (value < min) min = value;
+        if (value > max) max = value;
+        if (value === 0) hasZero = true;
+      }
+    });
+    if (!hasAny) return null;
+    if (model.yLog) {
+      if (!(max > 0)) return null;
+      return prepareLogScale(min > 0 ? min : max, max);
+    }
+    var includeZero = view === "bar" || view === "area" || hasZero;
+    var domain = niceDomain(min, max, includeZero, unit);
+    return { log: false, min: domain.min, max: domain.max, ticks: domain.ticks };
+  }
+
+  function addDataMissingMark(marks, x, y) {
+    var mark = svg("text", {
+      x: round2(x),
+      y: round2(y),
+      "text-anchor": "middle",
+      class: "chart-missing-mark",
+      "aria-label": "no data",
+    });
+    mark.textContent = "–";
+    marks.appendChild(mark);
+  }
+
+  function drawDataLineSeries(marks, plot, model, scale, seriesList, view, baselineY, slotX) {
+    var slotCount = model.xLayout.count;
+    var showDots = slotCount <= 40;
+    var drawArea = view === "area" && !scale.log && Math.abs(scale.min) < 1e-9;
+    var missingY = plot.top + plot.h - 4;
+    seriesList.forEach(function (item) {
+      var g = svg("g", {
+        class: "chart-series " + item.colorClass + (item.dashClass || ""),
+      });
+      var points = [];
+      for (var i = 0; i < slotCount; i++) {
+        var value = item.valuesBySlot[i];
+        points.push(
+          isNum(value)
+            ? {
+                index: i,
+                x: slotX[i],
+                y: yDataPos(plot, scale, value, model.reverseY),
+                value: value,
+              }
+            : null
+        );
+      }
+      for (var i = 0; i < slotCount - 1; i++) {
+        var p0 = points[i];
+        var p1 = points[i + 1];
+        if (!p0 || !p1) continue;
+        if (drawArea) {
+          g.appendChild(
+            svg("path", {
+              d:
+                "M " + round2(p0.x) + " " + round2(baselineY) +
+                " L " + round2(p0.x) + " " + round2(p0.y) +
+                " L " + round2(p1.x) + " " + round2(p1.y) +
+                " L " + round2(p1.x) + " " + round2(baselineY) + " Z",
+              class: "chart-area",
+            })
+          );
+        }
+        g.appendChild(
+          svg("path", {
+            d:
+              "M " + round2(p0.x) + " " + round2(p0.y) +
+              " L " + round2(p1.x) + " " + round2(p1.y),
+            class: "chart-line",
+          })
+        );
+      }
+      points.forEach(function (point) {
+        if (!point) return;
+        var isolated = !points[point.index - 1] && !points[point.index + 1];
+        if (showDots || isolated) {
+          g.appendChild(
+            svg("circle", {
+              cx: round2(point.x),
+              cy: round2(point.y),
+              r: showDots ? 2.4 : 3,
+              class: "chart-dot",
+            })
+          );
+        }
+        if (point.value === 0) {
+          g.appendChild(
+            svg("line", {
+              x1: round2(point.x - 4),
+              x2: round2(point.x + 4),
+              y1: round2(baselineY),
+              y2: round2(baselineY),
+              class: "chart-zero",
+            })
+          );
+        }
+      });
+      for (var i = 0; i < slotCount; i++) {
+        if (item.nullSlots[i] && !isNum(item.valuesBySlot[i])) {
+          addDataMissingMark(g, slotX[i], missingY);
+        }
+      }
+      marks.appendChild(g);
+    });
+  }
+
+  function drawDataScatterSeries(marks, plot, model, scale, seriesList, slotX) {
+    var slotCount = model.xLayout.count;
+    seriesList.forEach(function (item) {
+      var g = svg("g", {
+        class: "chart-series " + item.colorClass + (item.dashClass || ""),
+      });
+      if (item.lineOverlay) {
+        var validCount = 0;
+        var lastPoint = null;
+        var prev = null;
+        for (var i = 0; i < slotCount; i++) {
+          var value = item.valuesBySlot[i];
+          if (!isNum(value)) {
+            prev = null;
+            continue;
+          }
+          var x = slotX[i];
+          var y = yDataPos(plot, scale, value, model.reverseY);
+          validCount++;
+          lastPoint = { x: x, y: y };
+          if (prev) {
+            g.appendChild(
+              svg("path", {
+                d: "M " + round2(prev.x) + " " + round2(prev.y) + " L " + round2(x) + " " + round2(y),
+                class: "chart-line",
+              })
+            );
+          }
+          prev = { x: x, y: y };
+        }
+        if (validCount === 1 && lastPoint) {
+          g.appendChild(
+            svg("circle", {
+              cx: round2(lastPoint.x),
+              cy: round2(lastPoint.y),
+              r: 3,
+              class: "chart-dot",
+            })
+          );
+        }
+      } else {
+        item.points.forEach(function (point) {
+          if (!isNum(point.y)) return;
+          var x = slotX[point.slotIndex];
+          var y = yDataPos(plot, scale, point.y, model.reverseY);
+          var circle = svg("circle", {
+            cx: round2(x),
+            cy: round2(y),
+            r: 3.5,
+            class: "chart-dot",
+          });
+          var tip = svg("title", {});
+          tip.textContent =
+            model.xLayout.label(model.xLayout.slots[point.slotIndex]) +
+            ": " +
+            item.label +
+            " " +
+            fmtDatum(point.y, item.unit);
+          circle.appendChild(tip);
+          g.appendChild(circle);
+        });
+      }
+      marks.appendChild(g);
+    });
+  }
+
+  function drawDataBarSeries(marks, plot, model, scale, seriesList, view, baselineY, slotX) {
+    var slotCount = model.xLayout.count;
+    var missingY = plot.top + plot.h - 4;
+    var band = plot.w / Math.max(1, slotCount);
+    if (view === "stacked_bar") {
+      var stackedWidth = Math.max(1, band * 0.58);
+      for (var i = 0; i < slotCount; i++) {
+        var center = slotX[i];
+        var x = model.xLayout.category
+          ? center - stackedWidth / 2
+          : Math.max(plot.left, Math.min(plot.left + plot.w - stackedWidth, center - stackedWidth / 2));
+        var posBase = 0;
+        var negBase = 0;
+        var anyValue = false;
+        var anyNull = false;
+        seriesList.forEach(function (item) {
+          var value = item.valuesBySlot[i];
+          if (!isNum(value)) {
+            if (item.nullSlots[i]) anyNull = true;
+            return;
+          }
+          anyValue = true;
+          var base = value >= 0 ? posBase : negBase;
+          var top = base + value;
+          var y0 = yDataPos(plot, scale, base, model.reverseY);
+          var y1 = yDataPos(plot, scale, top, model.reverseY);
+          var y = Math.min(y0, y1);
+          var height = Math.abs(y1 - y0);
+          if (height > 0) {
+            marks.appendChild(
+              svg("rect", {
+                x: round2(x),
+                y: round2(y),
+                width: round2(stackedWidth),
+                height: round2(height),
+                rx: 1,
+                class: "chart-bar " + item.colorClass + (item.dashClass || ""),
+              })
+            );
+          }
+          if (value >= 0) posBase = top;
+          else negBase = top;
+        });
+        if (!anyValue && anyNull) addDataMissingMark(marks, center, missingY);
+      }
+      return;
+    }
+    var clusterWidth = band * 0.72;
+    var count = Math.max(1, seriesList.length);
+    var gap = count > 1 && clusterWidth / count > 4 ? 1 : 0;
+    var eachWidth = Math.max(1, (clusterWidth - gap * (count - 1)) / count);
+    for (var i = 0; i < slotCount; i++) {
+      var center = slotX[i];
+      var groupLeft = model.xLayout.category
+        ? center - clusterWidth / 2
+        : Math.max(plot.left, Math.min(plot.left + plot.w - clusterWidth, center - clusterWidth / 2));
+      seriesList.forEach(function (item, si) {
+        var barX = groupLeft + si * (eachWidth + gap);
+        var value = item.valuesBySlot[i];
+        if (!isNum(value)) {
+          if (item.nullSlots[i]) addDataMissingMark(marks, barX + eachWidth / 2, missingY);
+          return;
+        }
+        if (value === 0) {
+          marks.appendChild(
+            svg("line", {
+              x1: round2(barX),
+              x2: round2(barX + eachWidth),
+              y1: round2(baselineY),
+              y2: round2(baselineY),
+              class: "chart-zero " + item.colorClass + (item.dashClass || ""),
+            })
+          );
+          return;
+        }
+        var valueY = yDataPos(plot, scale, value, model.reverseY);
+        var y = Math.min(baselineY, valueY);
+        var height = Math.abs(valueY - baselineY);
+        if (!(height > 0)) return;
+        marks.appendChild(
+          svg("rect", {
+            x: round2(barX),
+            y: round2(y),
+            width: round2(eachWidth),
+            height: round2(height),
+            rx: 1,
+            class: "chart-bar " + item.colorClass + (item.dashClass || ""),
+          })
+        );
+      });
+    }
+  }
+
+  function dataHoverY(plot, scale, reverse, seriesList, index, fallback) {
+    var best = null;
+    seriesList.forEach(function (item) {
+      var value = item.valuesBySlot[index];
+      if (!isNum(value)) return;
+      var y = yDataPos(plot, scale, value, reverse);
+      if (best === null || y < best) best = y;
+    });
+    return best === null ? fallback : best;
+  }
+
+  function createDataHoverHandle(opts) {
+    var wrapper = opts.wrapper;
+    var plot = opts.plot;
+    var W = opts.W;
+    var H = opts.H;
+    var tooltip = make("div", "chart-tooltip");
+    tooltip.hidden = true;
+    tooltip.setAttribute("aria-hidden", "true");
+    wrapper.appendChild(tooltip);
+    var guide = svg("line", {
+      x1: 0,
+      y1: plot.top,
+      x2: 0,
+      y2: plot.top + plot.h,
+      class: "chart-hover-line",
+      visibility: "hidden",
+    });
+    opts.overlay.appendChild(guide);
+
+    function fillTooltip(index) {
+      clear(tooltip);
+      tooltip.appendChild(make("div", "chart-tooltip-date", opts.slots[index].label));
+      var any = false;
+      opts.series.forEach(function (item) {
+        var value = item.valuesBySlot[index];
+        var hasVal = isNum(value);
+        var row = make("div", "chart-tooltip-row");
+        row.appendChild(
+          make("span", "chart-swatch " + item.colorClass + (item.dashClass || ""))
+        );
+        row.appendChild(make("span", "chart-tooltip-label", item.label));
+        row.appendChild(
+          make("span", "chart-tooltip-value", hasVal ? fmtDatum(value, item.unit) : "no data")
+        );
+        tooltip.appendChild(row);
+        any = true;
+      });
+      if (!any) tooltip.appendChild(make("div", "chart-tooltip-row", "No data"));
+    }
+
+    return {
+      slots: opts.slots,
+      series: opts.series,
+      xFor: opts.xFor,
+      yFor: opts.yFor,
+      showGuide: function (index) {
+        var x = round2(opts.xFor(index));
+        guide.setAttribute("x1", x);
+        guide.setAttribute("x2", x);
+        guide.setAttribute("visibility", "visible");
+      },
+      hideGuide: function () {
+        guide.setAttribute("visibility", "hidden");
+      },
+      showTooltip: function (index) {
+        fillTooltip(index);
+        tooltip.hidden = false;
+        var rect = wrapper.getBoundingClientRect();
+        var widthPx = rect.width || W;
+        var heightPx = rect.height || H;
+        var x = opts.xFor(index);
+        var y = opts.yFor(index);
+        var leftPx = (x / W) * widthPx;
+        var topPx = (y / H) * heightPx;
+        var tipWidth = tooltip.offsetWidth || 140;
+        var tipHeight = tooltip.offsetHeight || 40;
+        var left = Math.max(tipWidth / 2 + 4, Math.min(widthPx - tipWidth / 2 - 4, leftPx));
+        tooltip.style.left = round2(left) + "px";
+        if (topPx < tipHeight + 20) {
+          tooltip.classList.add("chart-tooltip-below");
+          tooltip.style.top = round2(Math.min(heightPx - tipHeight - 4, topPx + 12)) + "px";
+        } else {
+          tooltip.classList.remove("chart-tooltip-below");
+          tooltip.style.top = round2(topPx - 8) + "px";
+        }
+      },
+      hideTooltip: function () {
+        tooltip.hidden = true;
+      },
+      attachPointer: function (onIndex, onOut) {
+        wrapper.addEventListener("pointermove", function (event) {
+          var rect = wrapper.getBoundingClientRect();
+          if (!rect.width) return;
+          var localX = (event.clientX - rect.left) * (W / rect.width);
+          if (localX < plot.left || localX > plot.left + plot.w) {
+            onOut();
+            return;
+          }
+          var best = Infinity;
+          var bestIndex = 0;
+          var count = opts.slots.length;
+          for (var i = 0; i < count; i++) {
+            var distance = Math.abs(opts.xFor(i) - localX);
+            if (distance < best) {
+              best = distance;
+              bestIndex = i;
+            }
+          }
+          onIndex(bestIndex);
+        });
+        wrapper.addEventListener("pointerleave", function () {
+          onOut();
+        });
+      },
+    };
+  }
+
+  function createDataHoverController(fig, handles) {
+    if (!handles.length) return;
+    var activeIndex = null;
+    var activeHandle = handles[0];
+    var live = fig.querySelector(".chart-live");
+    if (!live) {
+      live = make("div", "chart-live");
+      live.setAttribute("aria-live", "polite");
+      live.setAttribute("aria-atomic", "true");
+      fig.appendChild(live);
+    }
+
+    function announce(handle, index) {
+      var parts = [handle.slots[index].label];
+      handle.series.forEach(function (item) {
+        var value = item.valuesBySlot[index];
+        parts.push(item.label + " " + (isNum(value) ? fmtDatum(value, item.unit) : "no data"));
+      });
+      live.textContent = parts.join(", ");
+    }
+
+    function hideAll() {
+      activeIndex = null;
+      handles.forEach(function (handle) {
+        handle.hideGuide();
+        handle.hideTooltip();
+      });
+    }
+
+    function showAt(index, source, shouldAnnounce) {
+      var count = handles[0].slots.length;
+      if (!count) return;
+      index = Math.max(0, Math.min(count - 1, index));
+      var target = source || activeHandle || handles[0];
+      activeIndex = index;
+      activeHandle = target;
+      handles.forEach(function (handle) {
+        handle.showGuide(index);
+        if (handle !== target) handle.hideTooltip();
+      });
+      target.showTooltip(index);
+      if (shouldAnnounce) announce(target, index);
+    }
+
+    handles.forEach(function (handle) {
+      handle.attachPointer(
+        function (index) {
+          showAt(index, handle);
+        },
+        function () {
+          hideAll();
+        }
+      );
+    });
+
+    fig.addEventListener("keydown", function (event) {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (
+        event.target &&
+        event.target !== fig &&
+        event.target.closest &&
+        event.target.closest("button, .chart-data")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      var count = handles[0].slots.length;
+      if (!count) return;
+      var next;
+      if (activeIndex === null) {
+        next = event.key === "ArrowRight" ? 0 : count - 1;
+      } else {
+        next = (activeIndex + (event.key === "ArrowRight" ? 1 : -1) + count) % count;
+      }
+      showAt(next, activeHandle || handles[0], true);
+    });
+
+    fig.addEventListener("blur", function () {
+      hideAll();
+    });
+  }
+
+  function dataLegendEntries(seriesList, view) {
+    return seriesList.map(function (item) {
+      var shape = "";
+      if (view === "line" || view === "area") shape = "line";
+      if (view === "scatter" && item.lineOverlay) shape = "line";
+      return {
+        label: item.label,
+        colorClass: item.colorClass,
+        dashClass: item.dashClass || "",
+        planned: false,
+        shape: shape,
+      };
+    });
+  }
+
+  function formatDataCell(cell, column) {
+    if (cell === null || cell === undefined) return "—";
+    var kind = columnKind(column);
+    if (typeof cell === "number") return fmtDatum(cell, columnUnit(column));
+    if (typeof cell === "string") {
+      if (kind === "number" && cell.trim() !== "") {
+        var parsed = Number(cell);
+        if (isFinite(parsed)) return fmtDatum(parsed, columnUnit(column));
+      }
+      if (kind === "date") return formatDateCellText(cell);
+      return cell;
+    }
+    return String(cell);
+  }
+
+  // Rows drawn at a time; a recorded trace has thousands.
+  var DATA_ROWS_PER_PAGE = 200;
+
+  // Columns that say what a row is, next to the plotted values.
+  var ROW_CONTEXT_COLUMNS = [
+    "day",
+    "t_s",
+    "lap",
+    "name",
+    "interval_s",
+    "athlete",
+    "title",
+    "discipline",
+    "channel",
+    "zone",
+  ];
+
+  // Chooses what "Show data" lists: the plotted columns, then the context that
+  // differs between rows. Context shared by every row becomes one line, and the
+  // columns left out are named. A table visual (or no encoding) lists everything.
+  function dataTableLayout(table, encoding, listAll) {
+    var columns = Array.isArray(table.columns) ? table.columns : [];
+    var rows = Array.isArray(table.rows) ? table.rows : [];
+    var order = [];
+    function add(index) {
+      if (index >= 0 && order.indexOf(index) === -1) order.push(index);
+    }
+    var enc = encoding && typeof encoding === "object" ? encoding : {};
+    add(findColumnIndex(columns, enc.x));
+    if (listAll || !order.length) {
+      columns.forEach(function (_, index) {
+        add(index);
+      });
+      return { columns: columns, rows: rows, order: order, shared: [], hidden: [] };
+    }
+    add(findColumnIndex(columns, enc.series));
+    (Array.isArray(enc.y) ? enc.y : []).forEach(function (name) {
+      add(findColumnIndex(columns, name));
+    });
+    var shared = [];
+    var sharedIndexes = [];
+    ROW_CONTEXT_COLUMNS.forEach(function (name) {
+      var index = findColumnIndex(columns, name);
+      if (index < 0 || order.indexOf(index) >= 0) return;
+      var first = rows.length ? rows[0][index] : null;
+      var varies = rows.some(function (row) {
+        return row[index] !== first;
+      });
+      if (varies) {
+        add(index);
+        return;
+      }
+      sharedIndexes.push(index);
+      if (first !== null && first !== undefined && first !== "") {
+        shared.push(formatDataCell(first, columns[index]));
+      }
+    });
+    var hidden = [];
+    columns.forEach(function (column, index) {
+      if (order.indexOf(index) >= 0 || sharedIndexes.indexOf(index) >= 0) return;
+      if (/_id$/.test(String(column && column.name))) return;
+      hidden.push(columnLabel(column));
+    });
+    return { columns: columns, rows: rows, order: order, shared: shared, hidden: hidden };
+  }
+
+  function appendDataRows(tbody, layout, from, to) {
+    var fragment = document.createDocumentFragment();
+    for (var i = from; i < to; i++) {
+      var cells = Array.isArray(layout.rows[i]) ? layout.rows[i] : [];
+      var tr = document.createElement("tr");
+      layout.order.forEach(function (columnIndex, position) {
+        var column = layout.columns[columnIndex];
+        var node = make(
+          position === 0 ? "th" : "td",
+          columnKind(column) === "text" ? "chart-data-text" : null,
+          formatDataCell(cells[columnIndex], column)
+        );
+        if (position === 0) node.scope = "row";
+        tr.appendChild(node);
+      });
+      fragment.appendChild(tr);
+    }
+    tbody.appendChild(fragment);
+  }
+
+  function countText(value) {
+    return value.toLocaleString("en-US");
+  }
+
+  function genericDataWrap(table, encoding, state, listAll) {
+    var layout = dataTableLayout(table, encoding, listAll);
+    var total = layout.rows.length;
+    var block = make("div", "chart-data-block");
+    if (layout.shared.length) {
+      block.appendChild(make("div", "chart-data-caption", layout.shared.join(" · ")));
+    }
+
+    var wrapper = make("div", "chart-data");
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute("role", "region");
+    wrapper.setAttribute("aria-label", "Chart data");
+    var node = make("table", "chart-data-table");
+    var thead = document.createElement("thead");
+    var headRow = document.createElement("tr");
+    layout.order.forEach(function (columnIndex) {
+      var column = layout.columns[columnIndex];
+      var th = make(
+        "th",
+        columnKind(column) === "text" ? "chart-data-text" : null,
+        columnLabel(column)
+      );
+      th.scope = "col";
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    node.appendChild(thead);
+    var tbody = document.createElement("tbody");
+    node.appendChild(tbody);
+    wrapper.appendChild(node);
+    block.appendChild(wrapper);
+
+    // The figure is redrawn on resize, so the row count lives in `state`.
+    var shown = Math.min(total, Math.max(DATA_ROWS_PER_PAGE, state.tableRows || 0));
+    appendDataRows(tbody, layout, 0, shown);
+
+    if (total > DATA_ROWS_PER_PAGE) {
+      var footer = make("div", "chart-data-footer");
+      var status = make("span", "chart-data-status");
+      status.setAttribute("role", "status");
+      footer.appendChild(status);
+      var more = make("button", "chart-toggle chart-data-more");
+      more.type = "button";
+      var update = function () {
+        status.textContent = "Showing " + countText(shown) + " of " + countText(total) + " rows";
+        more.textContent = "Show " + Math.min(DATA_ROWS_PER_PAGE, total - shown) + " more";
+      };
+      update();
+      if (shown < total) footer.appendChild(more);
+      more.addEventListener("click", function () {
+        var next = Math.min(total, shown + DATA_ROWS_PER_PAGE);
+        appendDataRows(tbody, layout, shown, next);
+        shown = next;
+        state.tableRows = shown;
+        update();
+        if (shown === total) {
+          wrapper.focus({ preventScroll: true });
+          footer.removeChild(more);
+        }
+      });
+      block.appendChild(footer);
+    }
+    if (layout.hidden.length) {
+      block.appendChild(
+        make(
+          "div",
+          "chart-data-caption",
+          "Not shown: " + layout.hidden.join(", ") + ". The CSV or Markdown export has every column."
+        )
+      );
+    }
+    return block;
+  }
+
+  function renderDataStat(fig, state, seriesList, model) {
+    var grid = make("div", "chart-stat-grid");
+    var parts = [];
+    seriesList.forEach(function (item) {
+      var latest = null;
+      item.points.forEach(function (point) {
+        if (point && isNum(point.y)) latest = point;
+      });
+      var tile = make("div", "chart-stat");
+      tile.appendChild(make("div", "chart-stat-label", item.label));
+      tile.appendChild(
+        make("div", "chart-stat-value", latest ? fmtDatum(latest.y, item.unit) : "—")
+      );
+      grid.appendChild(tile);
+      parts.push(item.label + " " + (latest ? fmtDatum(latest.y, item.unit) : "no data"));
+    });
+    fig.appendChild(grid);
+    return parts;
+  }
+
+  function drawDataFigure(container, state, resolved) {
+    var title =
+      resolved.title !== null && resolved.title !== undefined && resolved.title !== ""
+        ? String(resolved.title)
+        : "Chart";
+    var model = buildDataModel(resolved);
+    model.title = title;
+    var view = normalizeView(resolved.view);
+    var notes = model.notes.slice();
+
+    var fig = make("figure", "chart");
+    fig.setAttribute("role", "group");
+    fig.setAttribute("aria-label", title);
+    fig.setAttribute("tabindex", "0");
+    fig.appendChild(make("figcaption", "chart-title", title));
+
+    var subtitleBit = [];
+    var fitted = fittedSubtitle(model.fitted);
+    if (fitted) subtitleBit.push(fitted);
+    if (view === "stat" && model.rows.length > 1) subtitleBit.push(model.rows.length + " rows");
+    var subtitleText = subtitleBit.join(" · ");
+    if (subtitleText) fig.appendChild(make("div", "chart-subtitle", subtitleText));
+    if (resolved.error) {
+      var errorBox = make("div", "chart-error", String(resolved.error));
+      errorBox.setAttribute("role", "alert");
+      fig.appendChild(errorBox);
+    }
+    container.appendChild(fig);
+
+    var emptyInfo = {
+      legend: null,
+      notes: notes,
+      dataWrap: null,
+      summary: title + ". No data." + (subtitleText ? " " + subtitleText + "." : ""),
+    };
+    if (!model.columns.length || !model.rows.length) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      finishFigure(fig, state, emptyInfo);
+      return;
+    }
+
+    if (view === "table") {
+      fig.appendChild(genericDataWrap(model.table, resolved.encoding, state, true));
+      finishFigure(fig, state, {
+        legend: null,
+        notes: notes,
+        dataWrap: null,
+        summary:
+          title + ". Data table with " + model.rows.length + " rows." +
+          (subtitleText ? " " + subtitleText + "." : ""),
+      });
+      return;
+    }
+
+    if (view === "stat") {
+      var statParts = renderDataStat(fig, state, model.series, model);
+      finishFigure(fig, state, {
+        legend: null,
+        notes: notes,
+        dataWrap: genericDataWrap(model.table, resolved.encoding, state, false),
+        summary:
+          title + ". Stat. " + statParts.join(", ") + "." +
+          (subtitleText ? " " + subtitleText + "." : ""),
+      });
+      return;
+    }
+
+    model.series.forEach(function (item) {
+      if (view === "scatter" && item.yOrder > 0) item.lineOverlay = true;
+    });
+    var plottedSeries = model.series.filter(function (item) {
+      return item.hasData;
+    });
+    if (!plottedSeries.length || !model.xLayout.count) {
+      fig.appendChild(make("div", "chart-empty", "No data to display."));
+      finishFigure(fig, state, emptyInfo);
+      return;
+    }
+    applyDataPalette(plottedSeries, state.palette);
+
+    var groups = groupDataSeries(plottedSeries);
+    var host = make("div", "chart-plots");
+    fig.appendChild(host);
+    var handles = [];
+    var slotLabels = model.xLayout.slots.map(function (slot) {
+      return { label: model.xLayout.label(slot) };
+    });
+
+    groups.forEach(function (group, gi) {
+      var isLast = gi === groups.length - 1;
+      var scale = buildYScale(group, view, model);
+      if (!scale) return;
+      var subplot = make("div", "chart-subplot");
+      if (groups.length > 1) {
+        subplot.appendChild(make("div", "chart-unit-label", group.unit ? group.unit : "Value"));
+      }
+      var wrapper = make("div", "chart-plot");
+      subplot.appendChild(wrapper);
+      host.appendChild(subplot);
+
+      var W = measureWidth(host, fig, 320);
+      var plot = createPlot(W, {
+        bottom: isLast ? 30 : 14,
+        label: title + (groups.length > 1 ? " — " + (group.unit || "Value") : ""),
+      });
+      var axes = svg("g", { class: "chart-axes" });
+      var marks = svg("g", { class: "chart-marks" });
+      var overlay = svg("g", { class: "chart-overlay" });
+      plot.svg.appendChild(axes);
+      plot.svg.appendChild(marks);
+      plot.svg.appendChild(overlay);
+
+      drawDataYAxis(axes, plot, scale, group.unit, model.reverseY);
+      drawDataXAxis(axes, plot, model.xLayout, isLast);
+
+      var baselineY = dataBaselineY(plot, scale, model.reverseY);
+      var slotX = [];
+      for (var i = 0; i < model.xLayout.count; i++) {
+        slotX.push(slotXPos(plot, model.xLayout, i));
+      }
+      if (view === "scatter") {
+        drawDataScatterSeries(marks, plot, model, scale, group.series, slotX);
+      } else if (view === "bar" || view === "stacked_bar") {
+        drawDataBarSeries(marks, plot, model, scale, group.series, view, baselineY, slotX);
+      } else {
+        drawDataLineSeries(marks, plot, model, scale, group.series, view, baselineY, slotX);
+      }
+      drawDataReferenceLines(overlay, plot, model.xLayout, scale, model.reverseY, model.refs);
+
+      wrapper.appendChild(plot.svg);
+      handles.push(
+        createDataHoverHandle({
+          wrapper: wrapper,
+          overlay: overlay,
+          plot: plot,
+          W: W,
+          H: plot.H,
+          slots: slotLabels,
+          series: group.series,
+          xFor: function (index) {
+            return slotX[index];
+          },
+          yFor: function (index) {
+            return dataHoverY(plot, scale, model.reverseY, group.series, index, baselineY);
+          },
+        })
+      );
+    });
+
+    createDataHoverController(fig, handles);
+
+    var kindLabels = {
+      line: "Line chart",
+      area: "Area chart",
+      scatter: "Scatter chart",
+      bar: "Bar chart",
+      stacked_bar: "Stacked bar chart",
+    };
+    var kind = kindLabels[view] || "Chart";
+    finishFigure(fig, state, {
+      legend: dataLegendEntries(plottedSeries, view),
+      notes: notes,
+      dataWrap: genericDataWrap(model.table, resolved.encoding, state, false),
+      summary:
+        title + ". " + kind + ". " +
+        (subtitleText ? subtitleText + ". " : "") +
+        model.rows.length + " rows.",
+    });
+  }
+
+  function isAttached(node) {
+    if (node.isConnected !== undefined) return node.isConnected;
+    return document.documentElement.contains(node);
+  }
+
+  function render(container, resolved, options) {
+    if (!container) return;
+    if (cleanups) {
+      var previous = cleanups.get(container);
+      if (previous) {
+        try {
+          previous();
+        } catch (err) {
+          // ignore cleanup errors
+        }
+        cleanups.delete(container);
+      }
+    }
+    options = options && typeof options === "object" ? options : {};
+    var state = {
+      tableOpen: Boolean(options.tableOpen),
+      onTableToggle: typeof options.onTableToggle === "function" ? options.onTableToggle : null,
+    };
+    resolved = resolved && typeof resolved === "object" ? resolved : {};
+    state.palette =
+      options.colorMap && typeof options.colorMap === "object"
+        ? options.colorMap
+        : createColorMap([resolved]);
+
+    function drawFigure() {
+      clear(container);
+      if (isDataVisual(resolved)) {
+        drawDataFigure(container, state, resolved);
+        return;
+      }
+      var view = normalizeView(resolved.view);
+      var title =
+        resolved.title !== null && resolved.title !== undefined && resolved.title !== ""
+          ? String(resolved.title)
+          : "Chart";
+
+      var fig = make("figure", "chart");
+      fig.setAttribute("role", "group");
+      fig.setAttribute("aria-label", title);
+      fig.setAttribute("tabindex", "0");
+      fig.appendChild(make("figcaption", "chart-title", title));
+
+      var collected = collectSeries(resolved);
+      applyPalette(collected.series, state.palette);
+      var results = collected.results;
+      var allSeries = collected.series;
+      var bucket =
+        results.length && results[0] && typeof results[0].bucket === "string"
+          ? results[0].bucket
+          : "day";
+      var notes = [];
+      results.forEach(function (result) {
+        if (Array.isArray(result.notes)) {
+          result.notes.forEach(function (note) {
+            if (typeof note === "string") notes.push(note);
+          });
+        }
+      });
+
+      var viableSeries = allSeries.filter(hasValues);
+      var emptySeries = allSeries.filter(function (item) {
+        return !hasValues(item);
+      });
+      var emptyMessages = [];
+      emptySeries.forEach(function (item) {
+        var message = emptyMessageForNature(item.nature);
+        if (emptyMessages.indexOf(message) === -1) emptyMessages.push(message);
+      });
+
+      var subtitle = subtitleParts(results, allSeries.length ? allSeries : viableSeries);
+      var subtitleText = subtitle.join(" · ");
+      if (subtitleText) fig.appendChild(make("div", "chart-subtitle", subtitleText));
+      if (resolved.error) {
+        var errorBox = make("div", "chart-error", String(resolved.error));
+        errorBox.setAttribute("role", "alert");
+        fig.appendChild(errorBox);
+      }
+
+      container.appendChild(fig);
+
+      var info;
+      if (!results.length) {
+        fig.appendChild(make("div", "chart-empty", "No data to display."));
+        info = {
+          legend: null,
+          notes: notes,
+          dataWrap: null,
+          summary: title + ". No data." + (subtitleText ? " " + subtitleText + "." : ""),
+        };
+      } else {
+        var dates = collectDates(viableSeries);
+        if (!viableSeries.length) {
+          var emptyMessage = emptyMessages.length ? emptyMessages.join(" ") : "No data to display.";
+          fig.appendChild(make("div", "chart-empty", emptyMessage));
+          info = {
+            legend: null,
+            notes: notes,
+            dataWrap: null,
+            summary: title + ". " + emptyMessage + (subtitleText ? " " + subtitleText + "." : ""),
+          };
+        } else {
+          if (emptyMessages.length) {
+            emptyMessages.forEach(function (message) {
+              notes.push(message);
+            });
+          }
+          var hasCurrent = dates.some(function (date) {
+            return viableSeries.some(function (item) {
+              return isCurrentBucket(date, item.bucket || bucket, item);
+            });
+          });
+          if (hasCurrent) {
+            var progress = inProgressNote(bucket);
+            if (progress) notes.push(progress);
+          }
+          var ctx = {
+            title: title,
+            view: view,
+            results: results,
+            series: viableSeries,
+            allSeries: allSeries,
+            dates: dates,
+            bucket: bucket,
+            notes: notes,
+            subtitle: subtitleText,
+          };
+          if (view === "scatter") info = renderScatter(fig, state, ctx);
+          else if (view === "stat") info = renderStat(fig, state, ctx);
+          else if (view === "table") info = renderTable(fig, state, ctx);
+          else if (view === "line" || view === "area") info = renderLineOrArea(fig, state, ctx, view);
+          else info = renderBars(fig, state, ctx, view);
+        }
+      }
+      finishFigure(fig, state, info);
+    }
+
+    function measuredWidth() {
+      var host = container.querySelector(".chart-plots");
+      if (host && host.clientWidth) return Math.round(host.clientWidth);
+      var fig = container.querySelector(".chart");
+      if (fig && fig.clientWidth) return Math.round(fig.clientWidth);
+      if (container.clientWidth) return Math.round(container.clientWidth);
+      return 320;
+    }
+
+    drawFigure();
+
+    var lastWidth = measuredWidth();
+    var resizeObserver = null;
+    var windowHandler = null;
+    var rafId = null;
+    var raf =
+      typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame.bind(window)
+        : function (fn) {
+            return setTimeout(fn, 16);
+          };
+    var caf =
+      typeof window.cancelAnimationFrame === "function"
+        ? window.cancelAnimationFrame.bind(window)
+        : clearTimeout;
+
+    function cleanup() {
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      if (windowHandler) {
+        window.removeEventListener("resize", windowHandler);
+        windowHandler = null;
+      }
+      if (rafId !== null) {
+        caf(rafId);
+        rafId = null;
+      }
+      if (cleanups) cleanups.delete(container);
+    }
+
+    function applyResize() {
+      rafId = null;
+      if (!isAttached(container)) {
+        cleanup();
+        return;
+      }
+      var width = measuredWidth();
+      if (width && Math.abs(width - lastWidth) > 1) {
+        lastWidth = width;
+        drawFigure();
+      }
+    }
+
+    function onResize() {
+      if (!isAttached(container)) {
+        cleanup();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = raf(applyResize);
+    }
+
+    if (typeof window.ResizeObserver === "function") {
+      resizeObserver = new window.ResizeObserver(onResize);
+      resizeObserver.observe(container);
+    } else {
+      windowHandler = onResize;
+      window.addEventListener("resize", windowHandler);
+    }
+    rafId = raf(function () {
+      rafId = null;
+      applyResize();
+    });
+    if (cleanups) cleanups.set(container, cleanup);
+  }
+
+  function destroy(container) {
+    if (!container || !cleanups) return;
+    var cleanup = cleanups.get(container);
+    if (cleanup) {
+      try {
+        cleanup();
+      } catch (err) {
+        // ignore cleanup errors
+      }
+    }
+  }
+
+  window.OpenPeaksCharts = { render: render, destroy: destroy, colorMap: createColorMap };
+})();

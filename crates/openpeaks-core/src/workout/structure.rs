@@ -1,11 +1,11 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::error::CoreError;
 
 use super::{
-    Block, IntensityClass, IntensityMetric, Issue, LengthUnit, PaceZoneDefaults, Sport, Step,
-    TargetRange, WorkoutDraft,
+    AthleteZoneSet, Block, IntensityClass, IntensityMetric, Issue, LengthUnit, PaceZoneDefaults,
+    Sport, Step, TargetRange, WorkoutDraft, pace_zone_defaults,
 };
 
 pub const MAX_EXPANDED_STEPS: usize = 1000;
@@ -194,6 +194,103 @@ fn tp_targetless_default(
         IntensityMetric::Rpe => (1.0, 2.0),
     };
     Some(TargetRange { min, max })
+}
+
+/// One targetless warm-up, cool-down or rest step and the default target
+/// upload will supply for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetlessDefaultTarget {
+    pub block: usize,
+    pub step: usize,
+    pub text: Option<String>,
+    pub is_default: bool,
+}
+
+/// Lists every targetless warm-up, cool-down and rest step in `draft` with the
+/// concrete default upload uses for the athlete. `zones == None` means the
+/// athlete context could not be loaded, so every `text` is `None`.
+pub fn targetless_default_targets(
+    draft: &WorkoutDraft,
+    zones: Option<&[AthleteZoneSet]>,
+    ftp_watts: Option<f64>,
+) -> Vec<TargetlessDefaultTarget> {
+    let pace_zones = zones
+        .map(|zones| pace_zone_defaults(zones, draft.sport))
+        .unwrap_or_default();
+    let metric = draft.primary_intensity;
+    let mut targets = Vec::new();
+    let mut push = |block: usize, step_index: usize, step: &Step| {
+        if !is_targetless_default_step(step) {
+            return;
+        }
+        let text = zones.and_then(|_| {
+            let metric = metric?;
+            let range = tp_targetless_default(step, draft.sport, metric, pace_zones)?;
+            targetless_default_text(metric, range, ftp_watts)
+        });
+        targets.push(TargetlessDefaultTarget {
+            block,
+            step: step_index,
+            text,
+            is_default: true,
+        });
+    };
+    for (block_index, block) in draft.blocks.iter().enumerate() {
+        match block {
+            Block::Step(step) => push(block_index, 0, step),
+            Block::Repeat { steps, .. } => {
+                for (step_index, step) in steps.iter().enumerate() {
+                    push(block_index, step_index, step);
+                }
+            }
+        }
+    }
+    targets
+}
+
+fn targetless_default_text(
+    metric: IntensityMetric,
+    range: TargetRange,
+    ftp_watts: Option<f64>,
+) -> Option<String> {
+    let (min, max) = match metric {
+        IntensityMetric::Watt => {
+            let ftp = ftp_watts.filter(|ftp| ftp.is_finite() && *ftp > 0.0)?;
+            (range.min * ftp / 100.0, range.max * ftp / 100.0)
+        }
+        _ => (range.min, range.max),
+    };
+    let range_text = format_default_range(min, max);
+    let suffix = match metric {
+        IntensityMetric::PercentOfFtp => "% FTP",
+        IntensityMetric::PercentOfMaxHr => "% max HR",
+        IntensityMetric::PercentOfThresholdHr => "% threshold HR",
+        IntensityMetric::PercentOfThresholdPace => "% threshold pace",
+        IntensityMetric::Rpe => " RPE",
+        IntensityMetric::Watt => " W",
+    };
+    Some(format!("{range_text}{suffix}"))
+}
+
+fn format_default_range(min: f64, max: f64) -> String {
+    let lo = format_default_number(min);
+    let hi = format_default_number(max);
+    if min == 0.0 && max > 0.0 {
+        format!("up to {hi}")
+    } else if lo == hi {
+        lo
+    } else {
+        format!("{lo}–{hi}")
+    }
+}
+
+fn format_default_number(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    if rounded.fract() == 0.0 {
+        format!("{}", rounded as i64)
+    } else {
+        format!("{rounded}")
+    }
 }
 
 fn inner_step(
@@ -1524,6 +1621,189 @@ mod tests {
                 )),
             ],
         )
+    }
+
+    #[test]
+    fn targetless_default_targets_list_upload_defaults_for_pace_and_bike() {
+        use crate::workout::{AthleteZone, AthleteZoneSet, ZoneFamily};
+
+        let pace_zones = vec![AthleteZoneSet {
+            sport: Some(Sport::Run),
+            family: ZoneFamily::Pace,
+            primary_intensity: IntensityMetric::PercentOfThresholdPace,
+            zones: vec![
+                AthleteZone {
+                    id: "1".into(),
+                    label: "Zone 1".into(),
+                    target: TargetRange {
+                        min: 55.25,
+                        max: 72.75,
+                    },
+                },
+                AthleteZone {
+                    id: "2".into(),
+                    label: "Zone 2".into(),
+                    target: TargetRange {
+                        min: 75.5,
+                        max: 87.25,
+                    },
+                },
+            ],
+        }];
+        let pace = draft(
+            Some(Sport::Run),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfThresholdPace),
+            vec![
+                Block::Step(step(
+                    "Warm up",
+                    IntensityClass::WarmUp,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                )),
+                Block::Repeat {
+                    repetitions: 2,
+                    steps: vec![
+                        step(
+                            "Work",
+                            IntensityClass::Active,
+                            LengthUnit::Second,
+                            60,
+                            target(105.0, 115.0),
+                        ),
+                        step("Rest", IntensityClass::Rest, LengthUnit::Second, 60, None),
+                    ],
+                },
+                Block::Step(step(
+                    "Cool down",
+                    IntensityClass::CoolDown,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                )),
+            ],
+        );
+        let targets = targetless_default_targets(&pace, Some(&pace_zones), None);
+        assert_eq!(targets.len(), 3);
+        assert_eq!(
+            targets[0],
+            TargetlessDefaultTarget {
+                block: 0,
+                step: 0,
+                text: Some("55.25–81.38% threshold pace".into()),
+                is_default: true,
+            }
+        );
+        assert_eq!(targets[1].block, 1);
+        assert_eq!(targets[1].step, 1);
+        assert_eq!(
+            targets[1].text.as_deref(),
+            Some("55.25–72.75% threshold pace")
+        );
+        assert_eq!(
+            targets[2],
+            TargetlessDefaultTarget {
+                block: 2,
+                step: 0,
+                text: Some("55.25–81.38% threshold pace".into()),
+                is_default: true,
+            }
+        );
+        let without_context = targetless_default_targets(&pace, None, None);
+        assert_eq!(without_context.len(), 3);
+        assert!(without_context.iter().all(|target| target.text.is_none()));
+
+        let ftp_bike = draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfFtp),
+            vec![Block::Step(step(
+                "Warm up",
+                IntensityClass::WarmUp,
+                LengthUnit::Second,
+                600,
+                None,
+            ))],
+        );
+        assert_eq!(
+            targetless_default_targets(&ftp_bike, Some(&[]), None)[0]
+                .text
+                .as_deref(),
+            Some("40–50% FTP")
+        );
+
+        let watt_bike = draft(
+            Some(Sport::Bike),
+            LengthMetric::Duration,
+            Some(IntensityMetric::Watt),
+            vec![Block::Step(step(
+                "Rest",
+                IntensityClass::Rest,
+                LengthUnit::Second,
+                120,
+                None,
+            ))],
+        );
+        assert_eq!(
+            targetless_default_targets(&watt_bike, Some(&[]), Some(500.0))[0]
+                .text
+                .as_deref(),
+            Some("200–250 W")
+        );
+        assert!(
+            targetless_default_targets(&watt_bike, Some(&[]), None)[0]
+                .text
+                .is_none()
+        );
+
+        let zero_min_zones = vec![AthleteZoneSet {
+            sport: Some(Sport::Run),
+            family: ZoneFamily::Pace,
+            primary_intensity: IntensityMetric::PercentOfThresholdPace,
+            zones: vec![
+                AthleteZone {
+                    id: "1".into(),
+                    label: "Zone 1".into(),
+                    target: TargetRange {
+                        min: 0.0,
+                        max: 70.0,
+                    },
+                },
+                AthleteZone {
+                    id: "2".into(),
+                    label: "Zone 2".into(),
+                    target: TargetRange {
+                        min: 80.0,
+                        max: 85.2,
+                    },
+                },
+            ],
+        }];
+        let zero_min_pace = draft(
+            Some(Sport::Run),
+            LengthMetric::Duration,
+            Some(IntensityMetric::PercentOfThresholdPace),
+            vec![
+                Block::Step(step(
+                    "Warm up",
+                    IntensityClass::WarmUp,
+                    LengthUnit::Second,
+                    600,
+                    None,
+                )),
+                Block::Step(step(
+                    "Rest",
+                    IntensityClass::Rest,
+                    LengthUnit::Second,
+                    120,
+                    None,
+                )),
+            ],
+        );
+        let up_to = targetless_default_targets(&zero_min_pace, Some(&zero_min_zones), None);
+        assert_eq!(up_to[0].text.as_deref(), Some("up to 82.6% threshold pace"));
+        assert_eq!(up_to[1].text.as_deref(), Some("up to 70% threshold pace"));
     }
 
     #[test]

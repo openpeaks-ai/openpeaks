@@ -5,6 +5,7 @@
 //! The cookie exchange sends only the session cookie; data endpoints send only
 //! the in-memory Bearer. Upload POST is never replayed automatically.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,7 @@ impl Bearer {
 #[derive(Default)]
 struct Inner {
     bearer: Option<Bearer>,
+    detaildata: HashMap<(u64, u64), (Option<String>, Value)>,
 }
 
 pub struct TrainingPeaksClient {
@@ -292,6 +294,45 @@ impl TrainingPeaksClient {
         ))?;
         self.authorized_json("workout-details", Method::GET, url, None, true)
             .await
+    }
+
+    /// Raw sample detail of one workout. Cached in memory per workout and
+    /// modified stamp; never persisted to disk.
+    pub async fn workout_detaildata(
+        &self,
+        athlete_id: u64,
+        workout_id: u64,
+        modified: Option<&str>,
+    ) -> Result<Value, CoreError> {
+        let key = (athlete_id, workout_id);
+        {
+            let inner = self.inner.lock().expect("client state");
+            if let Some((stamp, value)) = inner.detaildata.get(&key)
+                && stamp.as_deref() == modified
+            {
+                return Ok(value.clone());
+            }
+        }
+        let url = self.endpoint_url(&format!(
+            "/fitness/v6/athletes/{athlete_id}/workouts/{workout_id}/detaildata"
+        ))?;
+        let value = self
+            .authorized_json("workout-detaildata", Method::GET, url, None, true)
+            .await?;
+        {
+            let mut inner = self.inner.lock().expect("client state");
+            let full = inner.detaildata.len() >= 256 && !inner.detaildata.contains_key(&key);
+            if full {
+                let evict = inner.detaildata.keys().next().copied();
+                if let Some(evict) = evict {
+                    inner.detaildata.remove(&evict);
+                }
+            }
+            inner
+                .detaildata
+                .insert(key, (modified.map(str::to_owned), value.clone()));
+        }
+        Ok(value)
     }
 
     pub async fn read_workout(&self, athlete_id: u64, workout_id: u64) -> Result<Value, CoreError> {
@@ -687,7 +728,7 @@ fn parse_roster(value: &Value) -> Result<Vec<Athlete>, CoreError> {
             (Some(first), Some(last)) => format!("{first} {last}"),
             (Some(first), None) => first.to_owned(),
             (None, Some(last)) => last.to_owned(),
-            (None, None) => format!("Athlete {id}"),
+            (None, None) => "Unknown athlete".to_owned(),
         };
         roster.push(Athlete { id, display_name });
     }
@@ -829,7 +870,7 @@ mod tests {
             roster[1],
             Athlete {
                 id: 2,
-                display_name: "Athlete 2".into()
+                display_name: "Unknown athlete".into()
             }
         );
         assert_eq!(

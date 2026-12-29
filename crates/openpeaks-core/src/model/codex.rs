@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
+use super::chat::{ChatRequest, ChatRole, ChatTurn, ContentBlock, StopReason};
 use super::service::parse_tool_arguments;
 use super::{DraftResult, ModelProvider, OAuthManager, ProviderAccess};
 use crate::error::{CoreError, ModelFailure};
@@ -80,6 +81,64 @@ impl CodexClient {
             });
         }
     }
+
+    pub async fn stream_chat(
+        &self,
+        request: &ChatRequest,
+        on_text: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<ChatTurn, CoreError> {
+        let endpoints = self.oauth.endpoints();
+        endpoints.check_origin(&endpoints.codex_responses)?;
+        let url = endpoints.codex_responses.clone();
+        let body_bytes = serde_json::to_vec(&chat_request_body(request))
+            .map_err(|err| CoreError::schema(ENDPOINT, err.to_string()))?;
+
+        let mut access = self.oauth.access(ModelProvider::OpenAiCodex).await?;
+        let mut recovered = false;
+        // One overall deadline covers both attempts, the refresh and the stream.
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let session_id = uuid::Uuid::new_v4().to_string();
+            let residency = residency_header(access.access_token.expose());
+            let response = send_request(
+                self.oauth.http(),
+                &url,
+                &body_bytes,
+                &access,
+                &session_id,
+                residency.as_deref(),
+                deadline,
+            )
+            .await?;
+            let status = response.status();
+            if status.is_success() {
+                return consume_chat_stream(response, deadline, on_text).await;
+            }
+            if status.as_u16() == 401 && !recovered {
+                recovered = true;
+                access = timeout_at(
+                    deadline,
+                    self.oauth
+                        .recover_unauthorized(ModelProvider::OpenAiCodex, &access),
+                )
+                .await
+                .map_err(|_| model_failure(ModelFailure::Timeout))??;
+                continue;
+            }
+            if status.as_u16() == 429 {
+                return Err(CoreError::Model {
+                    provider: ModelProvider::OpenAiCodex,
+                    reason: ModelFailure::RateLimited {
+                        retry_after_seconds: retry_after(&response),
+                    },
+                });
+            }
+            return Err(CoreError::Request {
+                endpoint: ENDPOINT.to_owned(),
+                status: status.as_u16(),
+            });
+        }
+    }
 }
 
 fn request_body(prompt: &str) -> Value {
@@ -102,6 +161,84 @@ fn request_body(prompt: &str) -> Value {
         "store": false,
         "stream": true,
     })
+}
+
+fn chat_request_body(request: &ChatRequest) -> Value {
+    let mut input = Vec::new();
+    for message in &request.messages {
+        for block in &message.blocks {
+            match (message.role, block) {
+                (ChatRole::User, ContentBlock::Text { text }) => input.push(json!({
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": text }],
+                })),
+                (ChatRole::Assistant, ContentBlock::Text { text }) => input.push(json!({
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": text }],
+                })),
+                (
+                    ChatRole::Assistant,
+                    ContentBlock::ToolCall {
+                        id,
+                        name,
+                        input: arguments,
+                    },
+                ) => {
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": id,
+                        "name": name,
+                        "arguments": arguments.to_string(),
+                    }));
+                }
+                (
+                    ChatRole::User,
+                    ContentBlock::ToolResult {
+                        call_id, content, ..
+                    },
+                ) => {
+                    input.push(json!({
+                        "type": "function_call_output",
+                        "call_id": call_id,
+                        "output": content,
+                    }));
+                }
+                (
+                    _,
+                    ContentBlock::Opaque {
+                        provider: ModelProvider::OpenAiCodex,
+                        value,
+                    },
+                ) => input.push(value.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut body = json!({
+        "model": super::CODEX_MODEL_ID,
+        "instructions": &request.system,
+        "input": input,
+        "parallel_tool_calls": false,
+        "store": false,
+        "stream": true,
+    });
+    if !request.tools.is_empty() {
+        let tools: Vec<Value> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "name": &tool.name,
+                    "description": &tool.description,
+                    "parameters": &tool.input_schema,
+                })
+            })
+            .collect();
+        body["tools"] = Value::Array(tools);
+        body["tool_choice"] = json!("auto");
+    }
+    body
 }
 
 async fn send_request(
@@ -330,7 +467,7 @@ fn item_id(item: &Value, event: &Value) -> String {
         .to_owned()
 }
 
-fn event_data(raw: &str) -> Option<String> {
+pub(super) fn event_data(raw: &str) -> Option<String> {
     let mut data_lines: Vec<&str> = Vec::new();
     for line in raw.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
@@ -350,7 +487,7 @@ fn event_data(raw: &str) -> Option<String> {
 }
 
 /// Extract the next complete SSE event (terminated by a blank line) from `buffer`.
-fn next_event(buffer: &mut Vec<u8>) -> Option<String> {
+pub(super) fn next_event(buffer: &mut Vec<u8>) -> Option<String> {
     let bytes = buffer.as_slice();
     let mut index = 0;
     while index < bytes.len() {
@@ -417,9 +554,273 @@ async fn consume_stream(
     }
 }
 
-fn trailing_event(buffer: &[u8]) -> Option<String> {
+pub(super) fn trailing_event(buffer: &[u8]) -> Option<String> {
     if buffer.iter().all(|byte| byte.is_ascii_whitespace()) {
         return None;
     }
     Some(String::from_utf8_lossy(buffer).into_owned())
+}
+
+#[derive(Default)]
+struct ChatStreamState {
+    calls: Vec<Call>,
+    by_id: HashMap<String, usize>,
+    text: String,
+}
+
+impl ChatStreamState {
+    fn entry(&mut self, item_id: &str) -> &mut Call {
+        if let Some(index) = self.by_id.get(item_id) {
+            return &mut self.calls[*index];
+        }
+        let index = self.calls.len();
+        self.calls.push(Call::default());
+        self.by_id.insert(item_id.to_owned(), index);
+        &mut self.calls[index]
+    }
+
+    fn index_for(&mut self, item_id: &str) -> usize {
+        if let Some(index) = self.by_id.get(item_id) {
+            *index
+        } else {
+            let index = self.calls.len();
+            self.calls.push(Call::default());
+            self.by_id.insert(item_id.to_owned(), index);
+            index
+        }
+    }
+
+    fn process_event(
+        &mut self,
+        raw: &str,
+        on_text: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<Option<ChatTurn>, CoreError> {
+        let Some(data) = event_data(raw) else {
+            return Ok(None);
+        };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            return Ok(None);
+        }
+        let event: Value = serde_json::from_str(data)
+            .map_err(|_| model_failure(ModelFailure::StreamFailed("malformed".to_owned())))?;
+        let event_type = event
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| model_failure(ModelFailure::StreamFailed("malformed".to_owned())))?;
+        match event_type {
+            "response.output_text.delta" => {
+                if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+                    self.text.push_str(delta);
+                    on_text(delta);
+                }
+            }
+            "response.output_item.added" | "response.output_item.done" => {
+                if let Some(item) = event.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let key = item_id(item, &event);
+                    let index = self.index_for(&key);
+                    let call = &mut self.calls[index];
+                    if let Some(name) = item.get("name").and_then(Value::as_str)
+                        && !name.is_empty()
+                    {
+                        call.name = name.to_owned();
+                    }
+                    if let Some(call_id) = item.get("call_id").and_then(Value::as_str) {
+                        call.call_id = call_id.to_owned();
+                    }
+                    if event_type == "response.output_item.done"
+                        && let Some(arguments) = item.get("arguments").and_then(Value::as_str)
+                    {
+                        call.final_args = Some(arguments.to_owned());
+                    }
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let item_id = event.get("item_id").and_then(Value::as_str).unwrap_or("");
+                let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
+                let call = self.entry(item_id);
+                call.deltas.push_str(delta);
+            }
+            "response.function_call_arguments.done" => {
+                let item_id = event.get("item_id").and_then(Value::as_str).unwrap_or("");
+                if let Some(arguments) = event.get("arguments").and_then(Value::as_str) {
+                    let index = self.index_for(item_id);
+                    self.calls[index].final_args = Some(arguments.to_owned());
+                }
+            }
+            "response.completed" => {
+                let output = event
+                    .get("response")
+                    .and_then(|response| response.get("output"))
+                    .and_then(Value::as_array);
+                let turn = match output {
+                    Some(items) if !items.is_empty() => self.finish_from_output(items)?,
+                    _ => self.fallback_turn()?,
+                };
+                return Ok(Some(turn));
+            }
+            "error" | "response.failed" | "response.incomplete" => {
+                return Err(model_failure(ModelFailure::StreamFailed(
+                    event_type.to_owned(),
+                )));
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn finish_from_output(&self, items: &[Value]) -> Result<ChatTurn, CoreError> {
+        let mut blocks = Vec::new();
+        let mut refusal = false;
+        let mut has_tool_call = false;
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("message") => {
+                    let Some(content) = item.get("content").and_then(Value::as_array) else {
+                        continue;
+                    };
+                    for part in content {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("output_text") => {
+                                if let Some(text) = part.get("text").and_then(Value::as_str)
+                                    && !text.is_empty()
+                                {
+                                    blocks.push(ContentBlock::Text {
+                                        text: text.to_owned(),
+                                    });
+                                }
+                            }
+                            Some("refusal") => {
+                                refusal = true;
+                                let text = part
+                                    .get("refusal")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| part.get("text").and_then(Value::as_str));
+                                if let Some(text) = text
+                                    && !text.is_empty()
+                                {
+                                    blocks.push(ContentBlock::Text {
+                                        text: text.to_owned(),
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some("function_call") => {
+                    let id = item
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .or_else(|| item.get("id").and_then(Value::as_str))
+                        .unwrap_or("");
+                    let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                    let arguments = item.get("arguments").and_then(Value::as_str).unwrap_or("");
+                    let input = parse_function_arguments(arguments)?;
+                    has_tool_call = true;
+                    blocks.push(ContentBlock::ToolCall {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                        input,
+                    });
+                }
+                Some("reasoning") => {
+                    blocks.push(ContentBlock::Opaque {
+                        provider: ModelProvider::OpenAiCodex,
+                        value: item.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let stop_reason = if refusal {
+            StopReason::Refusal
+        } else if has_tool_call {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        };
+        Ok(ChatTurn {
+            blocks,
+            stop_reason,
+        })
+    }
+
+    fn fallback_turn(&self) -> Result<ChatTurn, CoreError> {
+        let mut blocks = Vec::new();
+        if !self.text.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: self.text.clone(),
+            });
+        }
+        for call in &self.calls {
+            let arguments = call.final_args.as_deref().unwrap_or(call.deltas.as_str());
+            blocks.push(ContentBlock::ToolCall {
+                id: call.call_id.clone(),
+                name: call.name.clone(),
+                input: parse_function_arguments(arguments)?,
+            });
+        }
+        let stop_reason = if blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolCall { .. }))
+        {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        };
+        Ok(ChatTurn {
+            blocks,
+            stop_reason,
+        })
+    }
+}
+
+fn parse_function_arguments(arguments: &str) -> Result<Value, CoreError> {
+    if arguments.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(arguments)
+        .map_err(|err| model_failure(ModelFailure::Malformed(err.to_string())))
+}
+
+async fn consume_chat_stream(
+    response: reqwest::Response,
+    deadline: Instant,
+    on_text: &(dyn Fn(&str) + Send + Sync),
+) -> Result<ChatTurn, CoreError> {
+    let mut stream = response.bytes_stream();
+    let mut state = ChatStreamState::default();
+    let mut buffer: Vec<u8> = Vec::new();
+    loop {
+        match timeout_at(deadline, stream.next()).await {
+            Err(_elapsed) => return Err(model_failure(ModelFailure::Timeout)),
+            Ok(Some(Err(err))) => {
+                if err.is_timeout() {
+                    return Err(model_failure(ModelFailure::Timeout));
+                }
+                return Err(model_failure(ModelFailure::StreamFailed(
+                    "stream".to_owned(),
+                )));
+            }
+            Ok(Some(Ok(chunk))) => {
+                buffer.extend_from_slice(&chunk);
+                while let Some(raw) = next_event(&mut buffer) {
+                    if let Some(turn) = state.process_event(&raw, on_text)? {
+                        return Ok(turn);
+                    }
+                }
+            }
+            Ok(None) => {
+                if let Some(raw) = trailing_event(&buffer)
+                    && let Some(turn) = state.process_event(&raw, on_text)?
+                {
+                    return Ok(turn);
+                }
+                return Err(model_failure(ModelFailure::StreamFailed("eof".to_owned())));
+            }
+        }
+    }
 }

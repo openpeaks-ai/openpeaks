@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-task-runs"
+description = "Enables the task_runs command without any pre-configured scope."
+commands.allow = ["task_runs"]
+
+[[permission]]
+identifier = "deny-task-runs"
+description = "Denies the task_runs command without any pre-configured scope."
+commands.deny = ["task_runs"]

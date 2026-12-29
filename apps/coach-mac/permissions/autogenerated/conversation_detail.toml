@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-conversation-detail"
+description = "Enables the conversation_detail command without any pre-configured scope."
+commands.allow = ["conversation_detail"]
+
+[[permission]]
+identifier = "deny-conversation-detail"
+description = "Denies the conversation_detail command without any pre-configured scope."
+commands.deny = ["conversation_detail"]

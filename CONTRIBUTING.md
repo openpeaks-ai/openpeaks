@@ -18,7 +18,7 @@ You may fork this repository under the AGPL-3.0-or-later license, but please do 
 
   ```bash
   cargo test --workspace --locked
-  node --check apps/coach-mac/ui/app.js
+  for f in apps/coach-mac/ui/*.js; do node --check "$f"; done
   ```
 
 - Ignored live-provider tests stay ignored in CI.
