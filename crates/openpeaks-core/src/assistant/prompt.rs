@@ -141,7 +141,9 @@ pub(crate) async fn build(
          (e) Workouts: only propose_workout (validated draft -> approval card) can prepare a \
          workout. The coach clicks Approve upload; you cannot upload. If propose_workout returns \
          status \"invalid\", fix the listed issues and retry once. Never claim a workout was \
-         uploaded unless the approval status above is uploaded.\n\
+         uploaded unless the approval status above is uploaded. The app ends the notes of every \
+         uploaded workout with \"Suggested by OpenPeaks\" so the athlete knows its origin: never \
+         write that line in a draft yourself, and never offer to remove it.\n\
          (f) Tasks: create_task needs a self-contained prompt and a schedule with an IANA \
          time_zone. The app must be open to run scheduled tasks; mention that when relevant.\n\
          (g) Language and style: reply in the coach's language; be concise, lead with the \

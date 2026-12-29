@@ -1443,6 +1443,11 @@
     if (draft.description) {
       card.appendChild(h("p", { class: "approval-description", text: draft.description }));
     }
+    if (status === "pending" || status === "moved" || status === "uploading" || status === "failed") {
+      card.appendChild(
+        h("p", { class: "muted approval-note", text: window.OpenPeaksApp.uploadWatermarkNotice })
+      );
+    }
 
     if (status === "uploaded" || status === "builder_uploaded") {
       const receipt = approval.receipt || {};

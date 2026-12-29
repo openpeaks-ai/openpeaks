@@ -207,8 +207,26 @@ fn validate_start_time(value: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Closes the athlete-visible notes of everything uploaded to TrainingPeaks.
+/// Mirrored by `UPLOAD_WATERMARK` in `apps/coach-mac/ui/app.js`, which shows it
+/// to the coach before an upload.
+const UPLOAD_WATERMARK: &str = "Suggested by OpenPeaks";
+
+/// The notes with the watermark as their own last line, added at most once.
+fn watermarked(notes: Option<&str>) -> String {
+    let notes = notes.unwrap_or_default().trim_end();
+    if notes.is_empty() {
+        return UPLOAD_WATERMARK.to_owned();
+    }
+    if notes.lines().next_back().map(str::trim) == Some(UPLOAD_WATERMARK) {
+        return notes.to_owned();
+    }
+    format!("{notes}\n\n{UPLOAD_WATERMARK}")
+}
+
 /// Builds the native v6 create body. Validates the draft first; `structure` is
-/// the JSON-encoded string of `to_trainingpeaks_structure`.
+/// the JSON-encoded string of `to_trainingpeaks_structure`, and `description`
+/// always carries the OpenPeaks watermark.
 pub fn create_body(
     athlete_id: u64,
     day: NaiveDate,
@@ -255,7 +273,7 @@ pub fn create_body(
         "distancePlanned": distance_planned,
         "tssPlanned": serde_json::Value::Null,
         "ifPlanned": serde_json::Value::Null,
-        "description": draft.description.clone(),
+        "description": watermarked(draft.description.as_deref()),
         "structure": structure_string,
     }))
 }
@@ -296,6 +314,31 @@ mod tests {
             "",
         ] {
             assert!(parse_loopback_origin(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn watermark_closes_the_notes_exactly_once() {
+        for (notes, expected) in [
+            (None, "Suggested by OpenPeaks"),
+            (Some(""), "Suggested by OpenPeaks"),
+            (Some(" \n\t\n"), "Suggested by OpenPeaks"),
+            (
+                Some("cada 4 minutos\n"),
+                "cada 4 minutos\n\nSuggested by OpenPeaks",
+            ),
+            (
+                Some("Easy.\n\nSuggested by OpenPeaks\n"),
+                "Easy.\n\nSuggested by OpenPeaks",
+            ),
+            (Some("Suggested by OpenPeaks"), "Suggested by OpenPeaks"),
+            // A mention inside the coach's own sentence is not the watermark.
+            (
+                Some("Not Suggested by OpenPeaks"),
+                "Not Suggested by OpenPeaks\n\nSuggested by OpenPeaks",
+            ),
+        ] {
+            assert_eq!(watermarked(notes), expected, "{notes:?}");
         }
     }
 

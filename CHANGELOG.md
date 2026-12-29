@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every workout uploaded to TrainingPeaks, from chat or Workout Builder, now ends its notes with "Suggested by OpenPeaks" so the athlete knows where it came from. The approval card and the upload confirmation say so before you upload.
+
 ## 0.2.0 — 2026-12-29
 
 - The app is now chat-first: opens on a new chat where coaches ask about their athletes and get answers with charts, dashboards and reports built from TrainingPeaks data. Workout Builder, Plan & Calendar and Settings remain as views in the sidebar.
