@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-29
+
 - The app is now chat-first: opens on a new chat where coaches ask about their athletes and get answers with charts, dashboards and reports built from TrainingPeaks data. Workout Builder, Plan & Calendar and Settings remain as views in the sidebar.
 - Projects group chats, artifacts and scheduled tasks with instructions and a linked athlete roster.
 - Scheduled tasks (once, daily, weekdays, weekly, monthly, at a time in an IANA time zone) run while the app is open, save their result in an unread chat, notify via macOS notifications, and run once at the next launch for a missed occurrence.
@@ -19,7 +21,7 @@
 - Search across projects, chats, artifacts and tasks.
 - Keyboard shortcuts: ⌘1 Chat, ⌘2 Workout Builder, ⌘3 Plan & Calendar, ⌘4 Settings; ⌘[ and ⌘] still change calendar weeks.
 - Tests cover streaming chat for both providers, the store, metrics, schedules (DST gaps/repeats, short months), artifact resolution/export, and the assistant engine (prompt injection, approval/upload once, cancel/resume, scheduled runs).
-- Optional anonymous usage counts, off by default. Turn them on in Settings; [PRIVACY.md](PRIVACY.md) shows exactly what is sent.
+- Optional anonymous usage counts, off by default; the setting appears only in builds configured with a usage collector, and this release is not. [PRIVACY.md](PRIVACY.md) shows exactly what would be sent.
 
 ## 0.1.0 — 2026-12-23
 
