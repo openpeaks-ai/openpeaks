@@ -780,7 +780,7 @@ fn create_body_exact_shape_and_nulls() {
     assert!(body["distancePlanned"].is_null());
     assert!(body["tssPlanned"].is_null());
     assert!(body["ifPlanned"].is_null());
-    assert!(body["description"].is_null());
+    assert_eq!(body["description"], json!("Suggested by OpenPeaks"));
     let structure_raw = body["structure"].as_str().unwrap();
     let parsed: Value = serde_json::from_str(structure_raw).unwrap();
     assert_eq!(
@@ -816,7 +816,10 @@ fn create_body_exact_shape_and_nulls() {
         PaceZoneDefaults::default(),
     )
     .unwrap();
-    assert_eq!(body["description"], json!("easy spin"));
+    assert_eq!(
+        body["description"],
+        json!("easy spin\n\nSuggested by OpenPeaks")
+    );
 }
 
 #[test]
@@ -922,7 +925,7 @@ async fn upload_verifies_readback_with_structure_as_string_and_object() {
         );
         assert!(create["tssPlanned"].is_null());
         assert!(create["ifPlanned"].is_null());
-        assert!(create["description"].is_null());
+        assert_eq!(create["description"], json!("Suggested by OpenPeaks"));
         assert!(create["distancePlanned"].is_null());
         assert_eq!(create["athleteId"], json!(42));
         assert_eq!(create["workoutDay"], json!("2026-12-14"));

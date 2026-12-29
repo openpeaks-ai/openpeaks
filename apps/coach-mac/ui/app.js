@@ -6,6 +6,11 @@ const PROVIDER_INFO = {
   "openai-codex": { label: "GPT-6.2 Sol", signInLabel: "ChatGPT", rowId: "codex" }
 };
 
+// Mirrors UPLOAD_WATERMARK in crates/openpeaks-core/src/trainingpeaks/mod.rs,
+// which adds it to every upload.
+const UPLOAD_WATERMARK = "Suggested by OpenPeaks";
+const UPLOAD_WATERMARK_NOTICE = `The athlete's notes will end with “${UPLOAD_WATERMARK}”.`;
+
 const SPORT_OPTIONS = [
   [null, "Unspecified"],
   ["bike", "Bike"],
@@ -4799,6 +4804,7 @@ function renderUpload() {
     const mismatch = draftAthleteWarning();
     if (mismatch) confirm.appendChild(h("p", { class: "upload-warning", text: mismatch }));
     confirm.appendChild(summaryList(meta));
+    confirm.appendChild(h("p", { class: "muted", text: UPLOAD_WATERMARK_NOTICE }));
     const actions = h("div", { class: "row compact" });
     const confirmBtn = h("button", {
       id: "confirm-upload-button",
@@ -8423,6 +8429,7 @@ async function init() {
 }
 
 window.OpenPeaksApp = {
+  uploadWatermarkNotice: UPLOAD_WATERMARK_NOTICE,
   openArtifactPane,
   closeArtifactPane,
   openCalendarDay,
