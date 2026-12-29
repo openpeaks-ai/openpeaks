@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The app is now chat-first: opens on a new chat where coaches ask about their athletes and get answers with charts, dashboards and reports built from TrainingPeaks data. Workout Builder, Plan & Calendar and Settings remain as views in the sidebar.
+- Projects group chats, artifacts and scheduled tasks with instructions and a linked athlete roster.
+- Scheduled tasks (once, daily, weekdays, weekly, monthly, at a time in an IANA time zone) run while the app is open, save their result in an unread chat, notify via macOS notifications, and run once at the next launch for a missed occurrence.
+- Artifacts: declarative charts (line, bar, stacked bar, area, scatter, stat, table), refreshable dashboards and reports with `{{visual:N}}` placeholders; numbers are computed locally from TrainingPeaks data and charts are drawn by the app from queries, never model-written code.
+- Workout data charts: a second visual kind (`data` + `encoding`) queries the athletes' completed workouts, mean-max peaks, time in zones, laps and recorded samples with filter/derive/aggregate/rolling/histogram/fit/sort/limit steps (including linear and critical-power fits) and draws them with log or category axes, multi-series splits and reference lines. New assistant tools `describe_data` and `query_data`; CSV and Markdown exports cover data tables.
+- Export: a format chooser offers a self-contained HTML file (drawn charts and data tables, light print layout) plus CSV for charts and Markdown for dashboards/reports; CSV and Markdown list every metric with `<Metric> · <athlete or discipline>` column names, units in CSV headings, and one-decimal values.
+- Workout proposals from chat: the assistant calls the workout draft pipeline, validates the draft and shows an approval card. Nothing uploads until **Approve upload** is clicked; uploads are read back and uncertain failures are never resent automatically.
+- Crash recovery on startup: a scheduled run left running is marked interrupted; an upload left in progress is marked unknown (never resent automatically); and a transcript interrupted between a saved tool call and its result is repaired with an interrupted tool result before the next message so the provider request stays valid.
+- Local SQLite store (`openpeaks.db` in the app data directory) for projects, chats and messages, artifacts and versions, scheduled tasks and runs, proposals and approval receipts.
+- Chat streaming with tool calls for Claude and ChatGPT (Anthropic Messages and Codex Responses streaming), including cancellation that keeps the transcript valid.
+- Skills-style tools over TrainingPeaks: roster, athlete zones/FTP, calendar range, workout details, metric queries, artifact creation/update, task creation, workout proposals. Read tools only; the only TrainingPeaks write is the approved upload.
+- Data-table CSV and Markdown exports keep whole numbers exact (ids no longer end in `.0`) and other values up to seven decimals with trailing zeros removed, so GPS coordinates and timings survive the export.
+- Recorded samples now read TrainingPeaks' channel list as the plain strings it sends, so power, heart rate, cadence, speed, elevation and GPS from every workout trace reach charts and queries (previously every channel read as missing). Trace notes now separate what the athlete's file does not record from what could not be read, and flag power and heart rate that were recorded but never on the same sample row.
+- Cross-discipline safety preserved: duration and distance are never summed across disciplines; missing data stays a gap, never zero.
+- Search across projects, chats, artifacts and tasks.
+- Keyboard shortcuts: ⌘1 Chat, ⌘2 Workout Builder, ⌘3 Plan & Calendar, ⌘4 Settings; ⌘[ and ⌘] still change calendar weeks.
+- Tests cover streaming chat for both providers, the store, metrics, schedules (DST gaps/repeats, short months), artifact resolution/export, and the assistant engine (prompt injection, approval/upload once, cancel/resume, scheduled runs).
 - Optional anonymous usage counts, off by default. Turn them on in Settings; [PRIVACY.md](PRIVACY.md) shows exactly what is sent.
 
 ## 0.1.0 — 2026-12-23

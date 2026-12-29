@@ -61,9 +61,14 @@ const PRIMARY_LENGTH_OPTIONS = [
 ];
 
 const SIDEBAR_STORAGE_KEY = "openpeaks.sidebarCollapsed";
+const PANE_WIDTH_STORAGE_KEY = "openpeaks.pane.width";
+const EXPORT_FORMAT_STORAGE_KEY = "openpeaks.export.format";
+const PANE_MIN_WIDTH = 440;
+const PANE_MAX_WIDTH = 560;
+const PANE_DEFAULT_WIDTH = 480;
 
 const state = {
-  activeTab: "builder",
+  activeTab: "chat",
   sidebarCollapsed: false,
   tp: { loaded: false, signedIn: false, athletes: [], busy: false, failed: false },
   tpError: null,
@@ -119,6 +124,10 @@ const state = {
   draft: null,
   // Whose zones the draft was built with; the upload target can differ.
   draftAthleteId: null,
+  // Set when the current draft came from a chat workout proposal.
+  draftApprovalId: null,
+  // Bumped whenever the draft is replaced or cleared; async completions compare it.
+  draftEpoch: 0,
   analysis: null,
   analysisFresh: false,
   analysisError: null,
@@ -155,6 +164,34 @@ const state = {
     enabled: false,
     saving: false,
     error: ""
+  },
+  artifactsView: {
+    loaded: false,
+    loading: false,
+    items: null,
+    projects: [],
+    error: "",
+    status: "",
+    savedPath: "",
+    pendingId: null
+  },
+  artifactPane: {
+    artifact: null,
+    busy: false,
+    status: "",
+    error: "",
+    savedPath: "",
+    opener: null,
+    docked: false,
+    width: null
+  },
+  search: {
+    query: "",
+    results: null,
+    loading: false,
+    error: "",
+    searched: false,
+    seq: 0
   },
   update: {
     loaded: false,
@@ -270,7 +307,17 @@ const ICON_PATHS = {
   add: ["M12 5v14", "M5 12h14"],
   upload: ["M12 16V4", "M7 9l5-5 5 5", "M4 20h16"],
   check: ["M5 12l5 5 9-10"],
-  restart: ["M20 12a8 8 0 1 1-2.35-5.65", "M20 4v5h-5"]
+  restart: ["M20 12a8 8 0 1 1-2.35-5.65", "M20 4v5h-5"],
+  chat: ["M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"],
+  projects: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
+  scheduled: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7v5l3 2"],
+  artifacts: ["M4 20V10", "M10 20V4", "M16 20v-7", "M22 20H2"],
+  search: ["M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z", "M21 21l-4.35-4.35"],
+  tool: ["M14.7 6.3a4 4 0 0 0-5.4 5.4l-5.6 5.6a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.1-2.1 2.5-2.5z"],
+  send: ["M22 2L11 13", "M22 2l-7 20-4-9-9-4z"],
+  edit: ["M4 20h4l10-10-4-4L4 16z", "M13.5 6.5l4 4"],
+  play: ["M7 4l12 8-12 8z"],
+  refresh: ["M20 12a8 8 0 1 1-2.35-5.65", "M20 4v5h-5"]
 };
 
 function icon(name) {
@@ -493,6 +540,43 @@ function formatError(error) {
         ? `OpenPeaks is not set up correctly: ${text}.`
         : "OpenPeaks is not set up correctly. Check the app setup and restart OpenPeaks.";
     }
+    case "storage": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text
+        ? `OpenPeaks could not read or save its local data (${text}). Try again, or restart OpenPeaks.`
+        : "OpenPeaks could not read or save its local data. Try again, or restart OpenPeaks.";
+    }
+    case "not_found": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text
+        ? `That item no longer exists (${text}). Refresh and try again.`
+        : "That item no longer exists. Refresh and try again.";
+    }
+    case "conflict": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text
+        ? `That action is not allowed right now: ${text}.`
+        : "That action is not allowed right now. Refresh and try again.";
+    }
+    case "validation": {
+      if (Array.isArray(detail)) {
+        const messages = detail
+          .map((issue) => {
+            if (issue && typeof issue === "object") {
+              if (typeof issue.message === "string" && issue.message) return issue.message;
+              if (typeof issue.detail === "string" && issue.detail) return issue.detail;
+              if (typeof issue.path === "string" && issue.path) {
+                return `${issue.path}: ${issue.kind || "invalid"}`;
+              }
+            }
+            return formatPrimitive(issue);
+          })
+          .filter(Boolean);
+        if (messages.length) return messages.join(" ");
+      }
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      return text ? `Please check the input: ${text}.` : "Please check the input and try again.";
+    }
     case "credential_expired":
       return "TrainingPeaks sign-in expired. Sign in to TrainingPeaks again in Settings.";
     case "training_peaks_signed_out":
@@ -592,6 +676,71 @@ function formatError(error) {
         : `Something went wrong (${label}). Try again.`;
     }
   }
+}
+
+function uiFormatDateTime(value) {
+  if (!value) return "—";
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit"
+    }).format(date);
+  } catch (error) {
+    return date.toLocaleString();
+  }
+}
+
+function uiFormatDateOnly(day) {
+  if (!day) return "—";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day));
+  if (match) {
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    if (!Number.isNaN(date.getTime())) {
+      try {
+        return new Intl.DateTimeFormat(undefined, {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          year: "numeric"
+        }).format(date);
+      } catch (error) {
+        return String(day);
+      }
+    }
+  }
+  const date = new Date(day);
+  if (Number.isNaN(date.getTime())) return String(day);
+  try {
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(date);
+  } catch (error) {
+    return String(day);
+  }
+}
+
+function uiShortJson(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  let text;
+  try {
+    text = JSON.stringify(value);
+  } catch (error) {
+    text = String(value);
+  }
+  if (!text) return "";
+  if (text.length <= 120) return text;
+  return `${text.slice(0, 117)}…`;
+}
+
+function uiKindLabel(kind) {
+  if (!kind) return "—";
+  return humanize(kind).replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
 function isCancellationError(error) {
@@ -2044,6 +2193,13 @@ async function loadTpStatus() {
   renderAthlete();
   updateUploadState();
   renderUpload();
+  notifyChatStatus();
+}
+
+function notifyChatStatus() {
+  if (window.OpenPeaksChat && typeof window.OpenPeaksChat.onStatusChanged === "function") {
+    window.OpenPeaksChat.onStatusChanged();
+  }
 }
 
 async function onTpRetry() {
@@ -2548,6 +2704,7 @@ async function refreshModelStatus() {
   }
   renderModel();
   updateUploadState();
+  notifyChatStatus();
 }
 
 async function onModelRetry() {
@@ -2734,6 +2891,10 @@ async function onBuildDraft() {
     athleteFtpWatts: state.athlete.ftpWatts
   };
   const builtFor = state.athlete.contextLoaded ? state.athlete.id : null;
+  state.draftEpoch += 1;
+  const buildEpoch = state.draftEpoch;
+  const buildApprovalId = state.draftApprovalId;
+  let buildDiscarded = false;
   state.build.running = true;
   state.build.error = null;
   renderAthlete();
@@ -2742,6 +2903,11 @@ async function onBuildDraft() {
   updateUploadState();
   try {
     const result = await invokeCore("build_draft", request);
+    if (state.draftEpoch !== buildEpoch || state.draftApprovalId !== buildApprovalId) {
+      buildDiscarded = true;
+      return;
+    }
+    state.draftEpoch += 1;
     if (state.analyzeTimer) {
       clearTimeout(state.analyzeTimer);
       state.analyzeTimer = null;
@@ -2749,6 +2915,7 @@ async function onBuildDraft() {
     state.analyzeSeq += 1;
     state.draft = normalizeDraft(result && result.draft);
     state.draftAthleteId = builtFor;
+    state.draftApprovalId = null;
     state.analysis = result && result.analysis ? result.analysis : null;
     state.analysisFresh = Boolean(state.analysis);
     state.analysisError = null;
@@ -2763,8 +2930,12 @@ async function onBuildDraft() {
     renderAnalysis();
     renderUpload();
   } catch (error) {
-    state.build.error = formatError(error);
-    await resyncAuthAfter(error);
+    if (state.draftEpoch !== buildEpoch || state.draftApprovalId !== buildApprovalId) {
+      buildDiscarded = true;
+    } else {
+      state.build.error = formatError(error);
+      await resyncAuthAfter(error);
+    }
   } finally {
     state.build.running = false;
     renderAthlete();
@@ -2773,7 +2944,7 @@ async function onBuildDraft() {
     updateUploadState();
     const focusStillHome =
       document.activeElement === startFocus || document.activeElement === document.body;
-    if (focusStillHome && !state.build.error && state.draft) {
+    if (!buildDiscarded && focusStillHome && !state.build.error && state.draft) {
       const target = document.getElementById("draft-heading");
       if (target) {
         target.setAttribute("tabindex", "-1");
@@ -4710,8 +4881,10 @@ function resetBuilderForNewWorkout() {
   state.analyzeSeq += 1;
   state.prompt = "";
   state.build.error = null;
+  state.draftEpoch += 1;
   state.draft = null;
   state.draftAthleteId = null;
+  state.draftApprovalId = null;
   state.analysis = null;
   state.analysisFresh = false;
   state.analysisError = null;
@@ -4732,6 +4905,75 @@ function resetBuilderForNewWorkout() {
   updateUploadState();
 }
 
+/** Opens a draft from outside the builder without running a model build. */
+function switchToLockedBuilder() {
+  switchTab("builder");
+  return false;
+}
+
+async function openBuilderWithDraft(options) {
+  const opts = options && typeof options === "object" ? options : {};
+  const rawDraft = opts.draft;
+  if (!rawDraft) return false;
+  if (targetLockReason()) return switchToLockedBuilder();
+  const sourceApprovalId =
+    typeof opts.sourceApprovalId === "string" && opts.sourceApprovalId
+      ? opts.sourceApprovalId
+      : null;
+  if (hasUnsavedDraft() || Boolean(state.draft)) {
+    if (window.OpenPeaksDialog && typeof window.OpenPeaksDialog.confirm === "function") {
+      const replace = await window.OpenPeaksDialog.confirm({
+        title: "Replace the current draft?",
+        message: "The workout currently in Workout Builder will be replaced by this proposal.",
+        confirmLabel: "Replace",
+        danger: false,
+        opener: document.activeElement
+      });
+      if (!replace) return false;
+      if (targetLockReason()) return switchToLockedBuilder();
+    }
+  }
+  const rawId = opts.athleteId === null || opts.athleteId === undefined ? null : Number(opts.athleteId);
+  const athleteId = rawId !== null && Number.isFinite(rawId) ? rawId : null;
+  if (athleteId !== null && (athleteId !== state.athlete.id || !state.athlete.contextLoaded)) {
+    await setAthlete(athleteId);
+    if (targetLockReason()) return switchToLockedBuilder();
+  }
+  const day = typeof opts.day === "string" && isValidIsoDay(opts.day) ? opts.day : "";
+  if (day) selectAthleteDate(day);
+  state.athlete.startTime = typeof opts.startTime === "string" ? opts.startTime : "";
+  const startInput = document.getElementById("athlete-start-time");
+  if (startInput) startInput.value = state.athlete.startTime;
+  if (state.analyzeTimer !== null) {
+    clearTimeout(state.analyzeTimer);
+    state.analyzeTimer = null;
+  }
+  state.analyzeSeq += 1;
+  state.build.error = null;
+  state.draftEpoch += 1;
+  state.draft = normalizeDraft(rawDraft);
+  state.draftAthleteId = state.athlete.contextLoaded ? state.athlete.id : null;
+  state.draftApprovalId = sourceApprovalId;
+  state.analysis = null;
+  state.analysisFresh = false;
+  state.analysisError = null;
+  state.confirmOpen = false;
+  state.confirmMeta = null;
+  state.upload.receipt = null;
+  state.upload.receiptMeta = null;
+  state.upload.error = null;
+  state.upload.failureMeta = null;
+  renderAthlete();
+  renderPromptState();
+  switchTab("builder");
+  renderEditor();
+  renderAnalysis();
+  renderUpload();
+  updateUploadState();
+  scheduleAnalyze();
+  return true;
+}
+
 function onUploadClick() {
   if (!uploadReady() || state.confirmOpen) return;
   state.confirmOpen = true;
@@ -4749,14 +4991,27 @@ function onUploadClick() {
   if (cancelBtn) cancelBtn.focus();
 }
 
+function notifyApprovalUploaded(approvalId) {
+  if (!approvalId) return;
+  if (
+    window.OpenPeaksChat &&
+    typeof window.OpenPeaksChat.notifyApprovalUploadedFromBuilder === "function"
+  ) {
+    window.OpenPeaksChat.notifyApprovalUploadedFromBuilder(approvalId);
+  }
+}
+
 async function onConfirmUpload() {
   if (state.upload.running || !uploadReady()) return;
   const meta = state.confirmMeta || snapshotMeta();
+  const sourceApprovalId = state.draftApprovalId;
+  const uploadEpoch = state.draftEpoch;
   const args = {
     athleteId: state.athlete.id,
     day: state.athlete.date,
     startTime: state.athlete.startTime ? state.athlete.startTime : null,
-    draft: state.draft
+    draft: state.draft,
+    approvalId: sourceApprovalId || null
   };
   state.upload.running = true;
   state.upload.error = null;
@@ -4768,13 +5023,27 @@ async function onConfirmUpload() {
   if (progress) progress.focus();
   try {
     const receipt = await invokeCore("upload_workout", args);
-    resetBuilderForNewWorkout();
-    state.upload.receipt = receipt;
-    state.upload.receiptMeta = meta;
+    const stillCurrent =
+      state.draftEpoch === uploadEpoch && state.draftApprovalId === sourceApprovalId;
+    if (stillCurrent) {
+      resetBuilderForNewWorkout();
+      state.upload.receipt = receipt;
+      state.upload.receiptMeta = meta;
+      notifyApprovalUploaded(sourceApprovalId);
+    }
   } catch (error) {
     await resyncAuthAfter(error);
-    state.upload.error = error;
-    state.upload.failureMeta = meta;
+    const stillCurrent =
+      state.draftEpoch === uploadEpoch && state.draftApprovalId === sourceApprovalId;
+    if (stillCurrent) {
+      state.upload.error = error;
+      state.upload.failureMeta = meta;
+      // The draft stays in the Builder on failure, and state.draftApprovalId is
+      // kept so a retry carries the same approval id to the Rust guard.
+      if (definitelyCreatedUploadError(error)) {
+        notifyApprovalUploaded(sourceApprovalId);
+      }
+    }
   } finally {
     state.upload.running = false;
     state.confirmOpen = false;
@@ -5410,6 +5679,20 @@ function displayedWeekStart() {
   return state.athlete.today ? mondayOfIso(state.athlete.today) : "";
 }
 
+/** Opens Plan & Calendar on the week containing `day`. */
+async function openCalendarDay(athleteId, day) {
+  const rawId = athleteId === null || athleteId === undefined ? null : Number(athleteId);
+  const id = rawId !== null && Number.isFinite(rawId) ? rawId : null;
+  if (id !== null && (id !== state.athlete.id || !state.athlete.contextLoaded)) {
+    await setAthlete(id);
+  }
+  const selectedDay = typeof day === "string" && isValidIsoDay(day) ? day : "";
+  if (selectedDay) selectAthleteDate(selectedDay);
+  switchTab("calendar");
+  renderCalendar();
+  ensureCalendarWeek();
+}
+
 function ensureCalendarWeek() {
   if (state.activeTab !== "calendar") return;
   if (!state.athlete.contextLoaded || state.athlete.id === null) return;
@@ -6003,13 +6286,999 @@ function switchSidebar() {
   centerDayStrip();
 }
 
+/* ---------- Artifact pane and Artifacts view ---------- */
+
+function artifactKindOf(artifact) {
+  return artifact && artifact.spec && typeof artifact.spec.kind === "string" ? artifact.spec.kind : "";
+}
+
+function artifactProjectName(projectId) {
+  if (!projectId) return "";
+  const project = state.artifactsView.projects.find((item) => item && item.id === projectId);
+  return project ? project.name : "";
+}
+
+function setArtifactPaneBusy(busy) {
+  state.artifactPane.busy = Boolean(busy);
+}
+
+function clampPaneWidth(value) {
+  const numeric = Number(value);
+  const width = Number.isFinite(numeric) ? numeric : PANE_DEFAULT_WIDTH;
+  return Math.round(Math.max(PANE_MIN_WIDTH, Math.min(PANE_MAX_WIDTH, width)));
+}
+
+function readPaneWidth() {
+  try {
+    const stored = window.localStorage.getItem(PANE_WIDTH_STORAGE_KEY);
+    if (stored !== null && stored !== "") return clampPaneWidth(parseFloat(stored));
+  } catch (error) {
+    // Storage unavailable: use the default width.
+  }
+  return PANE_DEFAULT_WIDTH;
+}
+
+function persistPaneWidth(width) {
+  try {
+    window.localStorage.setItem(PANE_WIDTH_STORAGE_KEY, String(width));
+  } catch (error) {
+    // Storage unavailable: keep the in-memory width.
+  }
+}
+
+function applyPaneWidth(width) {
+  const next = clampPaneWidth(width);
+  state.artifactPane.width = next;
+  const chatTab = document.getElementById("chat-tab");
+  if (chatTab) chatTab.style.setProperty("--pane-width", `${next}px`);
+  const divider = document.getElementById("artifact-pane-divider");
+  if (divider) {
+    divider.setAttribute("aria-valuenow", String(next));
+    divider.setAttribute("aria-valuetext", `${next} pixels`);
+  }
+  return next;
+}
+
+function initPaneWidth() {
+  applyPaneWidth(readPaneWidth());
+}
+
+function bindPaneDivider() {
+  const divider = document.getElementById("artifact-pane-divider");
+  if (!divider) return;
+  divider.setAttribute("role", "separator");
+  divider.setAttribute("aria-orientation", "vertical");
+  divider.setAttribute("aria-label", "Resize artifact pane");
+  divider.setAttribute("aria-valuemin", String(PANE_MIN_WIDTH));
+  divider.setAttribute("aria-valuemax", String(PANE_MAX_WIDTH));
+  divider.tabIndex = 0;
+  applyPaneWidth(state.artifactPane.width === null ? readPaneWidth() : state.artifactPane.width);
+  let drag = null;
+  divider.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: state.artifactPane.width || readPaneWidth()
+    };
+    if (typeof divider.setPointerCapture === "function") {
+      try {
+        divider.setPointerCapture(event.pointerId);
+      } catch (error) {
+        // Pointer capture is best-effort.
+      }
+    }
+    divider.classList.add("dragging");
+    event.preventDefault();
+  });
+  divider.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    applyPaneWidth(drag.startWidth + (drag.startX - event.clientX));
+  });
+  const endDrag = (event) => {
+    if (!drag) return;
+    if (event && event.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+    const pointerId = drag.pointerId;
+    drag = null;
+    divider.classList.remove("dragging");
+    if (typeof divider.releasePointerCapture === "function") {
+      try {
+        if (!divider.hasPointerCapture || divider.hasPointerCapture(pointerId)) {
+          divider.releasePointerCapture(pointerId);
+        }
+      } catch (error) {
+        // Already released.
+      }
+    }
+    persistPaneWidth(state.artifactPane.width || readPaneWidth());
+  };
+  divider.addEventListener("pointerup", endDrag);
+  divider.addEventListener("pointercancel", endDrag);
+  divider.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowLeft" ? 20 : -20;
+    const next = applyPaneWidth((state.artifactPane.width || readPaneWidth()) + delta);
+    persistPaneWidth(next);
+  });
+}
+
+function canRestoreFocus(node) {
+  if (!node || typeof node.focus !== "function" || !node.isConnected) return false;
+  if (node.disabled || node.hidden) return false;
+  if (node.closest && node.closest("[hidden], [inert]")) return false;
+  const rects = node.getClientRects ? node.getClientRects() : null;
+  return Boolean(rects && rects.length > 0);
+}
+
+function restorePaneFocus(opener) {
+  if (!canRestoreFocus(opener)) return false;
+  try {
+    opener.focus();
+    return document.activeElement === opener;
+  } catch (error) {
+    return false;
+  }
+}
+
+function renderStatusWithPath(id, text, path) {
+  const node = document.getElementById(id);
+  if (!node) return;
+  const label = text || "";
+  if (!label || !path) {
+    setText(id, label);
+    return;
+  }
+  node.replaceChildren();
+  node.appendChild(document.createTextNode(`${label} `));
+  const button = h("button", { class: "btn small", type: "button", text: "Show in Finder" });
+  button.addEventListener("click", () => {
+    void revealPath(path);
+  });
+  node.appendChild(button);
+}
+
+async function revealPath(path) {
+  if (!path) return false;
+  try {
+    await invokeCore("reveal_path", { path });
+    return true;
+  } catch (error) {
+    const text = formatError(error);
+    state.artifactPane.error = text;
+    state.artifactsView.error = text;
+    setText("artifact-pane-error", text);
+    setText("artifacts-error", text);
+    if (state.activeTab === "artifacts") renderArtifactsList();
+    return false;
+  }
+}
+
+function showSavedPath(path) {
+  const text = path ? `Saved to ${path}` : "Saved.";
+  state.artifactPane.status = text;
+  state.artifactPane.savedPath = path || "";
+  state.artifactsView.status = text;
+  state.artifactsView.savedPath = path || "";
+  renderStatusWithPath("artifact-pane-status", text, path);
+  renderStatusWithPath("artifacts-status", text, path);
+}
+
+function notifyChatArtifactUpdated(artifact) {
+  if (window.OpenPeaksChat && typeof window.OpenPeaksChat.updateArtifact === "function") {
+    window.OpenPeaksChat.updateArtifact(artifact);
+  }
+}
+
+function noteArtifactUpdated(artifact) {
+  if (!artifact || !artifact.id) return;
+  if (Array.isArray(state.artifactsView.items)) {
+    let found = false;
+    state.artifactsView.items = state.artifactsView.items.map((item) => {
+      if (item && item.id === artifact.id) {
+        found = true;
+        return artifact;
+      }
+      return item;
+    });
+    if (!found) state.artifactsView.items.unshift(artifact);
+  }
+  if (state.artifactPane.artifact && state.artifactPane.artifact.id === artifact.id) {
+    state.artifactPane.artifact = artifact;
+    if (!document.getElementById("artifact-pane").hidden) renderArtifactPane();
+  }
+  if (state.activeTab === "artifacts") renderArtifactsList();
+  notifyChatArtifactUpdated(artifact);
+}
+
+function artifactPaneFallback(artifact) {
+  let text;
+  try {
+    text = JSON.stringify(
+      {
+        title: artifact.title,
+        version: artifact.version,
+        spec: artifact.spec,
+        resolved: artifact.resolved
+      },
+      null,
+      2
+    );
+  } catch (error) {
+    text = String(artifact.title || "Artifact");
+  }
+  return h("pre", { class: "artifact-fallback", text });
+}
+
+function applyArtifactPaneLayout() {
+  const app = document.getElementById("app");
+  const pane = document.getElementById("artifact-pane");
+  const backdrop = document.getElementById("artifact-pane-backdrop");
+  const open = Boolean(state.artifactPane.artifact) && Boolean(pane) && !pane.hidden;
+  const docked = open && Boolean(state.artifactPane.docked);
+  if (app) app.classList.toggle("has-docked-pane", docked);
+  if (backdrop) backdrop.classList.toggle("hidden", !open || docked);
+}
+
+function renderArtifactPane() {
+  const pane = document.getElementById("artifact-pane");
+  const artifact = state.artifactPane.artifact;
+  if (!pane) return;
+  if (!artifact) {
+    pane.hidden = true;
+    state.artifactPane.docked = false;
+    applyArtifactPaneLayout();
+    return;
+  }
+  pane.hidden = false;
+  applyArtifactPaneLayout();
+  setText("artifact-pane-title", artifact.title || "Untitled artifact");
+  const meta = [];
+  const kind = artifactKindOf(artifact);
+  if (kind) meta.push(uiKindLabel(kind));
+  if (artifact.version != null) meta.push(`v${artifact.version}`);
+  if (artifact.updated_at) meta.push(`Updated ${uiFormatDateTime(artifact.updated_at)}`);
+  setText("artifact-pane-meta", meta.join(" · "));
+  const statusText = state.artifactPane.status || "";
+  renderStatusWithPath(
+    "artifact-pane-status",
+    statusText,
+    statusText ? state.artifactPane.savedPath : ""
+  );
+  setText("artifact-pane-error", state.artifactPane.error || "");
+  setArtifactPaneBusy(state.artifactPane.busy);
+
+  const body = document.getElementById("artifact-pane-body");
+  if (!body) return;
+  const id = artifact.id;
+  const callbacks = {
+    onRefresh: async () => {
+      try {
+        setArtifactPaneBusy(true);
+        return await refreshArtifactById(id);
+      } catch (error) {
+        return null;
+      } finally {
+        setArtifactPaneBusy(false);
+      }
+    },
+    onExport: async () => {
+      const opener = document.activeElement;
+      try {
+        setArtifactPaneBusy(true);
+        return await exportArtifactById(id, { body, opener });
+      } catch (error) {
+        return null;
+      } finally {
+        setArtifactPaneBusy(false);
+      }
+    },
+    onDelete: async () => {
+      try {
+        setArtifactPaneBusy(true);
+        return await deleteArtifactById(id);
+      } catch (error) {
+        return null;
+      } finally {
+        setArtifactPaneBusy(false);
+      }
+    }
+  };
+  if (window.OpenPeaksArtifacts && typeof window.OpenPeaksArtifacts.render === "function") {
+    try {
+      window.OpenPeaksArtifacts.render(body, artifact, callbacks);
+      return;
+    } catch (error) {
+      state.artifactPane.error = "The artifact could not be displayed. Showing its raw data instead.";
+      setText("artifact-pane-error", state.artifactPane.error);
+      body.replaceChildren();
+    }
+  } else {
+    body.replaceChildren();
+  }
+  body.appendChild(artifactPaneFallback(artifact));
+}
+
+function openArtifactPane(artifact, options) {
+  if (!artifact) return;
+  const opts = options && typeof options === "object" ? options : {};
+  const wasOpen = Boolean(state.artifactPane.artifact);
+  if (opts.opener) {
+    state.artifactPane.opener = opts.opener;
+  } else if (!wasOpen) {
+    const active = document.activeElement;
+    state.artifactPane.opener = active && active !== document.body ? active : null;
+  }
+  state.artifactPane.docked = state.activeTab === "chat";
+  state.artifactPane.artifact = artifact;
+  state.artifactPane.status = "";
+  state.artifactPane.error = "";
+  state.artifactPane.savedPath = "";
+  state.artifactPane.busy = false;
+  renderArtifactPane();
+  if (!state.artifactPane.docked) {
+    const closeBtn = document.getElementById("artifact-pane-close");
+    if (closeBtn) closeBtn.focus();
+  }
+}
+
+function closeArtifactPane(options) {
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  const restore = opts.restoreFocus !== false;
+  const opener = state.artifactPane.opener;
+  state.artifactPane.artifact = null;
+  state.artifactPane.status = "";
+  state.artifactPane.error = "";
+  state.artifactPane.savedPath = "";
+  state.artifactPane.busy = false;
+  state.artifactPane.opener = null;
+  state.artifactPane.docked = false;
+  const pane = document.getElementById("artifact-pane");
+  if (pane) pane.hidden = true;
+  applyArtifactPaneLayout();
+  if (restore) restorePaneFocus(opener);
+}
+
+function findArtifactById(id) {
+  if (state.artifactPane.artifact && state.artifactPane.artifact.id === id) {
+    return state.artifactPane.artifact;
+  }
+  if (Array.isArray(state.artifactsView.items)) {
+    const found = state.artifactsView.items.find((item) => item && item.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function focusArtifactsAfterDelete() {
+  const list = document.getElementById("artifacts-list");
+  const target =
+    (list && list.querySelector("button:not(:disabled)")) ||
+    document.getElementById("artifacts-refresh");
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+async function refreshArtifactById(id) {
+  state.artifactPane.error = "";
+  state.artifactsView.error = "";
+  const paneShows = () => Boolean(state.artifactPane.artifact && state.artifactPane.artifact.id === id);
+  if (paneShows()) {
+    state.artifactPane.status = "Refreshing…";
+    state.artifactPane.savedPath = "";
+    renderStatusWithPath("artifact-pane-status", "Refreshing…", "");
+  }
+  try {
+    const updated = await invokeCore("artifact_refresh", { id });
+    noteArtifactUpdated(updated);
+    if (state.artifactsView.items) {
+      state.artifactsView.items = state.artifactsView.items.map((item) =>
+        item && item.id === id ? updated : item
+      );
+    }
+    if (paneShows()) {
+      state.artifactPane.status = "Updated just now";
+      state.artifactPane.savedPath = "";
+      renderStatusWithPath("artifact-pane-status", "Updated just now", "");
+    }
+    if (state.activeTab === "artifacts") renderArtifactsList();
+    return updated;
+  } catch (error) {
+    const text = formatError(error);
+    if (paneShows()) {
+      state.artifactPane.status = "";
+      renderStatusWithPath("artifact-pane-status", "", "");
+    }
+    state.artifactPane.error = text;
+    state.artifactsView.error = text;
+    setText("artifact-pane-error", text);
+    if (state.activeTab === "artifacts") renderArtifactsList();
+    throw error;
+  }
+}
+
+let exportFormatDialog = null;
+
+function readExportFormatPreference() {
+  try {
+    const stored = window.localStorage.getItem(EXPORT_FORMAT_STORAGE_KEY);
+    if (typeof stored === "string" && stored) return stored;
+  } catch (error) {
+    // Storage unavailable: default to HTML.
+  }
+  return "";
+}
+
+function persistExportFormatPreference(format) {
+  if (!format) return;
+  try {
+    window.localStorage.setItem(EXPORT_FORMAT_STORAGE_KEY, format);
+  } catch (error) {
+    // Storage unavailable: the choice is not remembered.
+  }
+}
+
+function exportFormatsForArtifact(artifact) {
+  const kind = artifactKindOf(artifact);
+  if (kind === "chart") {
+    return [
+      { key: "html", label: "HTML (with chart)" },
+      { key: "csv", label: "CSV" }
+    ];
+  }
+  if (kind === "dashboard" || kind === "report") {
+    return [
+      { key: "html", label: "HTML (with charts)" },
+      { key: "markdown", label: "Markdown" }
+    ];
+  }
+  return [{ key: "html", label: "HTML" }];
+}
+
+function exportFormatChooserActive() {
+  return Boolean(exportFormatDialog && exportFormatDialog.active);
+}
+
+function ensureExportFormatDialog() {
+  if (exportFormatDialog) return exportFormatDialog;
+  // The shared confirm dialog carries the .confirm-dialog actions-row styling
+  // (16px gap, 14px top margin, right-aligned) in shared.css.
+  const dialog = document.getElementById("confirm-dialog");
+  if (dialog) {
+    const backdrop = document.getElementById("restart-backdrop");
+    if (backdrop) {
+      backdrop.addEventListener("click", () => {
+        if (exportFormatChooserActive()) finishExportFormatChoice(null);
+      });
+    }
+    exportFormatDialog = { dialog, backdrop, active: null };
+    return exportFormatDialog;
+  }
+  const fallback = document.createElement("dialog");
+  fallback.id = "export-format-dialog";
+  fallback.className = "day-dialog confirm-dialog";
+  fallback.setAttribute("aria-modal", "true");
+  fallback.setAttribute("aria-labelledby", "export-format-title");
+  const fallbackBackdrop = document.createElement("div");
+  fallbackBackdrop.id = "export-format-backdrop";
+  fallbackBackdrop.className = "day-backdrop";
+  document.body.appendChild(fallback);
+  document.body.appendChild(fallbackBackdrop);
+  exportFormatDialog = { dialog: fallback, backdrop: fallbackBackdrop, active: null };
+  fallbackBackdrop.addEventListener("click", () => finishExportFormatChoice(null));
+  return exportFormatDialog;
+}
+
+function restoreFocusTo(opener) {
+  if (!opener || typeof opener.focus !== "function" || !opener.isConnected) return;
+  if (opener.disabled) return;
+  try {
+    opener.focus();
+  } catch (error) {
+    // The opener may be gone after a re-render.
+  }
+}
+
+function finishExportFormatChoice(format) {
+  const chooser = exportFormatDialog;
+  if (!chooser || !chooser.active) return;
+  const { resolve, opener } = chooser.active;
+  chooser.active = null;
+  if (chooser.dialog.open) chooser.dialog.close();
+  const app = document.getElementById("app");
+  if (app) app.inert = false;
+  if (resolve) resolve(format);
+  restoreFocusTo(opener);
+}
+
+function openExportFormatChooser(artifact, opener) {
+  const formats = exportFormatsForArtifact(artifact);
+  if (formats.length <= 1) return Promise.resolve(formats[0].key);
+  const stored = readExportFormatPreference();
+  const preferred = formats.find((entry) => entry.key === stored) || formats[0];
+  const ordered = [preferred, ...formats.filter((entry) => entry !== preferred)];
+  const chooser = ensureExportFormatDialog();
+  if (chooser.active) finishExportFormatChoice(null);
+  const dialog = chooser.dialog;
+  const title = artifact && artifact.title ? artifact.title : "this artifact";
+  const buttons = new Map();
+  for (const entry of ordered) {
+    const button = h("button", {
+      type: "button",
+      class: entry === preferred ? "btn primary" : "btn",
+      text: entry.label,
+      dataset: { format: entry.key }
+    });
+    button.addEventListener("click", () => {
+      persistExportFormatPreference(entry.key);
+      finishExportFormatChoice(entry.key);
+    });
+    buttons.set(entry.key, button);
+  }
+  const cancelBtn = h("button", {
+    id: "export-format-cancel",
+    type: "button",
+    class: "btn",
+    text: "Cancel"
+  });
+  cancelBtn.addEventListener("click", () => finishExportFormatChoice(null));
+  const actions = h("div", { class: "row compact day-dialog-actions confirm-dialog-actions" });
+  for (const entry of ordered) actions.appendChild(buttons.get(entry.key));
+  actions.appendChild(cancelBtn);
+  // The shared confirm dialog is labelled by confirm-dialog-title; the fallback
+  // dialog by export-format-title. Use whichever the dialog points at.
+  const titleId = dialog.getAttribute("aria-labelledby") || "export-format-title";
+  dialog.replaceChildren(
+    h(
+      "div",
+      { class: "day-dialog-body" },
+      h("h2", { id: titleId, text: "Export format" }),
+      h("p", { class: "confirm-dialog-message", text: `Choose a format for “${title}”.` }),
+      actions
+    )
+  );
+  const promise = new Promise((resolve) => {
+    chooser.active = { resolve, opener: opener || null };
+  });
+  const app = document.getElementById("app");
+  if (app) app.inert = true;
+  dialog.show();
+  const preferredBtn = buttons.get(preferred.key);
+  if (preferredBtn) preferredBtn.focus();
+  return promise;
+}
+
+async function exportArtifactById(id, options) {
+  const opts = options && typeof options === "object" ? options : {};
+  state.artifactPane.error = "";
+  state.artifactsView.error = "";
+  try {
+    const artifact = findArtifactById(id);
+    let format = typeof opts.format === "string" && opts.format ? opts.format : "";
+    if (!format) {
+      if (artifact) {
+        format = await openExportFormatChooser(artifact, opts.opener || document.activeElement);
+        if (!format) return null;
+      } else {
+        format = "html";
+      }
+    }
+    const api = window.OpenPeaksArtifacts;
+    let path;
+    if (format === "html" && artifact && api && typeof api.exportable === "function") {
+      let body = opts.body || null;
+      if (!body && state.artifactPane.artifact && state.artifactPane.artifact.id === id) {
+        body = document.getElementById("artifact-pane-body");
+      }
+      if (!body) {
+        const temp = document.createElement("div");
+        if (typeof api.render === "function") {
+          try {
+            api.render(temp, artifact, {});
+          } catch (error) {
+            // Export the artifact data even if a visual cannot be rendered.
+          }
+        }
+        body = temp;
+      }
+      const html = api.exportable(artifact, body);
+      if (typeof html === "string") {
+        path = await invokeCore("artifact_export_html", {
+          title: artifact.title || "Artifact",
+          html
+        });
+      } else {
+        path = await invokeCore("artifact_export", { id });
+      }
+    } else {
+      path = await invokeCore("artifact_export", { id });
+    }
+    showSavedPath(path);
+    return path;
+  } catch (error) {
+    const text = formatError(error);
+    state.artifactPane.error = text;
+    state.artifactsView.error = text;
+    setText("artifact-pane-error", text);
+    if (state.activeTab === "artifacts") renderArtifactsList();
+    throw error;
+  }
+}
+
+async function deleteArtifactById(id) {
+  if (!id) return false;
+  let artifact = state.artifactPane.artifact && state.artifactPane.artifact.id === id
+    ? state.artifactPane.artifact
+    : findArtifactById(id);
+  const title = artifact && artifact.title ? artifact.title : "this artifact";
+  if (!window.OpenPeaksDialog || typeof window.OpenPeaksDialog.confirm !== "function") {
+    return false;
+  }
+  const confirmed = await window.OpenPeaksDialog.confirm({
+    title: `Delete “${title}”?`,
+    message: "This cannot be undone.",
+    confirmLabel: "Delete",
+    opener: document.activeElement
+  });
+  if (!confirmed) return false;
+  state.artifactPane.error = "";
+  state.artifactsView.error = "";
+  try {
+    await invokeCore("artifact_delete", { id });
+    if (Array.isArray(state.artifactsView.items)) {
+      state.artifactsView.items = state.artifactsView.items.filter((item) => item && item.id !== id);
+    }
+    if (state.artifactPane.artifact && state.artifactPane.artifact.id === id) {
+      closeArtifactPane();
+    }
+    if (window.OpenPeaksChat && typeof window.OpenPeaksChat.removeArtifact === "function") {
+      window.OpenPeaksChat.removeArtifact(id);
+    }
+    state.artifactsView.status = "Artifact deleted.";
+    state.artifactsView.savedPath = "";
+    if (state.activeTab === "artifacts") {
+      renderArtifactsList();
+      focusArtifactsAfterDelete();
+    }
+    return true;
+  } catch (error) {
+    const text = formatError(error);
+    state.artifactPane.error = text;
+    state.artifactsView.error = text;
+    setText("artifact-pane-error", text);
+    if (state.activeTab === "artifacts") renderArtifactsList();
+    return false;
+  }
+}
+
+function renderArtifactsStatus() {
+  const view = state.artifactsView;
+  const text = view.loading && !view.items ? "Loading artifacts…" : view.status || "";
+  const path = text && view.status ? view.savedPath || "" : "";
+  renderStatusWithPath("artifacts-status", text, path);
+  setText("artifacts-error", view.error || "");
+}
+
+function renderArtifactsList() {
+  const view = state.artifactsView;
+  renderArtifactsStatus();
+  const container = document.getElementById("artifacts-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (view.loading && !view.items) {
+    container.appendChild(h("p", { class: "muted empty-state", text: "Loading artifacts…" }));
+    return;
+  }
+  if (view.error && (!view.items || view.items.length === 0)) {
+    const retry = h("button", { class: "btn small", type: "button", text: "Try again" });
+    retry.addEventListener("click", () => {
+      view.loaded = false;
+      view.error = "";
+      void loadArtifacts();
+    });
+    container.appendChild(
+      h("div", { class: "empty-state" }, h("p", { class: "error", text: view.error }), retry)
+    );
+    return;
+  }
+  if (!Array.isArray(view.items) || view.items.length === 0) {
+    container.appendChild(
+      h("p", {
+        class: "muted empty-state",
+        text: "No artifacts yet. Ask the assistant to build a chart, dashboard or report."
+      })
+    );
+    return;
+  }
+  for (const artifact of view.items) {
+    if (!artifact) continue;
+    const kind = artifactKindOf(artifact);
+    const projectName = artifact.project_id ? artifactProjectName(artifact.project_id) : "";
+    const metaParts = [uiKindLabel(kind), `v${artifact.version != null ? artifact.version : "—"}`];
+    if (artifact.project_id) metaParts.push(projectName || "Project");
+    if (artifact.updated_at) metaParts.push(`Updated ${uiFormatDateTime(artifact.updated_at)}`);
+    const openBtn = h("button", { class: "btn small", type: "button", text: "Open" });
+    openBtn.addEventListener("click", () => openArtifactPane(artifact));
+    const refreshBtn = h("button", { class: "btn small", type: "button", text: "Refresh" });
+    refreshBtn.addEventListener("click", async () => {
+      refreshBtn.disabled = true;
+      try {
+        await refreshArtifactById(artifact.id);
+      } catch (error) {
+        // Error is shown in the view.
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    });
+    const exportBtn = h("button", { class: "btn small", type: "button", text: "Export" });
+    exportBtn.addEventListener("click", async () => {
+      exportBtn.disabled = true;
+      try {
+        await exportArtifactById(artifact.id, { opener: exportBtn });
+      } catch (error) {
+        // Error is shown in the view.
+      } finally {
+        exportBtn.disabled = false;
+        if (!exportFormatChooserActive()) {
+          const active = document.activeElement;
+          if (!active || active === document.body) exportBtn.focus();
+        }
+      }
+    });
+    const deleteBtn = h("button", { class: "btn small", type: "button", text: "Delete" });
+    deleteBtn.addEventListener("click", async () => {
+      deleteBtn.disabled = true;
+      try {
+        await deleteArtifactById(artifact.id);
+      } catch (error) {
+        // Error is shown in the view.
+      } finally {
+        deleteBtn.disabled = false;
+      }
+    });
+    container.appendChild(
+      h(
+        "article",
+        { class: "artifact-row", dataset: { artifactId: artifact.id } },
+        h(
+          "div",
+          { class: "artifact-row-main" },
+          h("h3", { class: "artifact-row-title", text: artifact.title || "Untitled artifact" }),
+          h("p", { class: "muted artifact-row-meta", text: metaParts.join(" · ") })
+        ),
+        h("div", { class: "row compact artifact-row-actions" }, openBtn, refreshBtn, exportBtn, deleteBtn)
+      )
+    );
+  }
+}
+
+async function loadArtifacts() {
+  const view = state.artifactsView;
+  if (view.loading) return;
+  view.loading = true;
+  view.error = "";
+  renderArtifactsList();
+  try {
+    const results = await Promise.all([
+      invokeCore("artifact_list", { projectId: null }),
+      invokeCore("project_list", {}).catch(() => view.projects || [])
+    ]);
+    view.items = Array.isArray(results[0]) ? results[0] : [];
+    view.projects = Array.isArray(results[1]) ? results[1] : view.projects || [];
+    view.loaded = true;
+  } catch (error) {
+    view.error = formatError(error);
+    if (!view.items) view.items = [];
+    view.loaded = true;
+  } finally {
+    view.loading = false;
+    renderArtifactsList();
+  }
+}
+
+function renderArtifactsView() {
+  renderArtifactsStatus();
+  if (!state.artifactsView.loaded && !state.artifactsView.loading) {
+    void loadArtifacts();
+    return;
+  }
+  renderArtifactsList();
+}
+
+/** The page title already says Artifacts; drop the duplicate panel heading. */
+function removeDuplicateArtifactsHeading() {
+  const heading = document.getElementById("artifacts-heading");
+  if (!heading || heading.textContent.trim() !== "Artifacts") return;
+  const section = heading.closest("section");
+  const head = heading.closest(".section-head");
+  heading.remove();
+  if (section && section.getAttribute("aria-labelledby") === "artifacts-heading") {
+    section.removeAttribute("aria-labelledby");
+    section.setAttribute("aria-label", "Artifacts");
+  }
+  if (head) head.style.justifyContent = "flex-end";
+}
+
+/* ---------- Search view ---------- */
+
+function renderSearchState() {
+  const search = state.search;
+  setText(
+    "search-status",
+    search.loading
+      ? "Searching…"
+      : !search.searched && !search.query
+        ? "Search projects, chats, artifacts and scheduled tasks."
+        : ""
+  );
+  setText("search-error", search.error || "");
+  const container = document.getElementById("search-results");
+  if (!container) return;
+  container.replaceChildren();
+  if (search.loading) return;
+  if (search.error && (!search.results || search.results.length === 0)) {
+    const btn = h("button", { class: "btn small", type: "button", text: "Try again" });
+    btn.addEventListener("click", () => void runSearch());
+    container.appendChild(h("div", { class: "empty-state" }, btn));
+    return;
+  }
+  if (!Array.isArray(search.results) || !search.searched) return;
+  if (search.results.length === 0) {
+    container.appendChild(
+      h("p", { class: "muted empty-state", text: `No results for “${search.query}”.` })
+    );
+    return;
+  }
+  const groups = [
+    ["project", "Projects"],
+    ["conversation", "Chats"],
+    ["artifact", "Artifacts"],
+    ["task", "Scheduled tasks"]
+  ];
+  for (const [kind, label] of groups) {
+    const hits = search.results.filter((hit) => hit && hit.kind === kind);
+    if (!hits.length) continue;
+    const section = h("section", { class: "search-group", "aria-label": label });
+    section.appendChild(h("h3", { text: label }));
+    for (const hit of hits) {
+      const btn = h(
+        "button",
+        { class: "search-result", type: "button", dataset: { kind: hit.kind, id: hit.id } },
+        h("span", { class: "search-result-title", text: hit.title || "Untitled" }),
+        hit.snippet
+          ? h("span", { class: "search-result-snippet", text: hit.snippet })
+          : null,
+        h("span", {
+          class: "search-result-meta",
+          text: hit.updated_at ? `Updated ${uiFormatDateTime(hit.updated_at)}` : ""
+        })
+      );
+      btn.addEventListener("click", () => void onSearchResultClick(hit));
+      section.appendChild(btn);
+    }
+    container.appendChild(section);
+  }
+}
+
+function renderSearchView() {
+  const input = document.getElementById("search-input");
+  if (input && document.activeElement !== input) input.value = state.search.query;
+  renderSearchState();
+}
+
+let searchDebounceTimer = null;
+
+function onSearchInput() {
+  const input = document.getElementById("search-input");
+  state.search.query = input ? input.value.trim() : "";
+  state.search.seq += 1;
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null;
+    void runSearch();
+  }, 250);
+}
+
+async function runSearch(event) {
+  if (event) event.preventDefault();
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  const input = document.getElementById("search-input");
+  const query = input ? input.value.trim() : "";
+  state.search.query = query;
+  const seq = ++state.search.seq;
+  state.search.error = "";
+  if (!query) {
+    state.search.loading = false;
+    state.search.results = null;
+    state.search.searched = false;
+    renderSearchState();
+    return;
+  }
+  state.search.loading = true;
+  state.search.searched = true;
+  state.search.results = null;
+  renderSearchState();
+  try {
+    const results = await invokeCore("search", { query });
+    if (seq !== state.search.seq) return;
+    state.search.results = Array.isArray(results) ? results : [];
+  } catch (error) {
+    if (seq !== state.search.seq) return;
+    state.search.error = formatError(error);
+    state.search.results = [];
+  } finally {
+    if (seq === state.search.seq) {
+      state.search.loading = false;
+      renderSearchState();
+    }
+  }
+}
+
+async function onSearchResultClick(hit) {
+  if (!hit) return;
+  if (hit.kind === "project") {
+    if (window.OpenPeaksProjects) window.OpenPeaksProjects.openProject(hit.id);
+    switchTab("projects");
+    return;
+  }
+  if (hit.kind === "conversation") {
+    switchTab("chat");
+    if (window.OpenPeaksChat) await window.OpenPeaksChat.openConversation(hit.id);
+    return;
+  }
+  if (hit.kind === "task") {
+    if (window.OpenPeaksScheduled) window.OpenPeaksScheduled.openTask(hit.id);
+    switchTab("scheduled");
+    return;
+  }
+  if (hit.kind === "artifact") {
+    try {
+      let artifact = null;
+      const scoped = await invokeCore("artifact_list", { projectId: hit.project_id || null });
+      if (Array.isArray(scoped)) artifact = scoped.find((item) => item && item.id === hit.id) || null;
+      if (!artifact) {
+        const all = await invokeCore("artifact_list", { projectId: null });
+        if (Array.isArray(all)) artifact = all.find((item) => item && item.id === hit.id) || null;
+      }
+      if (artifact) {
+        openArtifactPane(artifact);
+      } else {
+        state.search.error = "That artifact no longer exists.";
+        renderSearchState();
+      }
+    } catch (error) {
+      state.search.error = formatError(error);
+      renderSearchState();
+    }
+  }
+}
+
 const TABS = [
+  { id: "chat", label: "Chat" },
+  { id: "projects", label: "Projects" },
+  { id: "scheduled", label: "Scheduled" },
+  { id: "artifacts", label: "Artifacts" },
+  { id: "search", label: "Search" },
   { id: "builder", label: "Workout Builder" },
   { id: "calendar", label: "Plan & Calendar" },
   { id: "settings", label: "Settings" }
 ];
 
-const tabScrollPositions = { builder: 0, calendar: 0, settings: 0 };
+const tabScrollPositions = {
+  chat: 0,
+  projects: 0,
+  scheduled: 0,
+  artifacts: 0,
+  search: 0,
+  builder: 0,
+  calendar: 0,
+  settings: 0
+};
 
 function switchTab(tab) {
   const target = TABS.find((entry) => entry.id === tab);
@@ -6017,6 +7286,9 @@ function switchTab(tab) {
   const changed = state.activeTab !== tab;
   if (changed) tabScrollPositions[state.activeTab] = window.scrollY;
   state.activeTab = tab;
+  if (state.artifactPane.artifact && state.artifactPane.docked && tab !== "chat") {
+    closeArtifactPane({ restoreFocus: false });
+  }
   const pageTitle = document.getElementById("page-title");
   if (pageTitle) pageTitle.textContent = target.label;
   for (const entry of TABS) {
@@ -6039,6 +7311,19 @@ function switchTab(tab) {
   ensureDayContext();
   // The strip has no width while its tab is hidden, so centre it on arrival.
   if (changed) centerDayStrip();
+  if (tab === "chat" && window.OpenPeaksChat) {
+    window.OpenPeaksChat.render();
+  }
+  if (changed) {
+    if (tab === "projects" && window.OpenPeaksProjects) window.OpenPeaksProjects.render();
+    if (tab === "scheduled" && window.OpenPeaksScheduled) window.OpenPeaksScheduled.render();
+    if (tab === "artifacts") renderArtifactsView();
+    if (tab === "search") {
+      renderSearchView();
+      const input = document.getElementById("search-input");
+      if (input && !input.value) input.focus();
+    }
+  }
 }
 
 /* ---------- Speech: Whisper model and dictation ---------- */
@@ -6254,6 +7539,7 @@ async function loadWhisperStatus() {
   }
   renderSpeech();
   ensureSpeechPoll();
+  notifyChatStatus();
 }
 
 async function onWhisperDownload() {
@@ -6872,8 +8158,17 @@ async function installUpdate() {
 
 /* ---------- Wiring ---------- */
 
-/** The dialog's Escape and Tab, or the day dialog's; otherwise ⌘1–3 for tabs and ⌘[ ⌘] for weeks. */
+/** The dialogs' Escape and Tab; otherwise ⌘1–8 for tabs, ⌘N/⌘K and ⌘[ ⌘] for weeks. */
 function onShortcutKeydown(event) {
+  if (exportFormatChooserActive()) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      finishExportFormatChoice(null);
+    } else if (event.key === "Tab") {
+      trapTab(event, exportFormatDialog.dialog);
+    }
+    return;
+  }
   if (state.update.confirm) {
     const dialog = document.getElementById("restart-dialog");
     if (event.key === "Escape") {
@@ -6893,12 +8188,56 @@ function onShortcutKeydown(event) {
     }
     return;
   }
+  const confirmDialog = document.getElementById("confirm-dialog");
+  if (confirmDialog && confirmDialog.open) return;
+  if (event.key === "Escape" && state.artifactPane.artifact) {
+    const pane = document.getElementById("artifact-pane");
+    const chatTab = document.getElementById("chat-tab");
+    const focusInScope =
+      Boolean(pane && pane.contains(document.activeElement)) ||
+      Boolean(chatTab && chatTab.contains(document.activeElement));
+    if (!state.artifactPane.docked || focusInScope) {
+      event.preventDefault();
+      closeArtifactPane();
+      return;
+    }
+  }
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-  const tab = TABS[["1", "2", "3"].indexOf(event.key)];
-  if (tab) {
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const shortcutTabs = {
+    "1": "chat",
+    "2": "projects",
+    "3": "scheduled",
+    "4": "artifacts",
+    "5": "search",
+    "6": "builder",
+    "7": "calendar",
+    "8": "settings"
+  };
+  const shortcutTab = shortcutTabs[key];
+  if (shortcutTab) {
     event.preventDefault();
-    switchTab(tab.id);
-    document.getElementById(`tab-${tab.id}`).focus();
+    switchTab(shortcutTab);
+    const button = document.getElementById(`tab-${shortcutTab}`);
+    if (button) button.focus();
+    return;
+  }
+  if (key === "n") {
+    event.preventDefault();
+    switchTab("chat");
+    const newChatBtn = document.getElementById("new-chat");
+    if (newChatBtn) {
+      newChatBtn.click();
+    } else if (window.OpenPeaksChat && typeof window.OpenPeaksChat.newChat === "function") {
+      window.OpenPeaksChat.newChat();
+    }
+    return;
+  }
+  if (key === "k") {
+    event.preventDefault();
+    switchTab("search");
+    const searchInput = document.getElementById("search-input");
+    if (searchInput) searchInput.focus();
     return;
   }
   if (state.activeTab !== "calendar") return;
@@ -6933,8 +8272,28 @@ function bindStaticControls() {
       void onAutomaticUpdatesChange();
     });
   document.getElementById("sidebar-toggle").addEventListener("click", switchSidebar);
-  for (const entry of TABS) {
+  document.getElementById("artifacts-refresh").addEventListener("click", () => {
+    state.artifactsView.status = "";
+    state.artifactsView.savedPath = "";
+    state.artifactsView.error = "";
+    void loadArtifacts();
+  });
+  document.getElementById("search-form").addEventListener("submit", runSearch);
+  const searchInput = document.getElementById("search-input");
+  if (searchInput) {
+    searchInput.addEventListener("input", onSearchInput);
+    searchInput.setAttribute("aria-keyshortcuts", "Meta+K");
+  }
+  const newChatButton = document.getElementById("new-chat");
+  if (newChatButton) newChatButton.setAttribute("aria-keyshortcuts", "Meta+N");
+  document.getElementById("artifact-pane-close").addEventListener("click", closeArtifactPane);
+  document.getElementById("artifact-pane-backdrop").addEventListener("click", closeArtifactPane);
+  const artifactBack = document.getElementById("artifact-pane-back");
+  if (artifactBack) artifactBack.addEventListener("click", () => closeArtifactPane());
+  bindPaneDivider();
+  for (const [index, entry] of TABS.entries()) {
     const button = document.getElementById(`tab-${entry.id}`);
+    if (button) button.setAttribute("aria-keyshortcuts", `Meta+${index + 1}`);
     button.addEventListener("click", () => switchTab(entry.id));
     button.addEventListener("keydown", (event) => {
       const currentIndex = TABS.findIndex((item) => item.id === state.activeTab);
@@ -7030,10 +8389,15 @@ function bindStaticControls() {
 
 async function init() {
   bindStaticControls();
+  initPaneWidth();
+  removeDuplicateArtifactsHeading();
   watchTimelineWidth();
   watchPromptWidth();
   state.sidebarCollapsed = readSidebarPreference();
   applySidebar();
+  if (window.OpenPeaksChat) window.OpenPeaksChat.init();
+  if (window.OpenPeaksProjects) window.OpenPeaksProjects.init();
+  if (window.OpenPeaksScheduled) window.OpenPeaksScheduled.init();
   switchTab(state.activeTab);
   renderTp();
   renderModel();
@@ -7049,7 +8413,22 @@ async function init() {
   void loadTelemetryStatus();
   void startUpdates();
   await Promise.all([loadTpStatus(), refreshModelStatus(), loadWhisperStatus()]);
+  notifyChatStatus();
+  if (window.OpenPeaksProjects && typeof window.OpenPeaksProjects.onStatusChanged === "function") {
+    window.OpenPeaksProjects.onStatusChanged();
+  }
+  if (window.OpenPeaksScheduled && typeof window.OpenPeaksScheduled.onStatusChanged === "function") {
+    window.OpenPeaksScheduled.onStatusChanged();
+  }
 }
+
+window.OpenPeaksApp = {
+  openArtifactPane,
+  closeArtifactPane,
+  openCalendarDay,
+  openBuilderWithDraft,
+  revealPath
+};
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => {

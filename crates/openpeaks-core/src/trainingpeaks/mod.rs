@@ -7,6 +7,7 @@
 pub mod calendar;
 pub mod client;
 pub mod login;
+pub mod workout_data;
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 

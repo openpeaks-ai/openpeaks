@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, LazyLock};
 
+use super::chat::{ChatModel, ChatRequest, ChatTurn};
 use super::{AnthropicClient, CodexClient, DraftResult, ModelProvider, OAuthManager, WorkoutModel};
 use crate::error::{CoreError, ModelFailure};
 use crate::workout::WorkoutDraft;
@@ -23,6 +24,21 @@ impl ModelService {
 
     pub fn oauth(&self) -> &Arc<OAuthManager> {
         &self.oauth
+    }
+}
+
+#[async_trait::async_trait]
+impl ChatModel for ModelService {
+    async fn stream_chat(
+        &self,
+        provider: ModelProvider,
+        request: &ChatRequest,
+        on_text: &(dyn for<'a> Fn(&'a str) + Send + Sync),
+    ) -> Result<ChatTurn, CoreError> {
+        match provider {
+            ModelProvider::Anthropic => self.anthropic.stream_chat(request, on_text).await,
+            ModelProvider::OpenAiCodex => self.codex.stream_chat(request, on_text).await,
+        }
     }
 }
 

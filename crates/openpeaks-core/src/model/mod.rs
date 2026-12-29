@@ -6,6 +6,7 @@
 //! environment variables.
 
 mod anthropic;
+pub mod chat;
 mod codex;
 mod oauth;
 mod rules;
@@ -18,6 +19,9 @@ use crate::error::CoreError;
 use crate::workout::{DraftAnalysis, WorkoutDraft};
 
 pub use anthropic::AnthropicClient;
+pub use chat::{
+    ChatMessage, ChatModel, ChatRequest, ChatRole, ChatTurn, ContentBlock, StopReason, ToolSpec,
+};
 pub use codex::CodexClient;
 pub use oauth::{OAuthManager, OAuthRecord, ProviderAccess};
 pub use rules::{generation_rules, prompt_with_athlete_data};

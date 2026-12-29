@@ -80,6 +80,18 @@ pub enum CoreError {
     #[error("secret store failure: {0}")]
     Secret(String),
 
+    /// Local database failure. Never carries user data.
+    #[error("local storage failure: {0}")]
+    Storage(String),
+
+    /// A record with this id does not exist.
+    #[error("{0} not found")]
+    NotFound(String),
+
+    /// The record's current state does not allow this action.
+    #[error("not allowed in the current state: {0}")]
+    Conflict(String),
+
     /// The provider has no usable OpenPeaks OAuth record.
     #[error("not signed in to {provider:?}")]
     ModelSignedOut { provider: ModelProvider },

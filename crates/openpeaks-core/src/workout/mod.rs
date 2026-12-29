@@ -18,7 +18,8 @@ pub(crate) use analysis::eco_from_zone_seconds;
 pub use analysis::{DraftAnalysis, MetricRange, MetricValue, SessionMetrics};
 pub use schema::workout_draft_schema;
 pub use structure::{
-    ExpandedStep, MAX_EXPANDED_STEPS, structure_differences, to_trainingpeaks_structure,
+    ExpandedStep, MAX_EXPANDED_STEPS, TargetlessDefaultTarget, structure_differences,
+    targetless_default_targets, to_trainingpeaks_structure,
 };
 pub(crate) use structure::{
     expand_server_structure, needs_pace_zone_defaults, server_target_midpoint,

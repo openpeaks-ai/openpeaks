@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OpenPeaks Coach</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="artifacts.css">
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="forms.css">
+  <script src="markdown.js" defer></script>
+  <script src="charts.js" defer></script>
+  <script src="artifacts.js" defer></script>
+  <script src="dialog.js" defer></script>
+  <script src="athlete-picker.js" defer></script>
+  <script src="chat.js" defer></script>
+  <script src="projects.js" defer></script>
+  <script src="scheduled.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -17,8 +28,32 @@
         </div>
         <button id="sidebar-toggle" class="icon-btn sidebar-toggle" type="button" aria-label="Collapse navigation" title="Collapse navigation"></button>
       </div>
+      <button id="new-chat" class="new-chat-btn" type="button" aria-label="New chat" title="New chat">
+        <span class="tab-icon new-chat-icon" data-icon="add"></span>
+        <span class="new-chat-label">New chat</span>
+      </button>
       <div class="tablist" role="tablist" aria-label="Sections" aria-orientation="vertical">
-        <button id="tab-builder" class="tab" type="button" role="tab" aria-selected="true" aria-controls="builder-tab" tabindex="0">
+        <button id="tab-chat" class="tab" type="button" role="tab" aria-selected="true" aria-controls="chat-tab" tabindex="0">
+          <span class="tab-icon" data-icon="chat"></span>
+          <span class="tab-label">Chat</span>
+        </button>
+        <button id="tab-projects" class="tab" type="button" role="tab" aria-selected="false" aria-controls="projects-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="projects"></span>
+          <span class="tab-label">Projects</span>
+        </button>
+        <button id="tab-scheduled" class="tab" type="button" role="tab" aria-selected="false" aria-controls="scheduled-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="scheduled"></span>
+          <span class="tab-label">Scheduled</span>
+        </button>
+        <button id="tab-artifacts" class="tab" type="button" role="tab" aria-selected="false" aria-controls="artifacts-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="artifacts"></span>
+          <span class="tab-label">Artifacts</span>
+        </button>
+        <button id="tab-search" class="tab" type="button" role="tab" aria-selected="false" aria-controls="search-tab" tabindex="-1">
+          <span class="tab-icon" data-icon="search"></span>
+          <span class="tab-label">Search</span>
+        </button>
+        <button id="tab-builder" class="tab" type="button" role="tab" aria-selected="false" aria-controls="builder-tab" tabindex="-1">
           <span class="tab-icon" data-icon="workout"></span>
           <span class="tab-label">Workout Builder</span>
         </button>
@@ -31,6 +66,11 @@
           <span class="tab-label">Settings</span>
         </button>
       </div>
+      <div id="sidebar-recent" class="sidebar-recent" aria-label="Recent chats">
+        <p class="sidebar-recent-title">Recent</p>
+        <p id="sidebar-conversations-error" class="sidebar-conversations-error error" role="alert"></p>
+        <div id="sidebar-conversation-list" class="sidebar-conversation-list"></div>
+      </div>
       <button id="update-restart" class="update-restart hidden" type="button" aria-label="Restart to update">
         <span class="tab-icon" data-icon="restart"></span>
         <span class="update-restart-label">Restart to update</span>
@@ -40,8 +80,112 @@
 
     <main class="main-content">
       <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
-      <h1 id="page-title" class="page-title" data-tauri-drag-region>Workout Builder</h1>
-      <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder">
+      <div class="page-head">
+        <h1 id="page-title" class="page-title" data-tauri-drag-region>Chat</h1>
+        <button id="artifacts-refresh" class="btn small" type="button">Refresh</button>
+      </div>
+      <section id="chat-tab" class="tab-panel chat-tab" role="tabpanel" aria-labelledby="tab-chat">
+        <div class="chat-shell">
+          <header class="chat-header panel">
+            <div class="chat-header-top">
+              <input id="chat-title-input" class="chat-title-input" type="text" value="" placeholder="New chat" aria-label="Chat title" maxlength="200" disabled>
+              <div class="chat-header-actions">
+                <label class="chat-project-move" for="chat-project-select">
+                  <span class="field-label">Project</span>
+                  <select id="chat-project-select" aria-label="Chat project">
+                    <option value="">No project</option>
+                  </select>
+                </label>
+                <button id="chat-delete" class="icon-btn hidden" type="button" aria-label="Delete chat" title="Delete chat">
+                  <span class="icon-slot" data-icon="delete"></span>
+                </button>
+              </div>
+            </div>
+            <div id="chat-artifact-chips" class="chat-artifact-chips" aria-label="Chat artifacts"></div>
+            <p id="chat-save-status" class="muted chat-save-status" role="status"></p>
+          </header>
+          <div id="chat-messages" class="chat-messages" role="log" aria-live="polite" aria-label="Messages"></div>
+          <div id="chat-error-banner" class="chat-error-banner hidden" role="alert">
+            <span id="chat-error-text"></span>
+            <span class="chat-error-actions">
+              <button id="chat-retry" class="btn small hidden" type="button">Retry</button>
+              <button id="chat-edit-resend" class="btn small hidden" type="button">Edit and resend</button>
+            </span>
+          </div>
+          <form id="chat-composer" class="chat-composer panel" autocomplete="off">
+            <div class="composer-context">
+              <div class="composer-field">
+                <span class="field-label">Athletes</span>
+                <div id="chat-athletes"></div>
+                <p id="chat-athletes-hint" class="hint"></p>
+              </div>
+              <label class="field composer-provider" for="chat-provider">
+                <span class="field-label">Model</span>
+                <select id="chat-provider" aria-label="Model provider"></select>
+                <span id="chat-provider-hint" class="hint"></span>
+              </label>
+            </div>
+            <div class="composer-input-row">
+              <textarea id="chat-input" rows="1" placeholder="Ask about your athletes, draft a workout, or build a report…" aria-label="Message" aria-describedby="chat-composer-hint"></textarea>
+            </div>
+            <div class="composer-actions">
+              <div class="composer-actions-left">
+                <button id="chat-mic" class="icon-btn" type="button" aria-label="Dictate message" title="Dictate message">
+                  <span class="icon-slot" data-icon="microphone"></span>
+                </button>
+                <button id="chat-mic-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording">
+                  <span class="icon-slot" data-icon="close"></span>
+                </button>
+                <span id="chat-recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
+                <span id="chat-dictation-status" class="muted composer-status" role="status"></span>
+              </div>
+              <div class="composer-actions-right">
+                <span id="chat-composer-hint" class="hint">Enter to send · Shift+Enter for a new line</span>
+                <button id="chat-stop" class="btn warn hidden" type="button">Stop</button>
+                <button id="chat-send" class="btn primary" type="submit" aria-keyshortcuts="Meta+Enter">Send</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="projects-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-projects" hidden>
+        <div id="projects-view" class="view-root"></div>
+      </section>
+
+      <section id="scheduled-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-scheduled" hidden>
+        <div id="scheduled-view" class="view-root"></div>
+      </section>
+
+      <section id="artifacts-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-artifacts" hidden>
+        <div class="view-root">
+          <section class="panel" aria-label="Artifacts">
+            <p id="artifacts-status" class="muted" role="status"></p>
+            <p id="artifacts-error" class="error" role="alert"></p>
+            <div id="artifacts-list" class="artifact-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="search-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-search" hidden>
+        <div class="view-root">
+          <section class="panel" aria-labelledby="search-heading">
+            <h2 id="search-heading" class="sr-only">Search</h2>
+            <form id="search-form" class="search-form" role="search">
+              <label class="field search-field" for="search-input">
+                <span class="field-label">Search</span>
+                <input id="search-input" type="search" placeholder="Search projects, chats, artifacts, scheduled tasks…">
+              </label>
+              <button id="search-button" class="btn primary" type="submit">Search</button>
+            </form>
+            <p id="search-status" class="muted" role="status"></p>
+            <p id="search-error" class="error" role="alert"></p>
+            <div id="search-results" class="search-results"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="builder-tab" class="tab-panel" role="tabpanel" aria-labelledby="tab-builder" hidden>
         <section id="athlete-section" class="panel" aria-labelledby="athlete-heading">
           <h2 id="athlete-heading" class="sr-only">Athlete and day</h2>
           <div class="form-grid">
@@ -262,6 +406,26 @@
           <p id="update-note" class="note">Updates are downloaded from GitHub and installed when you quit or restart.</p>
         </section>
       </section>
+
+      <div id="artifact-pane-backdrop" class="artifact-pane-backdrop hidden"></div>
+      <div id="artifact-pane-divider" class="artifact-pane-divider" role="separator" aria-orientation="vertical" aria-label="Resize artifact pane" tabindex="0" hidden></div>
+      <aside id="artifact-pane" class="artifact-pane" aria-label="Artifact" hidden>
+        <header class="artifact-pane-head">
+          <div class="artifact-pane-title-wrap">
+            <h2 id="artifact-pane-title" class="artifact-pane-title"></h2>
+            <p id="artifact-pane-meta" class="muted artifact-pane-meta"></p>
+          </div>
+          <div class="artifact-pane-actions">
+            <button id="artifact-pane-back" class="btn small" type="button" hidden>Back to chat</button>
+            <button id="artifact-pane-close" class="icon-btn" type="button" aria-label="Close artifact" title="Close">
+              <span class="icon-slot" data-icon="close"></span>
+            </button>
+          </div>
+        </header>
+        <p id="artifact-pane-status" class="muted artifact-pane-status" role="status"></p>
+        <p id="artifact-pane-error" class="error" role="alert"></p>
+        <div id="artifact-pane-body" class="artifact-pane-body"></div>
+      </aside>
     </main>
   </div>
   <!-- Opened with show(), not showModal(): WebKit drops a modal dialog from the
@@ -269,6 +433,7 @@
   <dialog id="day-dialog" class="day-dialog" aria-modal="true" aria-labelledby="day-dialog-title"></dialog>
   <div id="day-backdrop" class="day-backdrop"></div>
   <dialog id="restart-dialog" class="day-dialog" aria-modal="true" aria-labelledby="restart-dialog-title"></dialog>
+  <dialog id="confirm-dialog" class="day-dialog confirm-dialog" aria-modal="true" aria-labelledby="confirm-dialog-title"></dialog>
   <div id="restart-backdrop" class="day-backdrop"></div>
 </body>
 </html>

@@ -1,14 +1,19 @@
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use chrono::NaiveDate;
+use openpeaks_core::assistant::{AssistantEngine, Emit};
 use openpeaks_core::error::CoreError;
+use openpeaks_core::events::AssistantEvent;
+use openpeaks_core::model::chat::ChatModel;
 use openpeaks_core::model::prompt_with_athlete_data;
 use openpeaks_core::model::{
     ModelAccountStatus, ModelEndpoints, ModelProvider, ModelService, OAuthManager, WorkoutModel,
 };
 use openpeaks_core::secret::{KeychainSecretStore, SecretAccounts, SecretStore, SecretString};
+use openpeaks_core::store::Store;
 use openpeaks_core::telemetry::{Telemetry, TelemetryStatus, UsageEvent};
 use openpeaks_core::trainingpeaks::login::{
     CookieCandidate, CookieRejection, CookieRule, Harvest, LoginRefusal, harvest,
@@ -26,6 +31,8 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
 
+pub mod assistant;
+mod scheduler;
 pub mod speech;
 pub mod update;
 
@@ -156,16 +163,57 @@ fn parse_telemetry_endpoint(value: &str) -> Option<Url> {
     Some(url)
 }
 
-struct AppState {
+pub(crate) struct AppState {
     tp: Arc<TrainingPeaksClient>,
     oauth: Arc<OAuthManager>,
-    model: ModelService,
+    model: Arc<ModelService>,
     speech: SpeechManager,
     telemetry: Arc<Telemetry>,
     tp_origin: TpOrigin,
     /// Serializes TrainingPeaks login attempts so only one login window exists.
     tp_login_lock: tokio::sync::Mutex<()>,
     login_counter: AtomicU64,
+    store: Arc<Store>,
+    engine: Arc<AssistantEngine>,
+    emit: Emit,
+}
+
+/// Database file name for the build: release and debug use separate files so
+/// a debug run never touches the release database unless overridden.
+fn db_path(base: &Path, debug: bool) -> PathBuf {
+    if debug {
+        base.join("openpeaks-debug.db")
+    } else {
+        base.join("openpeaks.db")
+    }
+}
+
+/// Debug-only data directory override. Release builds never read it.
+#[cfg(debug_assertions)]
+fn debug_data_dir() -> Option<PathBuf> {
+    std::env::var_os("OPENPEAKS_DATA_DIR")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Resolves the database file. Debug builds honor a non-empty data-directory
+/// override (creating it) and otherwise use `openpeaks-debug.db`; release
+/// builds always use `app_data_dir/openpeaks.db`.
+fn resolve_db_path(
+    app_data_dir: &Path,
+    data_dir_override: Option<&Path>,
+    debug: bool,
+) -> Result<PathBuf, CoreError> {
+    if debug {
+        if let Some(dir) = data_dir_override {
+            std::fs::create_dir_all(dir).map_err(|err| {
+                CoreError::Config(format!("could not create the data directory: {err}"))
+            })?;
+            return Ok(dir.join("openpeaks.db"));
+        }
+        return Ok(db_path(app_data_dir, true));
+    }
+    Ok(db_path(app_data_dir, false))
 }
 
 /// Shared outcome state of one TrainingPeaks login window.
@@ -471,12 +519,32 @@ async fn upload_workout(
     day: NaiveDate,
     start_time: Option<String>,
     draft: WorkoutDraft,
+    approval_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<UploadReceipt, CoreError> {
-    let result = state
-        .tp
-        .upload_workout(athlete_id, day, start_time, &draft)
-        .await;
+    let result = match approval_id.as_deref() {
+        Some(approval_id) => {
+            state
+                .engine
+                .upload_for_approval(approval_id, athlete_id, day, start_time, &draft)
+                .await
+        }
+        None => {
+            state
+                .tp
+                .upload_workout(athlete_id, day, start_time, &draft)
+                .await
+        }
+    };
+    if let Some(approval_id) = approval_id.as_deref()
+        && let Ok(approval) = state.store.get_approval(approval_id)
+    {
+        (state.emit)(AssistantEvent::Approval {
+            conversation_id: approval.conversation_id.clone(),
+            run_id: String::new(),
+            approval,
+        });
+    }
     let event = match &result {
         Ok(_) => UsageEvent::WorkoutUploaded,
         Err(CoreError::ReadbackMismatch { .. } | CoreError::CreatedUnverified { .. }) => {
@@ -613,7 +681,7 @@ pub fn run() {
         config.oauth_store,
         config.accounts,
     ));
-    let model = ModelService::new(oauth.clone());
+    let model = Arc::new(ModelService::new(oauth.clone()));
     let tp_origin = config.tp_origin;
     let telemetry_endpoint = config.telemetry_endpoint;
 
@@ -623,11 +691,47 @@ pub fn run() {
                 .open_js_links_on_click(false)
                 .build(),
         )
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let app_data_dir = app.path().app_data_dir().map_err(|err| {
                 std::io::Error::other(format!("could not resolve the app data directory: {err}"))
             })?;
+            #[cfg(debug_assertions)]
+            let data_dir_override = debug_data_dir();
+            #[cfg(not(debug_assertions))]
+            let data_dir_override: Option<PathBuf> = None;
+            let db_file = resolve_db_path(
+                &app_data_dir,
+                data_dir_override.as_deref(),
+                cfg!(debug_assertions),
+            )
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
+            let store = Arc::new(Store::open(&db_file).map_err(|err| {
+                std::io::Error::other(format!("could not open the local database: {err}"))
+            })?);
+            let chat_model: Arc<dyn ChatModel> = model.clone();
+            let workout_model: Arc<dyn WorkoutModel> = model.clone();
+            let engine = Arc::new(AssistantEngine::new(
+                store.clone(),
+                chat_model,
+                workout_model,
+                tp.clone(),
+            ));
+            let app_handle = app.handle().clone();
+            let emit: Emit = {
+                let app_handle = app_handle.clone();
+                Arc::new(move |event: AssistantEvent| {
+                    let _ = app_handle.emit_to("main", "assistant-event", &event);
+                })
+            };
+            if let Err(err) = store.interrupt_running_runs(chrono::Utc::now()) {
+                eprintln!("OpenPeaks Coach scheduler: {err}");
+            }
+            if let Err(err) = store.interrupt_uploading_approvals(chrono::Utc::now()) {
+                eprintln!("OpenPeaks Coach approvals: {err}");
+            }
+            scheduler::spawn(app_handle, store.clone(), engine.clone(), emit.clone());
             #[cfg(not(debug_assertions))]
             {
                 let menu = tauri::menu::Menu::default(app.handle())?;
@@ -682,6 +786,9 @@ pub fn run() {
                 tp_origin,
                 tp_login_lock: tokio::sync::Mutex::new(()),
                 login_counter: AtomicU64::new(0),
+                store,
+                engine,
+                emit,
             });
             Ok(())
         })
@@ -712,7 +819,35 @@ pub fn run() {
             update_status,
             check_for_updates,
             install_update,
-            set_automatic_updates
+            set_automatic_updates,
+            assistant::conversation_list,
+            assistant::conversation_detail,
+            assistant::conversation_rename,
+            assistant::conversation_move,
+            assistant::conversation_delete,
+            assistant::conversation_mark_read,
+            assistant::chat_send,
+            assistant::chat_cancel,
+            assistant::project_list,
+            assistant::project_save,
+            assistant::project_delete,
+            assistant::artifact_list,
+            assistant::artifact_refresh,
+            assistant::artifact_delete,
+            assistant::artifact_export,
+            assistant::artifact_export_html,
+            assistant::reveal_path,
+            assistant::schedule_preview,
+            assistant::task_list,
+            assistant::task_save,
+            assistant::task_delete,
+            assistant::task_set_enabled,
+            assistant::task_run_now,
+            assistant::task_runs,
+            assistant::approval_targets,
+            assistant::approval_decide,
+            assistant::search,
+            assistant::open_external
         ])
         .on_menu_event(|app, event| {
             if event.id() == update::CHECK_UPDATES_MENU_ID {
@@ -731,4 +866,42 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_path_separates_debug_and_release_files() {
+        let base = Path::new("/tmp/openpeaks");
+        assert_eq!(db_path(base, false), base.join("openpeaks.db"));
+        assert_eq!(db_path(base, true), base.join("openpeaks-debug.db"));
+    }
+
+    #[test]
+    fn resolve_db_path_honors_debug_override_and_creates_it() {
+        let app_data = tempfile::tempdir().unwrap();
+        let override_dir = tempfile::tempdir().unwrap();
+        let override_path = override_dir.path().join("nested");
+        let resolved = resolve_db_path(app_data.path(), Some(&override_path), true).unwrap();
+        assert_eq!(resolved, override_path.join("openpeaks.db"));
+        assert!(override_path.is_dir());
+
+        let debug_path = resolve_db_path(app_data.path(), None, true).unwrap();
+        assert_eq!(debug_path, app_data.path().join("openpeaks-debug.db"));
+
+        let release_path = resolve_db_path(app_data.path(), None, false).unwrap();
+        assert_eq!(release_path, app_data.path().join("openpeaks.db"));
+    }
+
+    #[test]
+    fn resolve_db_path_release_ignores_override() {
+        let app_data = tempfile::tempdir().unwrap();
+        let override_dir = tempfile::tempdir().unwrap();
+        let override_path = override_dir.path().join("ignored");
+        let resolved = resolve_db_path(app_data.path(), Some(&override_path), false).unwrap();
+        assert_eq!(resolved, app_data.path().join("openpeaks.db"));
+        assert!(!override_path.exists());
+    }
 }

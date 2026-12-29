@@ -12,9 +12,9 @@
       {
         "label": "main",
         "title": "OpenPeaks Coach",
-        "width": 980,
-        "height": 820,
-        "minWidth": 760,
+        "width": 1240,
+        "height": 860,
+        "minWidth": 900,
         "minHeight": 640,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

@@ -339,7 +339,7 @@ async fn token_exchange_sends_only_cookie_and_reuses_bearer() {
             },
             Athlete {
                 id: 2,
-                display_name: "Athlete 2".into()
+                display_name: "Unknown athlete".into()
             }
         ]
     );
@@ -651,7 +651,7 @@ async fn roster_and_settings_mapping() {
     let (client, _) = make_client(&server, "cookie-value");
     let roster = client.roster().await.unwrap();
     assert_eq!(roster[0].display_name, "Ana Silva");
-    assert_eq!(roster[1].display_name, "Athlete 2");
+    assert_eq!(roster[1].display_name, "Unknown athlete");
 
     let context = client.athlete_context(42).await.unwrap();
     let tz: chrono_tz::Tz = "Europe/Madrid".parse().unwrap();

@@ -1,27 +1,31 @@
 # Roadmap
 
-OpenPeaks grows one fully scoped, implemented, and verified capability at a time rather than recreating a whole platform at once. Each milestone requires its own scoped plan, UI review, tests, and live proof before the next begins; later surfaces are introduced only when their milestone requires them.
+OpenPeaks grows one fully scoped, implemented, and verified capability at a time. Each milestone requires its own scoped plan, UI review, tests, and live proof before the next begins.
 
 OpenPeaks builds on earlier prototypes with a clean Rust architecture; legacy TypeScript/Swift implementation details are not reused.
 
-## M1 — Minimal coach
+## Now — Chat-first assistant
 
-Clean Rust architecture; Workout Builder and Settings tabs; TrainingPeaks plus Claude/ChatGPT sign-in; natural-language and local Whisper input; editable structured preview; density/ECO; confirmed upload/readback; approved OpenPeaks identity.
+OpenPeaks Coach is a chat-first assistant for coaches, with the earlier workout builder and calendar kept as first-class views:
 
-M1 is limited to two tabs.
+- Chat over the coach's TrainingPeaks athletes: answers, charts, dashboards and reports computed by OpenPeaks; no model-written code runs in the app.
+- Projects grouping chats, artifacts and scheduled tasks with instructions and linked athletes.
+- Scheduled tasks (once, daily, weekdays, weekly, monthly) that run while the app is open, leave an unread chat with their result and notify; a missed run executes once at the next launch.
+- Artifacts: declarative charts, dashboards (refreshable) and dated reports, exportable as CSV or Markdown.
+- Workout proposals: the assistant drafts a validated structured workout; upload happens only when the coach clicks **Approve upload**, with readback and no automatic resend.
+- Local SQLite storage for chats, projects, artifacts, tasks, proposals and approvals.
 
-## M2 — Plan & Calendar
+## Foundation (0.1)
 
-Read the selected athlete's planned and completed training into a focused calendar, reusing the legacy plan/calendar concepts and athlete-local date semantics; give the builder relevant day context without adding a broad dashboard.
+- Structured workout model, validation and TrainingPeaks upload/readback.
+- TrainingPeaks sign-in and calendar; Claude and ChatGPT sign-in for structured workout drafts.
+- Local Whisper dictation; automatic updates; optional anonymous usage counts.
 
-## M3 — Reviewed coaching adjustments
+## Next — Reviewed coaching adjustments
 
-Introduce the legacy attention/proposal ideas one workflow at a time, with explainable local candidates and mandatory coach review before any TrainingPeaks write; do not enable autonomous plan changes.
+Introduce explainable local candidates (attention, load changes, plan adjustments) with mandatory coach review before any TrainingPeaks write; never enable autonomous plan changes.
 
-## M4 — Methodology and individualization
+## Later — Methodology, individualization and insights
 
-Add coach methodology rules and athlete plan context as explicit constraints on generated workouts and adjustments, building on the legacy methodology/plan-context and per-purpose inference-consent concepts.
-
-## M5 — Local history and coaching insights
-
-Add incremental sync, local retention, roster/groups, and load/form or attention insights as separately verified slices, preserving the legacy local-first/privacy boundaries.
+- Coach methodology rules and athlete plan context as explicit constraints on generated workouts and adjustments.
+- Incremental local sync, roster/groups and richer load/form insights as separately verified slices, preserving the local-first and privacy boundaries.

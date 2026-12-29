@@ -18,7 +18,7 @@ jobs:
       - name: Install CMake
         run: brew install cmake
       - name: Check UI script syntax
-        run: node --check apps/coach-mac/ui/app.js
+        run: for f in apps/coach-mac/ui/*.js; do node --check "$f"; done
       - name: Test workspace
         run: cargo test --workspace --locked
 
