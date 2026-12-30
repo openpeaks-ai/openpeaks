@@ -206,6 +206,7 @@ const state = {
     installing: false,
     manualUpToDate: false,
     localError: "",
+    dismissedVersion: null,
     hint: "",
     hintTimer: null,
     confirm: null
@@ -7895,6 +7896,7 @@ function renderUpdate() {
     if (update.progress != null) progressEl.value = update.progress;
   }
   setText("update-error", errorText);
+  renderUpdateNotice(visible && (ready || update.state === "downloading"), label, errorText);
   setText("update-rail-hint", update.hint);
   setText("update-settings-hint", update.hint);
   const railHint = document.getElementById("update-rail-hint");
@@ -7907,6 +7909,43 @@ function renderUpdate() {
     checkbox.checked = update.automatic;
     checkbox.disabled = update.saving || !visible;
   }
+}
+
+/** The banner can be dismissed per version; the Settings dot stays until the update is installed. */
+function renderUpdateNotice(available, restartLabel, errorText) {
+  const update = state.update;
+  const installing = updateInstalling();
+  const downloading = update.state === "downloading" && !installing;
+  document.getElementById("settings-update-dot").classList.toggle("hidden", !available);
+  document
+    .getElementById("update-banner")
+    .classList.toggle(
+      "hidden",
+      !available || (update.version !== null && update.dismissedVersion === update.version)
+    );
+  if (!available) return;
+
+  let detail = "Restart to install it.";
+  if (installing) detail = "";
+  else if (downloading) detail = "Downloading…";
+  else if (update.hint || errorText) detail = update.hint || errorText;
+  setText("update-banner-title", `OpenPeaks Coach ${update.version} is available.`);
+  setText("update-banner-detail", detail);
+  setText("update-banner-action", downloading ? "View in Settings" : restartLabel);
+  const action = document.getElementById("update-banner-action");
+  if (installing) action.setAttribute("aria-disabled", "true");
+  else action.removeAttribute("aria-disabled");
+}
+
+function onUpdateBannerAction(event) {
+  if (state.update.state === "downloading") showUpdatesSection();
+  else onRestartToUpdate(event.currentTarget);
+}
+
+function onUpdateBannerDismiss() {
+  state.update.dismissedVersion = state.update.version;
+  renderUpdate();
+  document.getElementById(`tab-${state.activeTab}`).focus();
 }
 
 function updateErrorDetail(error, fallback) {
@@ -7955,11 +7994,17 @@ async function startUpdates() {
   await loadUpdateStatus();
 }
 
-function onUpdateCheckRequested() {
-  if (state.dayDialog) closeDayDialog(true);
+function showUpdatesSection() {
   switchTab("settings");
+  const heading = document.getElementById("updates-heading");
+  if (heading) heading.focus({ preventScroll: true });
   const section = document.getElementById("updates-section");
   if (section) section.scrollIntoView({ block: "nearest" });
+}
+
+function onUpdateCheckRequested() {
+  if (state.dayDialog) closeDayDialog(true);
+  showUpdatesSection();
   void onUpdateCheckClick();
 }
 
@@ -8263,6 +8308,8 @@ function bindStaticControls() {
   document
     .getElementById("update-settings-restart")
     .addEventListener("click", (event) => onRestartToUpdate(event.currentTarget));
+  document.getElementById("update-banner-action").addEventListener("click", onUpdateBannerAction);
+  document.getElementById("update-banner-dismiss").addEventListener("click", onUpdateBannerDismiss);
   document.getElementById("update-check").addEventListener("click", () => {
     void onUpdateCheckClick();
   });

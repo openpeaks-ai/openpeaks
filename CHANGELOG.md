@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A banner now tells you when a new version is available, with a button to restart and update. Settings shows a yellow dot until the update is installed, even if you dismiss the banner.
+
 ## 0.2.0 — 2026-12-29
 
 - The app is now chat-first: opens on a new chat where coaches ask about their athletes and get answers with charts, dashboards and reports built from TrainingPeaks data. Workout Builder, Plan & Calendar and Settings remain as views in the sidebar.
