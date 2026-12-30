@@ -14,6 +14,8 @@ use super::{
 };
 use crate::error::CoreError;
 
+const MAX_SAMPLE_GAP_S: f64 = 30.0;
+
 /// Applies steps to a table (used by `run_query` and tests).
 pub fn execute_steps(mut table: DataTable, steps: &[Step]) -> Result<DataTable, CoreError> {
     for step in steps {
@@ -132,6 +134,13 @@ fn apply_step(table: DataTable, step: &Step) -> Result<DataTable, CoreError> {
             func,
             output,
         } => rolling(table, column, *window, *func, output),
+        Step::FrcBalance {
+            power,
+            time,
+            cp_w,
+            frc_kj,
+            output,
+        } => frc_balance(table, power, time, *cp_w, *frc_kj, output),
         Step::Histogram {
             column,
             bin_size,
@@ -260,7 +269,13 @@ fn derive_column(
         kind,
         unit: unit.map(str::to_string),
     };
-    if let Some(index) = table.column_index(name) {
+    put_column(&mut table, column, values);
+    Ok(table)
+}
+
+fn put_column(table: &mut DataTable, column: Column, values: Vec<Cell>) {
+    let name = column.name.clone();
+    if let Some(index) = table.column_index(&name) {
         table.columns[index] = column;
         for (row, value) in table.rows.iter_mut().zip(values) {
             row[index] = value;
@@ -271,7 +286,6 @@ fn derive_column(
             row.push(value);
         }
     }
-    Ok(table)
 }
 
 struct AggPlan {
@@ -360,11 +374,16 @@ fn aggregate(table: DataTable, by: &[String], specs: &[AggSpec]) -> Result<DataT
         .map(|&index| table.columns[index].clone())
         .collect();
     for plan in &plans {
+        let unit = if plan.func == AggFunc::Count {
+            None
+        } else {
+            plan.column.and_then(|index| table.columns[index].unit.clone())
+        };
         columns.push(Column {
             name: plan.output.clone(),
             label: plan.output.clone(),
             kind: ColumnKind::Number,
-            unit: None,
+            unit,
         });
     }
     let mut rows = Vec::with_capacity(groups.len());
@@ -492,6 +511,128 @@ fn numeric_aggregate(values: &[f64], func: AggFunc) -> Cell {
     }
 }
 
+fn frc_balance(
+    mut table: DataTable,
+    power: &str,
+    time: &str,
+    cp_w: f64,
+    frc_kj: f64,
+    output: &str,
+) -> Result<DataTable, CoreError> {
+    if !cp_w.is_finite() || cp_w <= 0.0 {
+        return Err(config_error(format!(
+            "frc_balance cp_w must be positive and finite, got {cp_w}"
+        )));
+    }
+    if !frc_kj.is_finite() || frc_kj <= 0.0 {
+        return Err(config_error(format!(
+            "frc_balance frc_kj must be positive and finite, got {frc_kj}"
+        )));
+    }
+    if output.trim().is_empty() {
+        return Err(config_error("frc_balance output column name cannot be empty"));
+    }
+    let power_index = column_index(&table, power)?;
+    let time_index = column_index(&table, time)?;
+    let workout_index = table.column_index("workout_id");
+
+    let mut order: Vec<usize> = (0..table.rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let left = &table.rows[a];
+        let right = &table.rows[b];
+        let workout_ord = match workout_index {
+            Some(index) => left[index].compare(&right[index]),
+            None => Ordering::Equal,
+        };
+        workout_ord.then_with(|| left[time_index].compare(&right[time_index]))
+    });
+
+    let frc = frc_kj * 1000.0;
+    let mut outputs = vec![Cell::Null; table.rows.len()];
+    let mut balance = frc;
+    let mut started = false;
+    let mut prev_time = 0.0;
+    let mut current_workout: Option<Cell> = None;
+    let mut gaps = 0usize;
+    let mut any_negative = false;
+
+    for &row_index in &order {
+        let row = &table.rows[row_index];
+        if let Some(index) = workout_index {
+            let key = &row[index];
+            let new_workout = match &current_workout {
+                Some(existing) => !existing.compare(key).is_eq(),
+                None => true,
+            };
+            if new_workout {
+                current_workout = Some(key.clone());
+                started = false;
+                balance = frc;
+            }
+        }
+        let Some(t) = row[time_index].as_number() else {
+            continue;
+        };
+        let power_value = row[power_index].as_number();
+        let result = if !started {
+            started = true;
+            prev_time = t;
+            balance = frc;
+            power_value.map(|_| balance / 1000.0)
+        } else {
+            let dt = t - prev_time;
+            prev_time = t;
+            if dt > MAX_SAMPLE_GAP_S {
+                gaps += 1;
+                power_value.map(|_| balance / 1000.0)
+            } else {
+                match power_value {
+                    None => None,
+                    Some(p) => {
+                        if p > cp_w {
+                            balance -= (p - cp_w) * dt;
+                        } else {
+                            balance = frc - (frc - balance) * (-(cp_w - p) * dt / frc).exp();
+                        }
+                        Some(balance / 1000.0)
+                    }
+                }
+            }
+        };
+        if balance < 0.0 {
+            any_negative = true;
+        }
+        if let Some(value) = result {
+            outputs[row_index] = Cell::Number(value);
+        }
+    }
+
+    let column = Column {
+        name: output.to_string(),
+        label: "dFRC".to_string(),
+        kind: ColumnKind::Number,
+        unit: Some("kJ".to_string()),
+    };
+    put_column(&mut table, column, outputs);
+    table.notes.push(format!(
+        "dFRC is a differential W' balance model with CP {} W and FRC {} kJ; it is not WKO's own calculation.",
+        format_number(cp_w),
+        format_number(frc_kj)
+    ));
+    if gaps > 0 {
+        table.notes.push(format!(
+            "Balance held over {gaps} recording gap(s) longer than 30 s."
+        ));
+    }
+    if any_negative {
+        table.notes.push(
+            "dFRC falls below zero, so CP or FRC is probably set too low for this ride."
+                .to_string(),
+        );
+    }
+    Ok(table)
+}
+
 fn rolling(
     mut table: DataTable,
     column: &str,
@@ -526,23 +667,18 @@ fn rolling(
         };
         values.push(cell);
     }
+    let unit = if func == AggFunc::Count {
+        None
+    } else {
+        table.columns[index].unit.clone()
+    };
     let column = Column {
         name: output.to_string(),
         label: output.to_string(),
         kind: ColumnKind::Number,
-        unit: None,
+        unit,
     };
-    if let Some(out_index) = table.column_index(output) {
-        table.columns[out_index] = column;
-        for (row, value) in table.rows.iter_mut().zip(values) {
-            row[out_index] = value;
-        }
-    } else {
-        table.columns.push(column);
-        for (row, value) in table.rows.iter_mut().zip(values) {
-            row.push(value);
-        }
-    }
+    put_column(&mut table, column, values);
     Ok(table)
 }
 
@@ -723,19 +859,9 @@ fn fit_step(
         name: output.to_string(),
         label: output.to_string(),
         kind: ColumnKind::Number,
-        unit: None,
+        unit: table.columns[y_index].unit.clone(),
     };
-    if let Some(out_index) = table.column_index(output) {
-        table.columns[out_index] = column;
-        for (row, prediction) in table.rows.iter_mut().zip(predictions) {
-            row[out_index] = prediction;
-        }
-    } else {
-        table.columns.push(column);
-        for (row, prediction) in table.rows.iter_mut().zip(predictions) {
-            row.push(prediction);
-        }
-    }
+    put_column(&mut table, column, predictions);
     let note = match kind {
         FitKind::Linear => format!(
             "Linear fit over {} points: slope {}, intercept {}, R² {}.",
