@@ -751,7 +751,11 @@ pub fn run() {
                 }
                 let _ = app.set_menu(menu)?;
             }
-            speech::model::remove_legacy_model(&app_data_dir);
+            // Debug builds share this directory with the installed app, which may
+            // be an older release that still uses the model.
+            if !cfg!(debug_assertions) {
+                speech::model::remove_legacy_model(&app_data_dir);
+            }
             let speech = SpeechManager::new(app_data_dir.join("speech"));
             let state_file = if cfg!(debug_assertions) {
                 "telemetry-debug.json"
