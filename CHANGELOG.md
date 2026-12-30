@@ -4,6 +4,7 @@
 
 - A banner now tells you when a new version is available, with a button to restart and update. Settings shows a yellow dot until the update is installed, even if you dismiss the banner.
 - Every workout uploaded to TrainingPeaks, from chat or Workout Builder, now ends its notes with "Suggested by OpenPeaks" so the athlete knows where it came from. The approval card and the upload confirmation say so before you upload.
+- Settings now lists the models each signed-in AI provider offers, with a switch per model and a **Refresh models** button. Turned-off models disappear from the chat, Build workout and scheduled-task pickers; a chat or task that used one asks you to choose another before it runs again, while an existing scheduled task keeps its saved model until you pick a different one. The two models the app used before start turned on and new models start turned off.
 
 ## 0.2.0 — 2026-12-29
 

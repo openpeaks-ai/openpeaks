@@ -39,7 +39,7 @@
     pickerProjectKey: "",
     pickerSelectedSig: null,
     loadingDetail: false,
-    provider: null,
+    model: null,
     sending: false,
     pending: null,
     run: freshRun(),
@@ -2285,18 +2285,23 @@
     setText("chat-save-status", st.saveStatus);
   }
 
-  function signedInProviders() {
-    if (!state.models || !state.models.loaded || state.models.checkFailed) return [];
-    return PROVIDERS.filter((provider) => isSignedIn(provider));
+  function hasSignedInProvider() {
+    if (!state.models || !state.models.loaded || state.models.checkFailed) return false;
+    return PROVIDERS.some((provider) => isSignedIn(provider));
   }
 
-  function ensureProvider() {
-    const providers = signedInProviders();
-    if (!providers.length) return null;
-    if (!st.provider || !providers.includes(st.provider)) {
-      st.provider = providers[0];
+  function usableModel() {
+    const enabled = enabledModels();
+    if (!enabled.length) return null;
+    if (!st.model) {
+      const first = enabled[0];
+      st.model = { provider: first.provider, id: first.id };
+      return st.model;
     }
-    return st.provider;
+    const key = modelKey(st.model.provider, st.model.id);
+    const match = enabled.find((option) => modelKey(option.provider, option.id) === key);
+    if (!match) return null;
+    return { provider: match.provider, id: match.id };
   }
 
   function athleteSig(list) {
@@ -2426,8 +2431,8 @@
     const select = $("chat-provider");
     const hint = $("chat-provider-hint");
     if (!select || !hint) return;
+    select.setAttribute("aria-label", "Model");
     const models = state.models || {};
-    const providers = signedInProviders();
     if (!models.loaded) {
       select.replaceChildren(h("option", { value: "", text: "Checking model sign-ins…" }));
       select.disabled = true;
@@ -2435,7 +2440,7 @@
       hint.textContent = "Checking model sign-ins…";
       return;
     }
-    if (!providers.length) {
+    if (!hasSignedInProvider()) {
       select.replaceChildren(h("option", { value: "", text: "No model signed in" }));
       select.disabled = true;
       hint.replaceChildren();
@@ -2459,14 +2464,36 @@
       hint.appendChild(settingsBtn);
       return;
     }
-    ensureProvider();
-    select.replaceChildren(
-      ...providers.map((provider) => {
-        const info = PROVIDER_INFO[provider] || { label: provider };
-        return h("option", { value: provider, text: info.label || provider });
-      })
-    );
-    select.value = st.provider;
+    const enabled = enabledModels();
+    if (!enabled.length) {
+      select.replaceChildren(h("option", { value: "", text: "No models on" }));
+      select.disabled = true;
+      hint.replaceChildren();
+      hint.appendChild(document.createTextNode("No models are turned on. "));
+      const settingsBtn = h("button", {
+        class: "btn small link-btn",
+        type: "button",
+        text: "Open Settings"
+      });
+      settingsBtn.addEventListener("click", () => {
+        switchTab("settings");
+        const tab = $("tab-settings");
+        if (tab) tab.focus();
+      });
+      hint.appendChild(settingsBtn);
+      return;
+    }
+    const selected = usableModel();
+    if (selected) {
+      select.replaceChildren(...modelOptionNodes(enabled));
+      select.value = modelKey(selected.provider, selected.id);
+    } else {
+      select.replaceChildren(
+        h("option", { value: "", text: "Choose a model", disabled: true }),
+        ...modelOptionNodes(enabled)
+      );
+      select.value = "";
+    }
     select.disabled = st.sending || st.run.active;
     hint.replaceChildren();
     hint.textContent = "";
@@ -2476,19 +2503,20 @@
     const input = $("chat-input");
     const sendBtn = $("chat-send");
     const stopBtn = $("chat-stop");
-    const providers = signedInProviders();
+    const selected = usableModel();
+    const enabled = enabledModels();
     const text = input ? input.value.trim() : "";
     const running = st.run.active || st.sending;
     if (sendBtn) {
       sendBtn.classList.toggle("hidden", running);
-      sendBtn.disabled = !text || !providers.length || running;
+      sendBtn.disabled = !text || !selected || running;
     }
     if (stopBtn) {
       stopBtn.classList.toggle("hidden", !running);
       stopBtn.disabled = st.sending && !st.run.conversationId;
     }
-    const providerSelect = $("chat-provider");
-    if (providerSelect && providers.length) providerSelect.disabled = running;
+    const modelSelect = $("chat-provider");
+    if (modelSelect) modelSelect.disabled = running || !enabled.length;
     // The textarea stays editable while a reply runs; only Send is blocked.
   }
 
@@ -3189,10 +3217,16 @@
     const input = $("chat-input");
     const text = (input ? input.value : "").trim();
     if (!text) return;
-    const provider = ensureProvider();
-    if (!provider) {
+    const model = usableModel();
+    if (!model) {
+      let bannerText = "Choose a model before sending a message.";
+      if (!hasSignedInProvider()) {
+        bannerText = "Sign in to Claude or ChatGPT in Settings before sending a message.";
+      } else if (!enabledModels().length) {
+        bannerText = "No models are turned on. Turn one on in Settings before sending a message.";
+      }
       st.banner = {
-        text: "Sign in to Claude or ChatGPT in Settings before sending a message.",
+        text: bannerText,
         retryKind: null,
         retryId: null
       };
@@ -3203,7 +3237,8 @@
     const attemptKey = chatKey();
     const attempt = {
       text,
-      provider,
+      provider: model.provider,
+      model: model.id,
       projectId,
       athleteIds: Array.from(st.selectedAthletes).sort((a, b) => a - b),
       sent: false
@@ -3223,6 +3258,7 @@
         conversationId: conversationId || null,
         projectId: projectId,
         provider: attempt.provider,
+        model: attempt.model,
         text: attempt.text,
         athleteIds: attempt.athleteIds
       });
@@ -4088,12 +4124,15 @@
     if (retryBtn) retryBtn.addEventListener("click", retryBanner);
     const editResendBtn = $("chat-edit-resend");
     if (editResendBtn) editResendBtn.addEventListener("click", editFailedQuestion);
-    const providerSelect = $("chat-provider");
-    if (providerSelect) {
-      providerSelect.addEventListener("change", () => {
-        const value = providerSelect.value;
-        if (PROVIDERS.includes(value) && isSignedIn(value)) {
-          st.provider = value;
+    const modelSelect = $("chat-provider");
+    if (modelSelect) {
+      modelSelect.addEventListener("change", () => {
+        const value = modelSelect.value;
+        const match = enabledModels().find(
+          (option) => modelKey(option.provider, option.id) === value
+        );
+        if (match) {
+          st.model = { provider: match.provider, id: match.id };
           renderSendState();
         }
       });

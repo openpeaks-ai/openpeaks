@@ -15,7 +15,7 @@ Requires macOS 15 or later on Apple Silicon. The DMG is Developer ID signed and 
 
 The app opens on a chat:
 
-- **Chat**: ask about your athletes — last week's training, completed load, compliance, fitness and fatigue, a specific workout — and get an answer with charts, dashboards and reports built from your TrainingPeaks data. Every number comes from OpenPeaks' own computation over the fetched data; charts are declarative queries drawn by the app, never model-written code. Attach athletes to a message or rely on the current project's roster. Choose Claude or ChatGPT.
+- **Chat**: ask about your athletes — last week's training, completed load, compliance, fitness and fatigue, a specific workout — and get an answer with charts, dashboards and reports built from your TrainingPeaks data. Every number comes from OpenPeaks' own computation over the fetched data; charts are declarative queries drawn by the app, never model-written code. Attach athletes to a message or rely on the current project's roster. Choose the Claude or ChatGPT model you want from the ones turned on in Settings.
 - **Projects**: organize chats, artifacts and scheduled tasks with instructions and a linked athlete roster.
 - **Scheduled tasks**: recurring prompts (once, daily, weekdays, weekly, monthly, at a wall-clock time in an IANA time zone) that run while the app is open, save their result in an unread chat and notify you. A missed run executes once at the next launch. Scheduled runs can only propose workouts; they never upload.
 - **Artifacts**: charts, dashboards and reports kept in a library, linked to their conversation or project. Charts cover calendar metrics (volume, TSS, compliance, fitness) and any workout data (completed workout summary fields, mean-max peaks such as a critical power curve, time in zones, laps, and recorded samples for traces or HR-vs-power scatters) through a declarative query the app computes and draws. Dashboards can be refreshed from fresh TrainingPeaks data. Export as a self-contained HTML file with the drawn charts and data tables, or as CSV (charts) and Markdown (dashboards and reports).
@@ -23,7 +23,7 @@ The app opens on a chat:
 - **Workout Builder**: choose an athlete and day, describe a workout in natural language or dictate it, build an editable structured draft, review the analysis, and upload to TrainingPeaks after explicit confirmation.
 - **Plan & Calendar**: view one athlete's Monday-to-Sunday week of planned and completed sessions, split by discipline, with TSS and an estimated ECO load. Click a day or session for its details and to build a workout for that day. ECO is estimated from the position of each training zone (run ×1, swim ×0.75, bike ×0.5).
 - **Search**: find projects, chats, artifacts and tasks.
-- **Settings**: sign in to TrainingPeaks and to a model account (Claude or ChatGPT), and manage the local Whisper model.
+- **Settings**: sign in to TrainingPeaks and to a model account (Claude or ChatGPT), turn individual models on or off and refresh each provider's model list, and manage the local Whisper model.
 
 Chats, projects, artifacts, scheduled tasks and proposals are stored in a local SQLite database on your Mac. Keyboard shortcuts: ⌘1 Chat, ⌘2 Workout Builder, ⌘3 Plan & Calendar, ⌘4 Settings; ⌘[ and ⌘] change calendar weeks.
 

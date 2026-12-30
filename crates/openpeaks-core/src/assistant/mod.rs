@@ -48,6 +48,7 @@ pub struct SendRequest {
     /// Project for a newly created conversation.
     pub project_id: Option<String>,
     pub provider: ModelProvider,
+    pub model: String,
     pub text: String,
     /// Athletes the coach attached to this message; empty uses the project's.
     pub athlete_ids: Vec<u64>,
@@ -262,6 +263,7 @@ struct RunState {
     conversation: Conversation,
     run_id: String,
     provider: ModelProvider,
+    model: String,
     source: RunSource,
     attached_athlete_ids: Vec<u64>,
     cancel: CancellationToken,
@@ -386,6 +388,7 @@ impl AssistantEngine {
             conversation,
             run_id: run_id.clone(),
             provider: request.provider,
+            model: request.model,
             source: request.source,
             attached_athlete_ids: request.athlete_ids,
             cancel,
@@ -579,6 +582,7 @@ impl AssistantEngine {
             conversation,
             run_id: run_id.clone(),
             provider: task.input.provider,
+            model: task.input.model.clone(),
             source: RunSource::Scheduled,
             attached_athlete_ids: task.input.athlete_ids.clone(),
             cancel,
@@ -785,6 +789,7 @@ impl AssistantEngine {
                 &state.conversation,
                 &state.attached_athlete_ids,
                 state.provider,
+                &state.model,
                 scheduled,
             )
             .await;
@@ -792,8 +797,9 @@ impl AssistantEngine {
                 Ok(messages) => messages,
                 Err(error) => return RunOutcome::Failed(error.to_string()),
             };
-            let messages = build_chat_messages(&stored, state.provider);
+            let messages = build_chat_messages(&stored, state.provider, &state.model);
             let request = ChatRequest {
+                model: state.model.clone(),
                 system,
                 messages,
                 tools: tool_specs.clone(),
@@ -922,6 +928,7 @@ impl AssistantEngine {
                     workouts: self.workouts.as_ref(),
                     conversation: &state.conversation,
                     provider: state.provider,
+                    model: &state.model,
                     scheduled,
                     run_id: &state.run_id,
                     emit: &state.emit,
@@ -1067,6 +1074,7 @@ fn derive_title(text: &str) -> Option<String> {
 fn build_chat_messages(
     stored: &[crate::store::StoredMessage],
     provider: ModelProvider,
+    model: &str,
 ) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = Vec::new();
     for message in stored {
@@ -1076,8 +1084,9 @@ fn build_chat_messages(
             .filter(|block| match block {
                 ContentBlock::Opaque {
                     provider: block_provider,
+                    model: block_model,
                     ..
-                } => *block_provider == provider,
+                } => *block_provider == provider && block_model == model,
                 _ => true,
             })
             .cloned()

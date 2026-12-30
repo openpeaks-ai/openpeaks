@@ -924,6 +924,13 @@ label.field-check {
   gap: 8px;
 }
 
+.account-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
 .account-row {
   display: flex;
   align-items: center;
@@ -933,6 +940,74 @@ label.field-check {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
+}
+
+.account-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  min-width: 0;
+}
+
+.model-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-inline-size: 0;
+}
+
+.model-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+label.model-option {
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.model-option input {
+  flex: none;
+  margin-top: 2px;
+}
+
+.model-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-option-meta {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.model-refresh-status,
+.model-block-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+.model-refresh-status:empty,
+.model-block-error:empty {
+  display: none;
 }
 
 .account-main {
