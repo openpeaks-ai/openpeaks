@@ -50,6 +50,8 @@
     "allow-project-delete",
     "allow-artifact-list",
     "allow-artifact-refresh",
+    "allow-artifact-compose-dashboard",
+    "allow-artifact-set-athlete",
     "allow-artifact-delete",
     "allow-artifact-export",
     "allow-artifact-export-html",

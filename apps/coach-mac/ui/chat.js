@@ -1820,7 +1820,7 @@
     const spec = artifact && artifact.spec ? artifact.spec : {};
     const kind = spec.kind || "";
     if (kind === "chart") return "Chart";
-    if (kind === "dashboard") return "Dashboard";
+    if (kind === "dashboard" || kind === "athlete_dashboard") return "Dashboard";
     if (kind === "report") return "Report";
     return uiKindLabel(kind || "artifact");
   }

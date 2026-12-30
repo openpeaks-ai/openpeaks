@@ -3,6 +3,8 @@
 //! Specs hold metric queries, never numbers or markup, so model output cannot
 //! invent chart data or run code in the app.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use chrono::NaiveDate;
@@ -10,9 +12,18 @@ use chrono::NaiveDate;
 use crate::analytics::{
     AthleteSessions, Metric, MetricPoint, MetricQuery, MetricResult, MetricUnit,
 };
-use crate::dataset::{DataQuery, DataTable, Encoding};
+use crate::dataset::{DataQuery, DataTable, Encoding, FilterOp, Step};
 use crate::error::CoreError;
 pub use crate::store::Artifact;
+use crate::store::ProjectAthlete;
+use crate::trainingpeaks::Athlete;
+
+/// Most visuals a dashboard may hold; each data visual fetches its own workouts.
+pub const MAX_DASHBOARD_VISUALS: usize = 6;
+
+/// Stands for the selected athlete's name in the visual titles of an
+/// athlete dashboard.
+const ATHLETE_TOKEN: &str = "{{athlete}}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +64,12 @@ pub enum ArtifactSpec {
     Dashboard {
         visuals: Vec<Visual>,
     },
+    /// A dashboard about one selectable athlete. The stored athlete replaces
+    /// the athletes of every visual; see `bound_visuals`.
+    AthleteDashboard {
+        athlete: ProjectAthlete,
+        visuals: Vec<Visual>,
+    },
     /// A dated snapshot. A line containing only `{{visual:N}}` (zero-based) places a visual.
     Report {
         markdown: String,
@@ -75,12 +92,162 @@ pub struct ResolvedVisual {
     pub error: Option<String>,
 }
 
-/// The visuals an artifact contains, in order.
+/// The visuals an artifact stores, in order. Those of an athlete dashboard are
+/// templates: compute and display `bound_visuals` instead.
 pub fn visuals(spec: &ArtifactSpec) -> &[Visual] {
     match spec {
         ArtifactSpec::Chart { visual } => std::slice::from_ref(visual.as_ref()),
-        ArtifactSpec::Dashboard { visuals } | ArtifactSpec::Report { visuals, .. } => visuals,
+        ArtifactSpec::Dashboard { visuals }
+        | ArtifactSpec::AthleteDashboard { visuals, .. }
+        | ArtifactSpec::Report { visuals, .. } => visuals,
     }
+}
+
+/// The visuals to compute: an athlete dashboard's are bound to its athlete.
+pub fn bound_visuals(spec: &ArtifactSpec) -> Cow<'_, [Visual]> {
+    match spec {
+        ArtifactSpec::AthleteDashboard { athlete, visuals } => visuals
+            .iter()
+            .map(|visual| bind_visual(visual, athlete))
+            .collect(),
+        _ => Cow::Borrowed(visuals(spec)),
+    }
+}
+
+fn bind_visual(visual: &Visual, athlete: &ProjectAthlete) -> Visual {
+    let mut bound = visual.clone();
+    bound.title = visual.title.replace(ATHLETE_TOKEN, &athlete.display_name);
+    bound.queries.clear();
+    for query in &visual.queries {
+        let mut query = query.clone();
+        query.athlete_ids = vec![athlete.athlete_id];
+        // Queries that differed only by athlete are now the same series.
+        if !bound.queries.contains(&query) {
+            bound.queries.push(query);
+        }
+    }
+    if let Some(data) = &mut bound.data {
+        data.athlete_ids = vec![athlete.athlete_id];
+    }
+    bound
+}
+
+/// Builds an athlete dashboard from visuals made for any athletes. Athlete
+/// names in titles become a placeholder and fixed reference lines are removed
+/// (a threshold line belongs to one athlete). Visuals that only make sense for
+/// their original athletes are refused.
+pub fn athlete_dashboard(
+    visuals: Vec<Visual>,
+    athlete: ProjectAthlete,
+    roster: &[Athlete],
+) -> Result<ArtifactSpec, CoreError> {
+    if !(1..=MAX_DASHBOARD_VISUALS).contains(&visuals.len()) {
+        return Err(CoreError::Config(format!(
+            "a dashboard holds 1 to {MAX_DASHBOARD_VISUALS} charts, got {}",
+            visuals.len()
+        )));
+    }
+    let visuals = visuals
+        .into_iter()
+        .map(|visual| athlete_template(visual, &athlete, roster))
+        .collect::<Result<_, _>>()?;
+    Ok(ArtifactSpec::AthleteDashboard { athlete, visuals })
+}
+
+fn athlete_template(
+    mut visual: Visual,
+    athlete: &ProjectAthlete,
+    roster: &[Athlete],
+) -> Result<Visual, CoreError> {
+    let refuse = |reason: &str| {
+        Err(CoreError::Config(format!(
+            "\"{}\" can't follow the selected athlete: {reason}",
+            visual.title
+        )))
+    };
+    if let Some(data) = &visual.data {
+        let pinned = data.steps.iter().any(|step| {
+            matches!(step, Step::Filter { column, op, .. }
+                if matches!(column.as_str(), "athlete_id" | "athlete" | "workout_id")
+                    && !matches!(op, FilterOp::IsNull | FilterOp::NotNull))
+        });
+        if pinned || !data.workout_ids.is_empty() {
+            return refuse("it is tied to specific workouts or athletes");
+        }
+    }
+    if visual.view == VisualKind::Scatter
+        && visual.queries.len() == 2
+        && bind_visual(&visual, athlete).queries.len() == 1
+    {
+        return refuse("it compares two athletes");
+    }
+
+    let queried = visual
+        .queries
+        .iter()
+        .flat_map(|query| &query.athlete_ids)
+        .chain(visual.data.iter().flat_map(|data| &data.athlete_ids));
+    let mut seen: Vec<u64> = Vec::new();
+    let mut title = visual.title.clone();
+    let mut named = 0;
+    for id in queried {
+        if seen.contains(id) {
+            continue;
+        }
+        seen.push(*id);
+        let Some(source) = roster.iter().find(|entry| entry.id == *id) else {
+            continue;
+        };
+        let replaced = replace_name(&title, &source.display_name);
+        if replaced != title {
+            named += 1;
+            title = replaced;
+        }
+    }
+    if named > 1 {
+        return refuse("its title names several athletes");
+    }
+    visual.title = title;
+    if let Some(encoding) = &mut visual.encoding {
+        encoding.reference_lines.clear();
+    }
+    Ok(visual)
+}
+
+/// Replaces an athlete's full name, then their first name, as whole words.
+fn replace_name(title: &str, display_name: &str) -> String {
+    let full = display_name.trim();
+    let replaced = replace_word(title, full);
+    match full.split_whitespace().next() {
+        Some(first) if first.chars().count() > 2 => replace_word(&replaced, first),
+        _ => replaced,
+    }
+}
+
+fn replace_word(text: &str, word: &str) -> String {
+    if word.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, _) in text.match_indices(word) {
+        let end = start + word.len();
+        let inside_word = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+            || text[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+        if !inside_word {
+            out.push_str(&text[copied..start]);
+            out.push_str(ATHLETE_TOKEN);
+            copied = end;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Computes one visual from its queries. `today` anchors relative ranges.
@@ -425,6 +592,10 @@ fn visual_markdown(visual: &ResolvedVisual) -> String {
 
 fn artifact_markdown(artifact: &Artifact) -> String {
     let mut out = format!("# {}", artifact.title);
+    if let ArtifactSpec::AthleteDashboard { athlete, .. } = &artifact.spec {
+        out.push_str("\n\nAthlete: ");
+        out.push_str(&athlete.display_name);
+    }
     for visual in &artifact.resolved {
         out.push_str("\n\n");
         out.push_str(&visual_markdown(visual));
@@ -544,7 +715,9 @@ pub fn export_text(artifact: &Artifact) -> (String, String) {
                 .collect();
             (format!("{stem}.csv"), csv_document(&results))
         }
-        ArtifactSpec::Dashboard { .. } => (format!("{stem}.md"), artifact_markdown(artifact)),
+        ArtifactSpec::Dashboard { .. } | ArtifactSpec::AthleteDashboard { .. } => {
+            (format!("{stem}.md"), artifact_markdown(artifact))
+        }
         ArtifactSpec::Report { .. } => (format!("{stem}.md"), report_markdown(artifact)),
     }
 }
@@ -1074,5 +1247,276 @@ mod tests {
         assert_eq!(safe_filename("  --Hello, World--  "), "Hello-World");
         let long = "x".repeat(80);
         assert_eq!(safe_filename(&long).chars().count(), 60);
+    }
+
+    fn roster() -> Vec<Athlete> {
+        vec![
+            Athlete {
+                id: 1,
+                display_name: "Ana Prado".to_string(),
+            },
+            Athlete {
+                id: 2,
+                display_name: "Luis Ortega".to_string(),
+            },
+            Athlete {
+                id: 3,
+                display_name: "Mara Silva".to_string(),
+            },
+        ]
+    }
+
+    fn selected(athlete_id: u64, display_name: &str) -> ProjectAthlete {
+        ProjectAthlete {
+            athlete_id,
+            display_name: display_name.to_string(),
+        }
+    }
+
+    fn data_visual(steps: Vec<Step>, workout_ids: Vec<u64>) -> Visual {
+        use crate::dataset::DataSource;
+        Visual {
+            title: "Power trace".to_string(),
+            view: VisualKind::Line,
+            queries: Vec::new(),
+            data: Some(DataQuery {
+                source: DataSource::Workouts,
+                athlete_ids: vec![1],
+                range: DateRange::LastDays { days: 14 },
+                workout_ids,
+                disciplines: Vec::new(),
+                max_workouts: None,
+                steps,
+            }),
+            encoding: Some(Encoding {
+                x: "day".to_string(),
+                y: vec!["tss".to_string()],
+                series: None,
+                x_scale: crate::dataset::Scale::Linear,
+                y_scale: crate::dataset::Scale::Linear,
+                reverse_y: false,
+                reference_lines: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn dashboard_json_without_athlete_loads_and_round_trips_unchanged() {
+        use serde_json::json;
+        let raw = json!({"kind": "dashboard", "visuals": []});
+        let spec: ArtifactSpec = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            spec,
+            ArtifactSpec::Dashboard {
+                visuals: Vec::new()
+            }
+        );
+        assert_eq!(serde_json::to_value(&spec).unwrap(), raw);
+    }
+
+    #[test]
+    fn athlete_dashboard_round_trips_through_json() {
+        use serde_json::json;
+        let spec = athlete_dashboard(
+            vec![visual(
+                VisualKind::Line,
+                vec![query(Metric::CompletedTss, vec![1])],
+            )],
+            selected(2, "Luis Ortega"),
+            &roster(),
+        )
+        .unwrap();
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["kind"], json!("athlete_dashboard"));
+        assert_eq!(
+            json["athlete"],
+            json!({"athlete_id": 2, "display_name": "Luis Ortega"})
+        );
+        let back: ArtifactSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn binding_collapses_multi_athlete_queries_to_the_selected_athlete() {
+        let mut multi = visual(
+            VisualKind::Bar,
+            vec![
+                query(Metric::CompletedTss, vec![1, 2]),
+                query(Metric::Fitness, vec![1]),
+            ],
+        );
+        multi.title = "Ana Prado · TSS".to_string();
+        let spec = athlete_dashboard(vec![multi], selected(2, "Luis Ortega"), &roster()).unwrap();
+        let ArtifactSpec::AthleteDashboard { visuals, .. } = &spec else {
+            panic!("expected athlete dashboard");
+        };
+        assert_eq!(visuals[0].title, "{{athlete}} · TSS");
+        assert_eq!(visuals[0].queries[0].athlete_ids, vec![1, 2]);
+        assert_eq!(visuals[0].queries[1].athlete_ids, vec![1]);
+
+        let bound = bound_visuals(&spec);
+        assert_eq!(bound[0].title, "Luis Ortega · TSS");
+        assert_eq!(bound[0].queries.len(), 2);
+        assert!(bound[0].queries.iter().all(|q| q.athlete_ids == vec![2]));
+    }
+
+    #[test]
+    fn binding_dedupes_queries_that_differed_only_by_athlete() {
+        let twin = visual(
+            VisualKind::Line,
+            vec![
+                query(Metric::CompletedTss, vec![1]),
+                query(Metric::CompletedTss, vec![2]),
+            ],
+        );
+        let spec = athlete_dashboard(vec![twin], selected(3, "Mara Silva"), &roster()).unwrap();
+        let bound = bound_visuals(&spec);
+        assert_eq!(bound[0].queries.len(), 1);
+        assert_eq!(bound[0].queries[0].athlete_ids, vec![3]);
+    }
+
+    #[test]
+    fn athlete_template_replaces_first_name_as_a_whole_word_only() {
+        let mut named = visual(VisualKind::Stat, vec![query(Metric::CompletedTss, vec![1])]);
+        named.title = "Ana's weekly TSS".to_string();
+        let mut anaerobic = visual(VisualKind::Stat, vec![query(Metric::CompletedTss, vec![1])]);
+        anaerobic.title = "Anaerobic capacity".to_string();
+        let spec = athlete_dashboard(
+            vec![named, anaerobic],
+            selected(2, "Luis Ortega"),
+            &roster(),
+        )
+        .unwrap();
+        let ArtifactSpec::AthleteDashboard { visuals, .. } = &spec else {
+            panic!("expected athlete dashboard");
+        };
+        assert_eq!(visuals[0].title, "{{athlete}}'s weekly TSS");
+        assert_eq!(visuals[1].title, "Anaerobic capacity");
+        let bound = bound_visuals(&spec);
+        assert_eq!(bound[0].title, "Luis Ortega's weekly TSS");
+        assert_eq!(bound[1].title, "Anaerobic capacity");
+    }
+
+    #[test]
+    fn athlete_dashboard_refuses_visuals_tied_to_athletes_or_workouts() {
+        let compare = visual(
+            VisualKind::Scatter,
+            vec![
+                query(Metric::CompletedTss, vec![1]),
+                query(Metric::CompletedTss, vec![2]),
+            ],
+        );
+        let error =
+            athlete_dashboard(vec![compare], selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(
+            error.to_string().contains("compares two athletes"),
+            "{error}"
+        );
+
+        let mut two_names = visual(
+            VisualKind::Line,
+            vec![query(Metric::CompletedTss, vec![1, 2])],
+        );
+        two_names.title = "Ana Prado vs Luis Ortega".to_string();
+        let error =
+            athlete_dashboard(vec![two_names], selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(error.to_string().contains("several athletes"), "{error}");
+
+        let pinned_workout = data_visual(Vec::new(), vec![42]);
+        let error = athlete_dashboard(vec![pinned_workout], selected(1, "Ana Prado"), &roster())
+            .unwrap_err();
+        assert!(error.to_string().contains("specific workouts"), "{error}");
+
+        let pinned_filter = data_visual(
+            vec![Step::Filter {
+                column: "athlete_id".to_string(),
+                op: FilterOp::Eq,
+                value: serde_json::json!(1),
+            }],
+            Vec::new(),
+        );
+        let error = athlete_dashboard(vec![pinned_filter], selected(1, "Ana Prado"), &roster())
+            .unwrap_err();
+        assert!(error.to_string().contains("specific workouts"), "{error}");
+    }
+
+    #[test]
+    fn athlete_dashboard_keeps_discipline_filters_and_drops_fixed_reference_lines() {
+        use crate::dataset::{Axis, ReferenceLine};
+        let mut trace = data_visual(
+            vec![Step::Filter {
+                column: "discipline".to_string(),
+                op: FilterOp::Eq,
+                value: serde_json::json!("bike"),
+            }],
+            Vec::new(),
+        );
+        trace.encoding.as_mut().unwrap().reference_lines = vec![ReferenceLine {
+            axis: Axis::Y,
+            value: 250.0,
+            label: "FTP".to_string(),
+        }];
+        let spec = athlete_dashboard(vec![trace], selected(2, "Luis Ortega"), &roster()).unwrap();
+        let bound = bound_visuals(&spec);
+        assert!(
+            bound[0]
+                .encoding
+                .as_ref()
+                .unwrap()
+                .reference_lines
+                .is_empty()
+        );
+        let steps = &bound[0].data.as_ref().unwrap().steps;
+        assert!(matches!(&steps[0], Step::Filter { column, .. } if column == "discipline"));
+        assert_eq!(bound[0].data.as_ref().unwrap().athlete_ids, vec![2]);
+    }
+
+    #[test]
+    fn athlete_dashboard_requires_one_to_six_visuals() {
+        let empty = athlete_dashboard(Vec::new(), selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(empty.to_string().contains("1 to 6"), "{empty}");
+        let many = vec![
+            visual(VisualKind::Line, vec![query(Metric::CompletedTss, vec![1])],);
+            MAX_DASHBOARD_VISUALS + 1
+        ];
+        let error = athlete_dashboard(many, selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(error.to_string().contains("1 to 6"), "{error}");
+    }
+
+    #[test]
+    fn athlete_dashboard_export_names_the_athlete_and_rendered_titles() {
+        let resolved = vec![ResolvedVisual {
+            title: "Luis Ortega · Weekly TSS".to_string(),
+            view: VisualKind::Bar,
+            results: vec![result(
+                Metric::CompletedTss,
+                MetricUnit::Tss,
+                "athlete",
+                &[(day(2026, 1, 1), Some(42.0))],
+            )],
+            table: None,
+            encoding: None,
+            error: None,
+        }];
+        let spec = athlete_dashboard(
+            vec![{
+                let mut v = visual(VisualKind::Bar, vec![query(Metric::CompletedTss, vec![1])]);
+                v.title = "Ana Prado · Weekly TSS".to_string();
+                v
+            }],
+            selected(2, "Luis Ortega"),
+            &roster(),
+        )
+        .unwrap();
+        let dashboard = artifact("Load", spec, resolved);
+        let (name, markdown) = export_text(&dashboard);
+        assert_eq!(name, "Load.md");
+        assert!(markdown.contains("Athlete: Luis Ortega"), "{markdown}");
+        assert!(
+            markdown.contains("### Luis Ortega · Weekly TSS"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("{{athlete}}"), "{markdown}");
+        assert!(!markdown.contains("Ana Prado"), "{markdown}");
     }
 }

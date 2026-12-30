@@ -2366,3 +2366,262 @@ fn search_matches_artifact_kind_metrics_schedule_words_and_strips_markdown() {
         );
     }
 }
+
+#[test]
+fn replace_artifact_data_writes_athlete_dashboard_spec_and_resolved_together() {
+    use openpeaks_core::artifact::athlete_dashboard;
+    use openpeaks_core::trainingpeaks::Athlete;
+
+    let store = Store::open_in_memory().expect("memory store");
+    let project = store
+        .create_project(&project_input("Project", ""))
+        .expect("project");
+    let created = at("2026-01-04T00:00:00Z");
+    let artifact = store
+        .create_artifact(
+            Some(&project.id),
+            None,
+            "Athlete board",
+            &chart_spec("source"),
+            &[resolved("source")],
+            created,
+        )
+        .expect("artifact");
+
+    let roster = vec![
+        Athlete {
+            id: 42,
+            display_name: "Ada".to_owned(),
+        },
+        Athlete {
+            id: 7,
+            display_name: "Grace".to_owned(),
+        },
+    ];
+    let spec = athlete_dashboard(
+        vec![visual("{{athlete}} Power trend")],
+        athlete(7, "Grace"),
+        &roster,
+    )
+    .expect("athlete dashboard");
+    let data = vec![resolved("Grace Power trend")];
+    let replaced_at = at("2026-01-05T12:00:00Z");
+    let updated = store
+        .replace_artifact_data(&artifact, &spec, &data, replaced_at)
+        .expect("replace data");
+
+    assert_eq!(updated.id, artifact.id);
+    assert_eq!(updated.title, "Athlete board");
+    assert_eq!(updated.version, artifact.version);
+    assert_eq!(updated.spec, spec);
+    assert_eq!(updated.resolved, data);
+    assert_eq!(updated.resolved_at, replaced_at);
+    assert_eq!(updated.updated_at, replaced_at);
+    assert_eq!(updated.created_at, created);
+
+    let fetched = store.get_artifact(&artifact.id).expect("get");
+    assert_eq!(fetched, updated);
+    assert_eq!(
+        fetched.spec,
+        ArtifactSpec::AthleteDashboard {
+            athlete: athlete(7, "Grace"),
+            visuals: vec![visual("{{athlete}} Power trend")],
+        }
+    );
+    assert_eq!(fetched.resolved, data);
+
+    let version = store
+        .get_artifact_version(&artifact.id, artifact.version)
+        .expect("version");
+    assert_eq!(version.spec, spec);
+    assert_eq!(version.resolved, data);
+    assert_eq!(version.resolved_at, replaced_at);
+}
+
+#[test]
+fn replace_artifact_data_rejects_stale_base_without_writing() {
+    let store = Store::open_in_memory().expect("memory store");
+    let project = store
+        .create_project(&project_input("Project", ""))
+        .expect("project");
+    let created = at("2026-01-04T00:00:00Z");
+    let artifact = store
+        .create_artifact(
+            Some(&project.id),
+            None,
+            "Board",
+            &chart_spec("v1"),
+            &[resolved("v1")],
+            created,
+        )
+        .expect("artifact");
+
+    // Stale version: the artifact was updated after `base` was read.
+    let stale_version = store
+        .update_artifact(
+            &artifact.id,
+            "Board",
+            &chart_spec("v2"),
+            &[resolved("v2")],
+            at("2026-01-05T00:00:00Z"),
+        )
+        .expect("update");
+    let err = store
+        .replace_artifact_data(
+            &artifact,
+            &artifact.spec,
+            &[resolved("stale")],
+            at("2026-01-06T00:00:00Z"),
+        )
+        .expect_err("stale version must conflict");
+    assert!(matches!(err, CoreError::Conflict(_)), "{err:?}");
+    let unchanged = store
+        .get_artifact(&artifact.id)
+        .expect("get after version conflict");
+    assert_eq!(unchanged, stale_version);
+
+    // Stale spec at the same version.
+    let mut stale_spec = stale_version.clone();
+    stale_spec.spec = chart_spec("other");
+    let err = store
+        .replace_artifact_data(
+            &stale_spec,
+            &stale_spec.spec,
+            &[resolved("stale")],
+            at("2026-01-07T00:00:00Z"),
+        )
+        .expect_err("stale spec must conflict");
+    assert!(matches!(err, CoreError::Conflict(_)), "{err:?}");
+    let unchanged = store
+        .get_artifact(&artifact.id)
+        .expect("get after spec conflict");
+    assert_eq!(unchanged, stale_version);
+}
+
+#[test]
+fn athlete_dashboard_round_trips_and_old_dashboard_json_still_parses() {
+    use openpeaks_core::artifact::athlete_dashboard;
+    use openpeaks_core::trainingpeaks::Athlete;
+
+    let store = Store::open_in_memory().expect("memory store");
+    let project = store
+        .create_project(&project_input("Project", ""))
+        .expect("project");
+    let roster = vec![Athlete {
+        id: 42,
+        display_name: "Ada".to_owned(),
+    }];
+    let spec = athlete_dashboard(
+        vec![visual("{{athlete}} Load")],
+        athlete(42, "Ada"),
+        &roster,
+    )
+    .expect("athlete dashboard");
+    let data = vec![resolved("Ada Load")];
+    let created = at("2026-01-04T00:00:00Z");
+    let artifact = store
+        .create_artifact(Some(&project.id), None, "Ada board", &spec, &data, created)
+        .expect("create");
+
+    let fetched = store.get_artifact(&artifact.id).expect("get");
+    assert_eq!(fetched.spec, spec);
+    assert_eq!(fetched.resolved, data);
+    assert!(matches!(
+        fetched.spec,
+        ArtifactSpec::AthleteDashboard { .. }
+    ));
+
+    let listed = store.list_artifacts(Some(&project.id)).expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, artifact.id);
+    assert_eq!(listed[0].spec, spec);
+    assert_eq!(listed[0].resolved, data);
+
+    let json = serde_json::to_value(&spec).expect("serialize");
+    assert_eq!(json["kind"], "athlete_dashboard");
+    let round_trip: ArtifactSpec = serde_json::from_value(json).expect("deserialize");
+    assert_eq!(round_trip, spec);
+
+    let old: ArtifactSpec = serde_json::from_str(
+        r#"{"kind":"dashboard","visuals":[{"title":"Old board","view":"line"}]}"#,
+    )
+    .expect("old dashboard json");
+    assert_eq!(
+        old,
+        ArtifactSpec::Dashboard {
+            visuals: vec![Visual {
+                title: "Old board".to_owned(),
+                view: VisualKind::Line,
+                queries: Vec::new(),
+                data: None,
+                encoding: None,
+            }],
+        }
+    );
+}
+
+#[test]
+fn search_finds_athlete_dashboard_by_bound_visual_title_without_placeholder() {
+    use openpeaks_core::artifact::athlete_dashboard;
+    use openpeaks_core::trainingpeaks::Athlete;
+
+    let store = Store::open_in_memory().expect("memory store");
+    let project = store
+        .create_project(&project_input("Project", ""))
+        .expect("project");
+    let roster = vec![Athlete {
+        id: 42,
+        display_name: "Ada".to_owned(),
+    }];
+    let spec = athlete_dashboard(
+        vec![visual("{{athlete}} Threshold Power")],
+        athlete(42, "Ada"),
+        &roster,
+    )
+    .expect("athlete dashboard");
+    let artifact = store
+        .create_artifact(
+            Some(&project.id),
+            None,
+            "Season Review",
+            &spec,
+            &[resolved("Ada Threshold Power")],
+            at("2026-01-04T00:00:00Z"),
+        )
+        .expect("artifact");
+
+    let by_title = store.search("season", 20).expect("search title");
+    let hit = by_title
+        .iter()
+        .find(|hit| hit.kind == SearchKind::Artifact && hit.id == artifact.id)
+        .expect("hit by title");
+    assert!(hit.snippet.to_ascii_lowercase().contains("season"));
+
+    let by_visual = store.search("threshold", 20).expect("search visual title");
+    let hit = by_visual
+        .iter()
+        .find(|hit| hit.kind == SearchKind::Artifact && hit.id == artifact.id)
+        .expect("hit by visual title");
+    assert!(
+        hit.snippet.contains("Ada Threshold Power"),
+        "{}",
+        hit.snippet
+    );
+    assert!(!hit.snippet.contains("{{athlete}}"), "{}", hit.snippet);
+
+    let by_bound_athlete = store
+        .search("ada threshold", 20)
+        .expect("search bound title");
+    let hit = by_bound_athlete
+        .iter()
+        .find(|hit| hit.kind == SearchKind::Artifact && hit.id == artifact.id)
+        .expect("hit by bound title");
+    assert!(!hit.snippet.contains("{{athlete}}"), "{}", hit.snippet);
+
+    let placeholder = store.search("{{athlete}}", 20).expect("search placeholder");
+    assert!(
+        !placeholder
+            .iter()
+            .any(|hit| hit.kind == SearchKind::Artifact && hit.id == artifact.id)
+    );
+}

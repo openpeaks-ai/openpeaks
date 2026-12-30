@@ -94,6 +94,7 @@
       </section>
       <div class="page-head">
         <h1 id="page-title" class="page-title" data-tauri-drag-region>Chat</h1>
+        <button id="artifacts-new-dashboard" class="btn small" type="button">New dashboard</button>
         <button id="artifacts-refresh" class="btn small" type="button">Refresh</button>
       </div>
       <section id="chat-tab" class="tab-panel chat-tab" role="tabpanel" aria-labelledby="tab-chat">
@@ -434,6 +435,10 @@
         </header>
         <p id="artifact-pane-status" class="muted artifact-pane-status" role="status"></p>
         <p id="artifact-pane-error" class="error" role="alert"></p>
+        <div id="artifact-pane-athlete" class="field artifact-pane-athlete" hidden>
+          <label class="field-label" for="artifact-pane-athlete-select">Athlete</label>
+          <select id="artifact-pane-athlete-select" aria-label="Athlete"></select>
+        </div>
         <div id="artifact-pane-body" class="artifact-pane-body"></div>
       </aside>
     </main>
@@ -445,5 +450,7 @@
   <dialog id="restart-dialog" class="day-dialog" aria-modal="true" aria-labelledby="restart-dialog-title"></dialog>
   <dialog id="confirm-dialog" class="day-dialog confirm-dialog" aria-modal="true" aria-labelledby="confirm-dialog-title"></dialog>
   <div id="restart-backdrop" class="day-backdrop"></div>
+  <dialog id="artifact-compose-dialog" class="day-dialog artifact-compose-dialog" aria-modal="true" aria-labelledby="artifact-compose-heading"></dialog>
+  <div id="artifact-compose-backdrop" class="day-backdrop"></div>
 </body>
 </html>

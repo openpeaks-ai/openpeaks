@@ -42,6 +42,8 @@ const COMMANDS: &[&str] = &[
     "project_delete",
     "artifact_list",
     "artifact_refresh",
+    "artifact_compose_dashboard",
+    "artifact_set_athlete",
     "artifact_delete",
     "artifact_export",
     "artifact_export_html",

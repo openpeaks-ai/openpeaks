@@ -13,12 +13,15 @@ use tokio_util::sync::CancellationToken;
 use super::{
     DataResolveCache, Emit, SIGN_IN_EXPIRED_TOOL_ERROR, UnavailableAthlete, display_name_for,
     fetch_calendar_range, is_sign_in_expired, local_today, project_for, query_data_with_tp,
-    resolve_visuals_with_tp, unavailable_athlete,
+    resolve_athlete_dashboard, resolve_visuals_with_tp, roster_athlete, unavailable_athlete,
 };
 use crate::analytics::{
     AthleteSessions, DateRange, Metric, MetricQuery, resolve_query, resolve_range,
 };
-use crate::artifact::{Artifact, ArtifactSpec, ResolvedVisual, Visual, visuals};
+use crate::artifact::{
+    Artifact, ArtifactSpec, MAX_DASHBOARD_VISUALS, ResolvedVisual, Visual, athlete_dashboard,
+    bound_visuals, visuals as spec_visuals,
+};
 use crate::dataset::{DataQuery, MAX_WORKOUTS, build_workouts};
 use crate::error::CoreError;
 use crate::model::chat::ToolSpec;
@@ -125,7 +128,12 @@ struct CreateChartArgs {
 #[serde(deny_unknown_fields)]
 struct CreateDashboardArgs {
     title: String,
+    #[serde(default)]
     visuals: Vec<Visual>,
+    #[serde(default)]
+    artifact_ids: Vec<String>,
+    #[serde(default)]
+    athlete_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -271,14 +279,16 @@ pub(crate) fn specs(scheduled: bool) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "create_dashboard".into(),
-            description: "Create a dashboard artifact from 1 to 6 declarative visuals (metric-query or workout-data visuals).".into(),
+            description: "Create a dashboard artifact from 1 to 6 visuals. Give either inline `visuals` (for a plain dashboard) OR `artifact_ids` from list_artifacts to compose saved visuals; the two are mutually exclusive. Set `athlete_id` (required with artifact_ids) to make a selectable athlete dashboard: every visual follows that athlete, titles may hold `{{athlete}}`, and source athlete names in titles become `{{athlete}}`. Fixed reference lines are dropped and visuals pinned to workouts or athletes are refused.".into(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["title", "visuals"],
+                "required": ["title"],
                 "properties": {
                     "title": {"type": "string"},
-                    "visuals": {"type": "array", "minItems": 1, "maxItems": 6, "items": visual_schema()}
+                    "visuals": {"type": "array", "minItems": 1, "maxItems": 6, "items": visual_schema(), "description": "Inline visuals (1 to 6). Mutually exclusive with artifact_ids."},
+                    "artifact_ids": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "string"}, "description": "Saved artifact ids from list_artifacts; their visuals compose this dashboard. Mutually exclusive with visuals; requires athlete_id."},
+                    "athlete_id": {"type": ["integer", "null"], "minimum": 0, "description": "TrainingPeaks roster athlete the dashboard follows; required with artifact_ids."}
                 }
             }),
         },
@@ -312,7 +322,7 @@ pub(crate) fn specs(scheduled: bool) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_artifacts".into(),
-            description: "List artifacts in this conversation as compact summaries.".into(),
+            description: "List artifacts available to this conversation and its project (if it belongs to one) as compact summaries; use these ids with create_dashboard.".into(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -667,6 +677,7 @@ fn artifact_spec_schema() -> Value {
             {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "A plain dashboard. Athlete dashboards are created or kept with create_dashboard (artifact_ids + athlete_id).",
                 "required": ["kind", "visuals"],
                 "properties": {
                     "kind": {"const": "dashboard"},
@@ -870,7 +881,7 @@ async fn resolve_spec_visuals(
     spec: &ArtifactSpec,
 ) -> Result<Vec<ResolvedVisual>, String> {
     let resolved = until_cancel(ctx, async {
-        resolve_visuals_with_tp(ctx.tp, visuals(spec))
+        resolve_visuals_with_tp(ctx.tp, &bound_visuals(spec))
             .await
             .map_err(tool_tp_error)
     })
@@ -918,19 +929,26 @@ fn artifact_result(artifact: &Artifact, resolved: &[ResolvedVisual]) -> Result<S
             }
         })
         .collect();
-    to_json(json!({
+    let mut result = json!({
         "artifact_id": artifact.id,
         "title": artifact.title,
         "version": artifact.version,
         "errors": errors,
         "visuals": summary
-    }))
+    });
+    if let ArtifactSpec::AthleteDashboard { athlete, .. } = &artifact.spec {
+        result["kind"] = json!("athlete_dashboard");
+        result["athlete_id"] = json!(athlete.athlete_id);
+        result["athlete"] = json!(athlete.display_name);
+    }
+    to_json(result)
 }
 
 fn spec_kind(spec: &ArtifactSpec) -> &'static str {
     match spec {
         ArtifactSpec::Chart { .. } => "chart",
         ArtifactSpec::Dashboard { .. } => "dashboard",
+        ArtifactSpec::AthleteDashboard { .. } => "athlete_dashboard",
         ArtifactSpec::Report { .. } => "report",
     }
 }
@@ -953,6 +971,24 @@ fn check_report_placeholders(markdown: &str, visual_count: usize) -> Result<(), 
         rest = &after[end + 2..];
     }
     Ok(())
+}
+
+/// Artifacts a conversation's tools may list and compose: those created in the
+/// conversation plus its project's artifacts when it belongs to one, deduped
+/// by id. An unprojected conversation never sees project artifacts.
+fn scoped_artifacts(
+    store: &Store,
+    conversation: &Conversation,
+) -> Result<Vec<Artifact>, CoreError> {
+    let mut artifacts = store.list_conversation_artifacts(&conversation.id)?;
+    if let Some(project_id) = conversation.project_id.as_deref() {
+        for artifact in store.list_artifacts(Some(project_id))? {
+            if !artifacts.iter().any(|existing| existing.id == artifact.id) {
+                artifacts.push(artifact);
+            }
+        }
+    }
+    Ok(artifacts)
 }
 
 pub(crate) async fn execute(
@@ -1493,13 +1529,58 @@ pub(crate) async fn execute(
         }
         "create_dashboard" => {
             let args: CreateDashboardArgs = decode(name, args)?;
-            if !(1..=6).contains(&args.visuals.len()) {
+            let has_visuals = !args.visuals.is_empty();
+            let has_artifacts = !args.artifact_ids.is_empty();
+            if has_visuals == has_artifacts {
+                return Err("give either visuals or artifact_ids".into());
+            }
+            if has_visuals && !(1..=MAX_DASHBOARD_VISUALS).contains(&args.visuals.len()) {
                 return Err("create_dashboard requires 1 to 6 visuals".into());
             }
-            let spec = ArtifactSpec::Dashboard {
-                visuals: args.visuals,
+            if has_artifacts && args.athlete_id.is_none() {
+                return Err("athlete_id is required with artifact_ids".into());
+            }
+            let visuals = if has_visuals {
+                args.visuals
+            } else {
+                let scoped =
+                    scoped_artifacts(ctx.store, ctx.conversation).map_err(|e| e.to_string())?;
+                let mut visuals = Vec::new();
+                let mut seen_ids = Vec::new();
+                for artifact_id in &args.artifact_ids {
+                    if seen_ids.contains(artifact_id) {
+                        continue;
+                    }
+                    seen_ids.push(artifact_id.clone());
+                    let source = scoped
+                        .iter()
+                        .find(|artifact| &artifact.id == artifact_id)
+                        .ok_or_else(|| {
+                            "artifact does not belong to this conversation or project".to_string()
+                        })?;
+                    visuals.extend(spec_visuals(&source.spec).iter().cloned());
+                }
+                visuals
             };
-            let resolved = resolve_spec_visuals(ctx, &spec).await?;
+            let spec = if let Some(athlete_id) = args.athlete_id {
+                let roster = until_cancel(ctx, roster_cached(ctx.tp, state)).await?;
+                let athlete =
+                    roster_athlete(&roster, athlete_id).map_err(|error| error.to_string())?;
+                athlete_dashboard(visuals, athlete, &roster).map_err(|error| error.to_string())?
+            } else {
+                ArtifactSpec::Dashboard { visuals }
+            };
+            let resolved = match &spec {
+                ArtifactSpec::AthleteDashboard { .. } => {
+                    until_cancel(ctx, async {
+                        resolve_athlete_dashboard(ctx.tp, &spec)
+                            .await
+                            .map_err(tool_tp_error)
+                    })
+                    .await?
+                }
+                _ => resolve_spec_visuals(ctx, &spec).await?,
+            };
             let artifact = ctx
                 .store
                 .create_artifact(
@@ -1559,21 +1640,46 @@ pub(crate) async fn execute(
             if !same_conversation && !same_project {
                 return Err("artifact does not belong to this conversation or project".into());
             }
-            let resolved = resolve_spec_visuals(ctx, &args.spec).await?;
+            if matches!(&args.spec, ArtifactSpec::AthleteDashboard { .. }) {
+                return Err(
+                    "use create_dashboard with artifact_ids and athlete_id to make an athlete dashboard"
+                        .into(),
+                );
+            }
+            let spec = match (args.spec, &existing.spec) {
+                (
+                    ArtifactSpec::Dashboard { visuals },
+                    ArtifactSpec::AthleteDashboard { athlete, .. },
+                ) => {
+                    let roster = until_cancel(ctx, roster_cached(ctx.tp, state)).await?;
+                    athlete_dashboard(visuals, athlete.clone(), &roster)
+                        .map_err(|error| error.to_string())?
+                }
+                (spec, _) => spec,
+            };
+            let resolved = match &spec {
+                ArtifactSpec::AthleteDashboard { .. } => {
+                    until_cancel(ctx, async {
+                        resolve_athlete_dashboard(ctx.tp, &spec)
+                            .await
+                            .map_err(tool_tp_error)
+                    })
+                    .await?
+                }
+                _ => resolve_spec_visuals(ctx, &spec).await?,
+            };
             let title = args.title.unwrap_or_else(|| existing.title.clone());
             let artifact = ctx
                 .store
-                .update_artifact(&args.artifact_id, &title, &args.spec, &resolved, Utc::now())
+                .update_artifact(&args.artifact_id, &title, &spec, &resolved, Utc::now())
                 .map_err(|error| error.to_string())?;
             emit_artifact(ctx, &artifact);
             artifact_result(&artifact, &resolved)
         }
         "list_artifacts" => {
             let _: EmptyArgs = decode(name, args)?;
-            let artifacts = ctx
-                .store
-                .list_conversation_artifacts(&ctx.conversation.id)
-                .map_err(|error| error.to_string())?;
+            let artifacts =
+                scoped_artifacts(ctx.store, ctx.conversation).map_err(|e| e.to_string())?;
             let summaries: Vec<Value> = artifacts
                 .into_iter()
                 .map(|artifact| {
