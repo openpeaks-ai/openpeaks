@@ -17,8 +17,8 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::artifact::{ArtifactSpec, ResolvedVisual};
 use crate::error::CoreError;
-use crate::model::ModelProvider;
 use crate::model::chat::{ChatRole, ContentBlock};
+use crate::model::{CatalogModel, ModelProvider};
 use crate::schedule::Schedule;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -137,6 +137,27 @@ ALTER TABLE messages ADD COLUMN athletes TEXT NOT NULL DEFAULT '[]';
 PRAGMA user_version = 2;
 "#;
 
+/// `models.position` is the provider's order; NULL when its latest list no
+/// longer has the model. The two seeded models are the ones the app used
+/// before models were selectable, so existing tasks ran on them.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE models (
+    provider TEXT NOT NULL,
+    id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    position INTEGER,
+    enabled INTEGER NOT NULL,
+    PRIMARY KEY (provider, id)
+);
+INSERT INTO models (provider, id, label, position, enabled) VALUES
+    ('anthropic', 'claude-opus-5-5', 'Claude Opus 5.5', 0, 1),
+    ('openai-codex', 'gpt-6.2-sol', 'GPT-6.2 Sol', 0, 1);
+ALTER TABLE tasks ADD COLUMN model TEXT NOT NULL DEFAULT '';
+UPDATE tasks SET model =
+    CASE provider WHEN 'anthropic' THEN 'claude-opus-5-5' ELSE 'gpt-6.2-sol' END;
+PRAGMA user_version = 3;
+"#;
+
 /// Handle to the open database. Cheap to share behind an `Arc`.
 pub struct Store {
     conn: Mutex<Connection>,
@@ -198,6 +219,119 @@ impl Store {
         let next = if now > *last { now } else { *last + 1 };
         *last = next;
         dt_from_ms(next)
+    }
+
+    // ----- models -----
+
+    /// Every known model, by provider and then in the provider's own order.
+    pub fn list_models(&self) -> Result<Vec<ModelOption>, CoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider, id, label, enabled, position IS NOT NULL
+                 FROM models
+                 ORDER BY provider, position IS NULL, position, label",
+            )
+            .map_err(map_db)?;
+        let mut rows = stmt.query([]).map_err(map_db)?;
+        let mut models = Vec::new();
+        while let Some(row) = rows.next().map_err(map_db)? {
+            let provider: String = row.get(0).map_err(map_db)?;
+            models.push(ModelOption {
+                provider: provider_from_db(&provider)?,
+                id: row.get(1).map_err(map_db)?,
+                label: row.get(2).map_err(map_db)?,
+                enabled: row.get(3).map_err(map_db)?,
+                listed: row.get(4).map_err(map_db)?,
+            });
+        }
+        Ok(models)
+    }
+
+    /// Replaces `provider`'s list. On/off choices are kept, new models start
+    /// off, and a missing model stays only while it is on.
+    pub fn save_model_list(
+        &self,
+        provider: ModelProvider,
+        models: &[CatalogModel],
+    ) -> Result<(), CoreError> {
+        let provider = provider_to_db(provider);
+        let mut conn = self.lock()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_db)?;
+        tx.execute(
+            "UPDATE models SET position = NULL WHERE provider = ?1",
+            params![provider],
+        )
+        .map_err(map_db)?;
+        for (position, model) in models.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO models (provider, id, label, position, enabled)
+                 VALUES (?1, ?2, ?3, ?4, 0)
+                 ON CONFLICT (provider, id)
+                 DO UPDATE SET label = excluded.label, position = excluded.position",
+                params![provider, model.id, model.label, position as i64],
+            )
+            .map_err(map_db)?;
+        }
+        tx.execute(
+            "DELETE FROM models WHERE provider = ?1 AND position IS NULL AND enabled = 0",
+            params![provider],
+        )
+        .map_err(map_db)?;
+        tx.commit().map_err(map_db)
+    }
+
+    pub fn set_model_enabled(
+        &self,
+        provider: ModelProvider,
+        id: &str,
+        enabled: bool,
+    ) -> Result<(), CoreError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute(
+                "UPDATE models SET enabled = ?1 WHERE provider = ?2 AND id = ?3",
+                params![enabled, provider_to_db(provider), id],
+            )
+            .map_err(map_db)?;
+        if changed == 0 {
+            return Err(CoreError::NotFound("model".into()));
+        }
+        if !enabled {
+            conn.execute(
+                "DELETE FROM models
+                 WHERE provider = ?1 AND id = ?2 AND position IS NULL",
+                params![provider_to_db(provider), id],
+            )
+            .map_err(map_db)?;
+        }
+        Ok(())
+    }
+
+    /// Fails with `CoreError::Conflict` unless the coach has this model on.
+    pub fn require_model_enabled(
+        &self,
+        provider: ModelProvider,
+        id: &str,
+    ) -> Result<(), CoreError> {
+        let conn = self.lock()?;
+        let enabled: Option<bool> = conn
+            .query_row(
+                "SELECT enabled FROM models WHERE provider = ?1 AND id = ?2",
+                params![provider_to_db(provider), id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_db)?;
+        if enabled == Some(true) {
+            Ok(())
+        } else {
+            Err(CoreError::Conflict(format!(
+                "the model {id} is turned off in Settings"
+            )))
+        }
     }
 
     // ----- projects -----
@@ -847,8 +981,8 @@ impl Store {
         tx.execute(
             "INSERT INTO tasks
                 (id, project_id, title, prompt, provider, schedule, enabled, next_run_at,
-                 created_at, updated_at, athlete_ids)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                 created_at, updated_at, athlete_ids, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
             params![
                 id,
                 input.project_id,
@@ -859,7 +993,8 @@ impl Store {
                 input.enabled as i64,
                 next_ms,
                 now_ms,
-                athlete_ids_json
+                athlete_ids_json,
+                input.model
             ],
         )
         .map_err(map_db)?;
@@ -897,8 +1032,9 @@ impl Store {
         tx.execute(
             "UPDATE tasks
              SET project_id = ?1, title = ?2, prompt = ?3, provider = ?4, schedule = ?5,
-                 enabled = ?6, next_run_at = ?7, updated_at = ?8, athlete_ids = ?9
-             WHERE id = ?10",
+                 enabled = ?6, next_run_at = ?7, updated_at = ?8, athlete_ids = ?9,
+                 model = ?10
+             WHERE id = ?11",
             params![
                 input.project_id,
                 input.title,
@@ -909,6 +1045,7 @@ impl Store {
                 next_ms,
                 now_ms,
                 athlete_ids_json,
+                input.model,
                 id
             ],
         )
@@ -939,7 +1076,7 @@ impl Store {
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, prompt, provider, schedule, enabled,
-                        next_run_at, created_at, updated_at, athlete_ids
+                        next_run_at, created_at, updated_at, athlete_ids, model
                  FROM tasks
                  ORDER BY next_run_at IS NULL, next_run_at ASC, title ASC",
             )
@@ -968,7 +1105,7 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, project_id, title, prompt, provider, schedule, enabled,
-                            next_run_at, created_at, updated_at, athlete_ids
+                            next_run_at, created_at, updated_at, athlete_ids, model
                      FROM tasks
                      WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1
                      ORDER BY next_run_at ASC, title ASC, rowid ASC",
@@ -1723,6 +1860,14 @@ fn migrate(conn: &mut Connection) -> Result<(), CoreError> {
             .map_err(map_db)?;
         tx.execute_batch(SCHEMA_V2).map_err(map_db)?;
         tx.commit().map_err(map_db)?;
+        version = 2;
+    }
+    if version < 3 {
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_db)?;
+        tx.execute_batch(SCHEMA_V3).map_err(map_db)?;
+        tx.commit().map_err(map_db)?;
     }
     Ok(())
 }
@@ -2152,6 +2297,7 @@ fn parse_task_row(row: &Row<'_>) -> Result<Task, CoreError> {
     let updated_at = dt_from_ms(row.get(9).map_err(map_db)?)?;
     let athlete_ids_json: String = row.get(10).map_err(map_db)?;
     let athlete_ids: Vec<u64> = from_json(&athlete_ids_json)?;
+    let model: String = row.get(11).map_err(map_db)?;
     Ok(Task {
         id,
         input: TaskInput {
@@ -2159,6 +2305,7 @@ fn parse_task_row(row: &Row<'_>) -> Result<Task, CoreError> {
             title,
             prompt,
             provider,
+            model,
             schedule,
             enabled: enabled != 0,
             athlete_ids,
@@ -2175,7 +2322,7 @@ fn fetch_task(conn: &Connection, id: &str) -> Result<Option<Task>, CoreError> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, project_id, title, prompt, provider, schedule, enabled,
-                        next_run_at, created_at, updated_at, athlete_ids
+                        next_run_at, created_at, updated_at, athlete_ids, model
                  FROM tasks WHERE id = ?1",
             )
             .map_err(map_db)?;

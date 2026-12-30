@@ -2,8 +2,8 @@
 
 const PROVIDERS = ["anthropic", "openai-codex"];
 const PROVIDER_INFO = {
-  anthropic: { label: "Claude Opus 5.5", signInLabel: "Claude", rowId: "anthropic" },
-  "openai-codex": { label: "GPT-6.2 Sol", signInLabel: "ChatGPT", rowId: "codex" }
+  anthropic: { signInLabel: "Claude", rowId: "anthropic" },
+  "openai-codex": { signInLabel: "ChatGPT", rowId: "codex" }
 };
 
 // Mirrors UPLOAD_WATERMARK in crates/openpeaks-core/src/trainingpeaks/mod.rs,
@@ -81,10 +81,19 @@ const state = {
     loaded: false,
     checkFailed: false,
     statuses: [],
+    options: [],
+    optionsSeq: 0,
     pending: null,
     cancelling: false,
-    selected: "anthropic",
-    error: null
+    selected: null,
+    error: null,
+    refreshing: {},
+    refreshErrors: {},
+    saving: {},
+    toggleErrors: {},
+    autoRefreshed: {},
+    reloadPending: false,
+    reloadRunning: false
   },
   athlete: {
     id: null,
@@ -2062,6 +2071,43 @@ function isSignedIn(provider) {
   );
 }
 
+function modelKey(provider, id) {
+  return `${provider}/${id}`;
+}
+
+function enabledModels() {
+  if (!state.models.loaded || state.models.checkFailed) return [];
+  return state.models.options.filter(
+    (option) => option && option.enabled && isSignedIn(option.provider)
+  );
+}
+
+function modelLabel(provider, id) {
+  const option = state.models.options.find(
+    (item) => item && item.provider === provider && item.id === id
+  );
+  return option && option.label ? option.label : id;
+}
+
+function modelOptionNodes(models) {
+  const nodes = [];
+  for (const provider of PROVIDERS) {
+    const group = models.filter((model) => model && model.provider === provider);
+    if (!group.length) continue;
+    const optgroup = h("optgroup", { label: PROVIDER_INFO[provider].signInLabel });
+    for (const model of group) {
+      optgroup.appendChild(
+        h("option", {
+          value: modelKey(provider, model.id),
+          text: model.label ? model.label : model.id
+        })
+      );
+    }
+    nodes.push(optgroup);
+  }
+  return nodes;
+}
+
 function athleteById(id) {
   return state.tp.athletes.find((athlete) => athlete && athlete.id === id) || null;
 }
@@ -2571,6 +2617,106 @@ function formatOrganization(organization, provider) {
   return text;
 }
 
+let pendingModelFocusId = null;
+
+function renderProviderModels(provider, info) {
+  const options = state.models.options.filter(
+    (option) => option && option.provider === provider
+  );
+  const labelCounts = new Map();
+  for (const option of options) {
+    const label = option.label ? String(option.label) : String(option.id);
+    labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+  }
+  const refreshing = Boolean(state.models.refreshing[provider]);
+  const block = h("div", { class: "account-models" });
+  const refreshBtn = h("button", {
+    type: "button",
+    class: "btn small",
+    id: `model-${info.rowId}-refresh`,
+    "aria-label": `Refresh ${info.signInLabel} models`,
+    text: "Refresh models"
+  });
+  refreshBtn.disabled = refreshing;
+  refreshBtn.addEventListener("click", () => {
+    void refreshProviderModels(provider);
+  });
+  block.appendChild(
+    h(
+      "div",
+      { class: "model-block-head" },
+      h("span", { class: "field-label", text: "Models" }),
+      refreshBtn
+    )
+  );
+  block.appendChild(
+    h("p", {
+      class: "muted model-refresh-status",
+      id: `model-${info.rowId}-refresh-status`,
+      role: "status",
+      text: refreshing ? "Checking for models…" : ""
+    })
+  );
+  block.appendChild(
+    h("p", {
+      class: "error model-block-error",
+      id: `model-${info.rowId}-refresh-error`,
+      role: "alert",
+      text: state.models.refreshErrors[provider] || ""
+    })
+  );
+  const group = h("fieldset", { class: "model-group" });
+  group.appendChild(h("legend", { class: "sr-only", text: `${info.signInLabel} models` }));
+  const list = h("div", { class: "model-options" });
+  for (const option of options) {
+    const key = modelKey(provider, option.id);
+    const saving = Object.prototype.hasOwnProperty.call(state.models.saving, key);
+    const checkboxId = `model-${info.rowId}-option-${option.id}`;
+    const checkbox = h("input", {
+      id: checkboxId,
+      type: "checkbox",
+      checked: saving ? Boolean(state.models.saving[key]) : Boolean(option.enabled),
+      disabled: saving
+    });
+    checkbox.addEventListener("change", () => {
+      void onModelToggle(provider, option.id, checkbox.checked);
+    });
+    const label = option.label ? String(option.label) : String(option.id);
+    const metaBits = [];
+    if (labelCounts.get(label) > 1) metaBits.push(option.id);
+    if (option.listed === false) {
+      metaBits.push(`No longer listed by ${info.signInLabel}`);
+    }
+    const textWrap = h("span", { class: "model-option-text" });
+    textWrap.appendChild(h("span", { text: label }));
+    if (metaBits.length) {
+      textWrap.appendChild(
+        h("span", { class: "model-option-meta", text: metaBits.join(" · ") })
+      );
+    }
+    list.appendChild(h("label", { class: "field-check model-option", for: checkboxId }, checkbox, textWrap));
+  }
+  group.appendChild(list);
+  block.appendChild(group);
+  const anyEnabled = options.some((option) => option && option.enabled);
+  block.appendChild(
+    h("p", {
+      class: "hint",
+      id: `model-${info.rowId}-models-hint`,
+      text: anyEnabled ? "" : `Turn on at least one model to use ${info.signInLabel}.`
+    })
+  );
+  block.appendChild(
+    h("p", {
+      class: "error model-block-error",
+      id: `model-${info.rowId}-models-error`,
+      role: "alert",
+      text: state.models.toggleErrors[provider] || ""
+    })
+  );
+  return block;
+}
+
 function renderModel() {
   const pending = state.models.pending;
   const cancelBtn = document.getElementById("model-cancel-sign-in");
@@ -2609,7 +2755,14 @@ function renderModel() {
 
   const accounts = document.getElementById("model-accounts");
   const active = document.activeElement;
-  const restoreFocusId = active && active.id && accounts.contains(active) ? active.id : null;
+  let restoreFocusId = null;
+  if (active && active.id && accounts.contains(active)) {
+    restoreFocusId = active.id;
+  } else if ((!active || active === document.body) && pendingModelFocusId) {
+    restoreFocusId = pendingModelFocusId;
+  } else {
+    pendingModelFocusId = null;
+  }
   const rows = [];
   for (const provider of PROVIDERS) {
     const info = PROVIDER_INFO[provider];
@@ -2662,55 +2815,199 @@ function renderModel() {
       });
       row.appendChild(signOutBtn);
     }
-    rows.push(row);
+    const entry = h("div", { class: "account-entry" });
+    entry.appendChild(row);
+    if (signedIn && loaded && !checkFailed) {
+      entry.appendChild(renderProviderModels(provider, info));
+    }
+    rows.push(entry);
   }
   accounts.replaceChildren(...rows);
   if (restoreFocusId) {
     const focused = document.getElementById(restoreFocusId);
-    if (focused) focused.focus();
+    if (focused && !focused.disabled) {
+      focused.focus();
+      pendingModelFocusId = null;
+    } else if (focused) {
+      pendingModelFocusId = restoreFocusId;
+    } else {
+      pendingModelFocusId = null;
+    }
   }
 
   const providerSelect = document.getElementById("build-provider");
   if (providerSelect) {
-    for (const provider of PROVIDERS) {
-      const info = PROVIDER_INFO[provider];
-      const option = providerSelect.querySelector(`option[value="${provider}"]`);
-      if (!option) continue;
-      const signedIn = !checkFailed && isSignedIn(provider);
-      option.disabled = !signedIn;
-      option.textContent = info.label;
+    const enabled = enabledModels();
+    let chosen = state.models.selected;
+    if (!chosen && enabled.length > 0) {
+      chosen = { provider: enabled[0].provider, id: enabled[0].id };
     }
-    providerSelect.value = state.models.selected;
+    const valid =
+      chosen &&
+      enabled.some((model) => model.provider === chosen.provider && model.id === chosen.id);
+    if (valid) {
+      providerSelect.replaceChildren(...modelOptionNodes(enabled));
+      providerSelect.value = modelKey(chosen.provider, chosen.id);
+    } else {
+      const placeholder = h("option", {
+        value: "",
+        text: "Choose a model",
+        disabled: true,
+        selected: true
+      });
+      providerSelect.replaceChildren(placeholder, ...modelOptionNodes(enabled));
+      providerSelect.value = "";
+    }
     providerSelect.disabled =
       Boolean(pending) ||
       state.models.cancelling ||
-      !loaded ||
+      !state.models.loaded ||
       checkFailed ||
+      enabled.length === 0 ||
       !PROVIDERS.some((provider) => isSignedIn(provider));
   }
   setText("model-error", state.models.error || "");
   renderPromptState();
 }
 
+function hasPendingModelSaves() {
+  return Object.keys(state.models.saving).length > 0;
+}
+
+function modelViewsChanged() {
+  renderModel();
+  updateUploadState();
+  notifyChatStatus();
+  if (window.OpenPeaksScheduled && typeof window.OpenPeaksScheduled.onStatusChanged === "function") {
+    window.OpenPeaksScheduled.onStatusChanged();
+  }
+}
+
+function maybeAutoRefreshModelsOnSettings() {
+  if (state.activeTab !== "settings") return;
+  if (!state.models.loaded || state.models.checkFailed) return;
+  for (const provider of PROVIDERS) {
+    if (!isSignedIn(provider)) continue;
+    if (state.models.autoRefreshed[provider]) continue;
+    state.models.autoRefreshed[provider] = true;
+    void refreshProviderModels(provider);
+  }
+}
+
+function requestModelReload() {
+  state.models.reloadPending = true;
+  if (!hasPendingModelSaves() && !state.models.reloadRunning) {
+    void flushModelReload();
+  }
+}
+
+async function flushModelReload() {
+  if (state.models.reloadRunning || hasPendingModelSaves()) return;
+  state.models.reloadPending = false;
+  state.models.reloadRunning = true;
+  const seq = state.models.optionsSeq;
+  try {
+    const list = await invokeCore("model_list", {});
+    if (state.models.optionsSeq === seq && !hasPendingModelSaves()) {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+      modelViewsChanged();
+    } else {
+      state.models.reloadPending = true;
+    }
+  } catch (error) {
+    // Keep the last known options when the re-read fails.
+  } finally {
+    state.models.reloadRunning = false;
+    if (state.models.reloadPending && !hasPendingModelSaves()) {
+      void flushModelReload();
+    }
+  }
+}
+
+async function refreshProviderModels(provider) {
+  if (state.models.refreshing[provider]) return;
+  state.models.refreshing[provider] = true;
+  delete state.models.refreshErrors[provider];
+  const seq = state.models.optionsSeq;
+  renderModel();
+  try {
+    const list = await invokeCore("model_refresh", { provider });
+    if (state.models.optionsSeq !== seq || hasPendingModelSaves()) {
+      requestModelReload();
+    } else {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+    }
+  } catch (error) {
+    state.models.refreshErrors[provider] =
+      `Couldn't refresh the model list. ${formatError(error)}`;
+  } finally {
+    delete state.models.refreshing[provider];
+    modelViewsChanged();
+    if (state.models.reloadPending && !hasPendingModelSaves() && !state.models.reloadRunning) {
+      void flushModelReload();
+    }
+  }
+}
+
+async function onModelToggle(provider, modelId, enabled) {
+  const key = modelKey(provider, modelId);
+  if (Object.prototype.hasOwnProperty.call(state.models.saving, key)) return;
+  state.models.saving[key] = Boolean(enabled);
+  delete state.models.toggleErrors[provider];
+  const seq = state.models.optionsSeq;
+  state.models.optionsSeq += 1;
+  renderModel();
+  try {
+    const list = await invokeCore("model_set_enabled", {
+      provider,
+      model: modelId,
+      enabled: Boolean(enabled)
+    });
+    if (state.models.optionsSeq !== seq + 1) {
+      requestModelReload();
+    } else {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+    }
+  } catch (error) {
+    state.models.toggleErrors[provider] = formatError(error);
+    if (state.models.optionsSeq !== seq + 1) {
+      requestModelReload();
+    }
+  } finally {
+    delete state.models.saving[key];
+    modelViewsChanged();
+    if (state.models.reloadPending && !hasPendingModelSaves() && !state.models.reloadRunning) {
+      void flushModelReload();
+    }
+  }
+}
+
 async function refreshModelStatus() {
   try {
-    const list = await invokeCore("model_status", {});
+    const [statusList, optionList] = await Promise.all([
+      invokeCore("model_status", {}),
+      invokeCore("model_list", {})
+    ]);
     state.models.loaded = true;
     state.models.checkFailed = false;
-    state.models.statuses = Array.isArray(list) ? list : [];
+    state.models.statuses = Array.isArray(statusList) ? statusList : [];
+    state.models.options = Array.isArray(optionList) ? optionList : [];
+    state.models.optionsSeq += 1;
     state.models.error = null;
-    if (!isSignedIn(state.models.selected)) {
-      const fallback = PROVIDERS.find((provider) => isSignedIn(provider));
-      if (fallback) state.models.selected = fallback;
-    }
+    state.models.refreshErrors = {};
+    state.models.toggleErrors = {};
   } catch (error) {
     state.models.loaded = true;
     state.models.checkFailed = true;
     state.models.error = formatError(error);
   }
-  renderModel();
-  updateUploadState();
-  notifyChatStatus();
+  modelViewsChanged();
+  if (state.models.loaded && !state.models.checkFailed) {
+    maybeAutoRefreshModelsOnSettings();
+  }
 }
 
 async function onModelRetry() {
@@ -2721,9 +3018,19 @@ async function onModelRetry() {
   renderModel();
   await refreshModelStatus();
   if (fromButton) {
-    const target = state.models.checkFailed
-      ? document.getElementById("model-retry")
-      : document.getElementById(`model-${PROVIDER_INFO[state.models.selected].rowId}-sign-in`);
+    let target = null;
+    if (state.models.checkFailed) {
+      target = document.getElementById("model-retry");
+    } else {
+      const selected = state.models.selected;
+      const provider =
+        selected && isSignedIn(selected.provider)
+          ? selected.provider
+          : PROVIDERS.find((item) => isSignedIn(item));
+      if (provider) {
+        target = document.getElementById(`model-${PROVIDER_INFO[provider].rowId}-sign-in`);
+      }
+    }
     if (target && !target.classList.contains("hidden")) target.focus();
   }
 }
@@ -2742,6 +3049,10 @@ async function onModelSignIn(provider) {
   try {
     await invokeCore("model_sign_in", { provider });
     await refreshModelStatus();
+    if (!state.models.checkFailed) {
+      state.models.autoRefreshed[provider] = true;
+      void refreshProviderModels(provider);
+    }
   } catch (error) {
     if (!isCancellationError(error)) {
       state.models.error = formatError(error);
@@ -2798,6 +3109,20 @@ async function onModelSignOut(provider) {
 
 /* ---------- Prompt / build ---------- */
 
+function effectiveBuildModel() {
+  if (state.models.selected) return state.models.selected;
+  const first = enabledModels()[0];
+  return first ? { provider: first.provider, id: first.id } : null;
+}
+
+function buildModelAvailable() {
+  const chosen = effectiveBuildModel();
+  if (!chosen) return false;
+  return enabledModels().some(
+    (model) => model.provider === chosen.provider && model.id === chosen.id
+  );
+}
+
 function canBuildDraft() {
   return (
     !(state.athlete.id !== null && state.athlete.loadingContext) &&
@@ -2810,7 +3135,7 @@ function canBuildDraft() {
     state.prompt.trim().length > 0 &&
     state.models.loaded &&
     !state.models.checkFailed &&
-    isSignedIn(state.models.selected)
+    buildModelAvailable()
   );
 }
 
@@ -2818,9 +3143,11 @@ function buildDisabledHint() {
   if (state.build.running) return "";
   if (!state.models.loaded) return "";
   if (state.models.checkFailed) return "Couldn't check model accounts — see Settings.";
-  if (!isSignedIn(state.models.selected)) {
+  if (!PROVIDERS.some((provider) => isSignedIn(provider))) {
     return "Sign in to a model account in Settings to build a workout.";
   }
+  if (enabledModels().length === 0) return "No models are turned on.";
+  if (!buildModelAvailable()) return "Choose a model.";
   if (state.speech.recording) return "Finish recording before building.";
   if (state.speech.transcribing) return "Wait for transcription to finish before building.";
   if (state.speech.busy) return "Wait for dictation to finish before building.";
@@ -2877,7 +3204,17 @@ function renderPromptState() {
       state.models.checkFailed ||
       Boolean(state.models.pending) ||
       state.models.cancelling ||
+      enabledModels().length === 0 ||
       !PROVIDERS.some((provider) => isSignedIn(provider));
+  }
+  const settingsBtn = document.getElementById("build-settings");
+  if (settingsBtn) {
+    const noModelsOn =
+      state.models.loaded &&
+      !state.models.checkFailed &&
+      PROVIDERS.some((provider) => isSignedIn(provider)) &&
+      enabledModels().length === 0;
+    settingsBtn.classList.toggle("hidden", !noModelsOn);
   }
   setButtonLabel(buildBtn, running ? "Building…" : "Build workout");
   setText("build-status", running ? "Building workout…" : "");
@@ -2889,9 +3226,12 @@ function renderPromptState() {
 
 async function onBuildDraft() {
   if (!canBuildDraft()) return;
+  const chosen = effectiveBuildModel();
+  if (!chosen) return;
   const startFocus = document.activeElement;
   const request = {
-    provider: state.models.selected,
+    provider: chosen.provider,
+    model: chosen.id,
     prompt: state.prompt,
     athleteZones: state.athlete.zones,
     athleteFtpWatts: state.athlete.ftpWatts
@@ -7331,6 +7671,9 @@ function switchTab(tab) {
       if (input && !input.value) input.focus();
     }
   }
+  if (changed && tab === "settings") {
+    maybeAutoRefreshModelsOnSettings();
+  }
 }
 
 /* ---------- Speech: Whisper model and dictation ---------- */
@@ -8418,16 +8761,18 @@ function bindStaticControls() {
   });
   document.getElementById("build-provider").addEventListener("change", (event) => {
     const value = event.target.value;
-    if (
-      PROVIDERS.includes(value) &&
-      state.models.loaded &&
-      !state.models.checkFailed &&
-      isSignedIn(value)
-    ) {
-      state.models.selected = value;
-      if (state.build.error) state.build.error = null;
-      renderPromptState();
-    }
+    const match = enabledModels().find(
+      (model) => modelKey(model.provider, model.id) === value
+    );
+    if (!match) return;
+    state.models.selected = { provider: match.provider, id: match.id };
+    if (state.build.error) state.build.error = null;
+    renderPromptState();
+  });
+  document.getElementById("build-settings").addEventListener("click", () => {
+    switchTab("settings");
+    const tab = document.getElementById("tab-settings");
+    if (tab) tab.focus();
   });
   document.getElementById("dictation-button").addEventListener("click", onDictationButtonClick);
   document.getElementById("dictation-cancel").addEventListener("click", onDictationCancel);

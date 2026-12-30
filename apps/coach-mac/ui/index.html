@@ -231,10 +231,7 @@
           <p id="prompt-hint" class="hint prompt-hint">If recovery is omitted, OpenPeaks adds one third of each work interval between efforts and flags it for review.</p>
           <p id="build-privacy" class="hint prompt-hint">Build workout sends your prompt and the selected athlete’s zones and FTP to the selected model provider. Dictation is transcribed on this Mac.</p>
           <div class="prompt-actions">
-            <select id="build-provider" aria-label="Provider for building drafts">
-              <option value="anthropic">Claude Opus 5.5</option>
-              <option value="openai-codex">GPT-6.2 Sol</option>
-            </select>
+            <select id="build-provider" aria-label="Model for building drafts"></select>
             <div class="prompt-build-actions">
               <button id="dictation-cancel" class="icon-btn hidden" type="button" aria-label="Cancel recording" title="Cancel recording"><span class="icon-slot" data-icon="close"></span></button>
               <span id="recording-indicator" class="recording-indicator hidden" role="status">Recording</span>
@@ -246,6 +243,7 @@
           </div>
           <p id="dictation-status" class="muted prompt-status" role="status"></p>
           <p id="build-hint" class="hint build-hint"></p>
+          <button id="build-settings" class="btn small link-btn hidden" type="button">Open Settings</button>
           <p id="build-status" class="sr-only" role="status"></p>
           <p id="build-error" class="error" role="alert"></p>
         </section>

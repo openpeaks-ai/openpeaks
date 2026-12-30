@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, LazyLock};
 
+use super::catalog::{self, CatalogModel};
 use super::chat::{ChatModel, ChatRequest, ChatTurn};
 use super::{AnthropicClient, CodexClient, DraftResult, ModelProvider, OAuthManager, WorkoutModel};
 use crate::error::{CoreError, ModelFailure};
@@ -25,6 +26,14 @@ impl ModelService {
     pub fn oauth(&self) -> &Arc<OAuthManager> {
         &self.oauth
     }
+
+    /// The models `provider` currently offers the signed-in account.
+    pub async fn list_models(
+        &self,
+        provider: ModelProvider,
+    ) -> Result<Vec<CatalogModel>, CoreError> {
+        catalog::fetch(&self.oauth, provider).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -47,11 +56,12 @@ impl WorkoutModel for ModelService {
     async fn complete_workout(
         &self,
         provider: ModelProvider,
+        model: &str,
         prompt: &str,
     ) -> Result<DraftResult, CoreError> {
         match provider {
-            ModelProvider::Anthropic => self.anthropic.complete(prompt).await,
-            ModelProvider::OpenAiCodex => self.codex.complete(prompt).await,
+            ModelProvider::Anthropic => self.anthropic.complete(model, prompt).await,
+            ModelProvider::OpenAiCodex => self.codex.complete(model, prompt).await,
         }
     }
 }

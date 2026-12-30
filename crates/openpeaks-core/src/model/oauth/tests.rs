@@ -513,7 +513,6 @@ async fn anthropic_sign_in_authorize_exchange_and_store() {
     assert_eq!(status.provider, ModelProvider::Anthropic);
     assert_eq!(status.email.as_deref(), Some("coach@example.com"));
     assert_eq!(status.organization.as_deref(), Some("Org One"));
-    assert_eq!(status.model_id, "claude-opus-5-5");
 
     let record = stored(&store, account_name(ModelProvider::Anthropic)).expect("stored record");
     assert_eq!(record.access_token.expose(), "anthropic-access");
@@ -830,7 +829,6 @@ async fn codex_sign_in_authorize_form_exchange_and_jwt_identity() {
     assert_eq!(status.provider, ModelProvider::OpenAiCodex);
     assert_eq!(status.organization.as_deref(), Some("plus"));
     assert_eq!(status.email.as_deref(), Some("coach@example.com"));
-    assert_eq!(status.model_id, "gpt-6.2-sol");
 
     let record = stored(&store, account_name(ModelProvider::OpenAiCodex)).expect("stored");
     assert_eq!(record.access_token.expose(), access_token);
@@ -1800,7 +1798,6 @@ async fn status_and_sign_out_are_per_provider_and_offline() {
     let manager = build_manager(&server, store.clone(), ephemeral_ports());
     let empty = manager.status(ModelProvider::Anthropic).expect("status");
     assert!(!empty.signed_in);
-    assert_eq!(empty.model_id, "claude-opus-5-5");
     assert_eq!(empty.email, None);
     assert_eq!(empty.organization, None);
     let error = manager
@@ -1829,7 +1826,6 @@ async fn status_and_sign_out_are_per_provider_and_offline() {
     assert_eq!(status.organization.as_deref(), Some("Team"));
     let codex_status = manager.status(ModelProvider::OpenAiCodex).expect("status");
     assert_eq!(codex_status.organization.as_deref(), Some("plus"));
-    assert_eq!(codex_status.model_id, "gpt-6.2-sol");
 
     manager
         .sign_out(ModelProvider::Anthropic)

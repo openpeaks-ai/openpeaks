@@ -306,8 +306,12 @@ fn plain_events(events: &[Value]) -> MockResponse {
     MockResponse::sse(&body)
 }
 
+const ANTHROPIC_MODEL: &str = "claude-opus-5-5";
+const CODEX_MODEL: &str = "gpt-6.2-sol";
+
 fn plain_request(system: &str, text: &str) -> ChatRequest {
     ChatRequest {
+        model: ANTHROPIC_MODEL.into(),
         system: system.to_owned(),
         messages: vec![ChatMessage {
             role: ChatRole::User,
@@ -342,6 +346,7 @@ fn opaque_reasoning() -> Value {
 
 fn transcript_request() -> ChatRequest {
     ChatRequest {
+        model: CODEX_MODEL.into(),
         system: "SYS".into(),
         messages: vec![
             ChatMessage {
@@ -363,10 +368,12 @@ fn transcript_request() -> ChatRequest {
                     },
                     ContentBlock::Opaque {
                         provider: ModelProvider::OpenAiCodex,
+                        model: CODEX_MODEL.into(),
                         value: opaque_reasoning(),
                     },
                     ContentBlock::Opaque {
                         provider: ModelProvider::Anthropic,
+                        model: ANTHROPIC_MODEL.into(),
                         value: json!({"type": "draft_only", "value": 1}),
                     },
                 ],
@@ -541,7 +548,10 @@ async fn codex_plain_text_stream_emits_increments_and_end_turn() {
         spawn_server(|_, _| codex_text_turn(&["Hola ", "mundo"], "Hola mundo")).await;
     let token = codex_jwt();
     let client = CodexClient::new(codex_oauth(&origin, &token));
-    let request = plain_request("SYS", "hello");
+    let request = ChatRequest {
+        model: CODEX_MODEL.into(),
+        ..plain_request("SYS", "hello")
+    };
     let pieces = Mutex::new(Vec::<String>::new());
     let turn = client
         .stream_chat(&request, &|piece| {
@@ -1034,7 +1044,10 @@ async fn codex_reasoning_item_round_trips_as_opaque_in_next_request() {
     })
     .await;
     let client = CodexClient::new(codex_oauth(&origin, &codex_jwt()));
-    let first_request = plain_request("SYS", "first");
+    let first_request = ChatRequest {
+        model: CODEX_MODEL.into(),
+        ..plain_request("SYS", "first")
+    };
     let first_turn = client
         .stream_chat(&first_request, &|_| {})
         .await
@@ -1045,6 +1058,7 @@ async fn codex_reasoning_item_round_trips_as_opaque_in_next_request() {
             blocks: vec![
                 ContentBlock::Opaque {
                     provider: ModelProvider::OpenAiCodex,
+                    model: CODEX_MODEL.into(),
                     value: opaque_reasoning(),
                 },
                 ContentBlock::Text {
@@ -1056,6 +1070,7 @@ async fn codex_reasoning_item_round_trips_as_opaque_in_next_request() {
     );
 
     let second_request = ChatRequest {
+        model: CODEX_MODEL.into(),
         system: "SYS".into(),
         messages: vec![
             ChatMessage {

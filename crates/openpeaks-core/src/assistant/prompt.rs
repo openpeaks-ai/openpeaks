@@ -13,6 +13,7 @@ pub(crate) async fn build(
     conversation: &Conversation,
     attached_athlete_ids: &[u64],
     provider: ModelProvider,
+    model: &str,
     scheduled: bool,
 ) -> String {
     let project = project_for(store, conversation);
@@ -33,9 +34,8 @@ pub(crate) async fn build(
     ));
 
     prompt.push_str(&format!(
-        "\nCurrent model provider: {} ({})\n",
-        provider.as_str(),
-        provider.model_id()
+        "\nCurrent model provider: {} ({model})\n",
+        provider.as_str()
     ));
 
     if scheduled {

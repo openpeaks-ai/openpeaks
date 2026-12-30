@@ -62,6 +62,7 @@ pub(crate) struct ToolContext<'a> {
     pub workouts: &'a dyn WorkoutModel,
     pub conversation: &'a Conversation,
     pub provider: ModelProvider,
+    pub model: &'a str,
     pub scheduled: bool,
     pub run_id: &'a str,
     pub emit: &'a Emit,
@@ -1615,7 +1616,8 @@ pub(crate) async fn execute(
                     .or_else(|| ctx.conversation.project_id.clone()),
                 title: args.title,
                 prompt: args.prompt,
-                provider: ctx.conversation.provider,
+                provider: ctx.provider,
+                model: ctx.model.to_owned(),
                 schedule: args.schedule,
                 enabled: args.enabled.unwrap_or(true),
                 athlete_ids: args.athlete_ids,
@@ -1648,10 +1650,10 @@ pub(crate) async fn execute(
                 prompt_with_athlete_data(&args.prompt, &context.zones, context.ftp_watts)
                     .map_err(|error| error.to_string())?;
             let workouts = ctx.workouts;
-            let provider = ctx.provider;
+            let (provider, model) = (ctx.provider, ctx.model);
             let result = until_cancel(ctx, async move {
                 workouts
-                    .complete_workout(provider, &enriched)
+                    .complete_workout(provider, model, &enriched)
                     .await
                     .map_err(|error| error.to_string())
             })

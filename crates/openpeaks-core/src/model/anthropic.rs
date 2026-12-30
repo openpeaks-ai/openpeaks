@@ -17,6 +17,7 @@ const ENDPOINT: &str = "anthropic-messages";
 const SYSTEM_IDENTITY: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 const TOOL_NAME: &str = "workout_draft";
 const TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const DRAFT_MAX_TOKENS: u64 = 16_000;
 
 pub struct AnthropicClient {
     oauth: Arc<OAuthManager>,
@@ -27,10 +28,10 @@ impl AnthropicClient {
         Self { oauth }
     }
 
-    pub async fn complete(&self, prompt: &str) -> Result<DraftResult, CoreError> {
+    pub async fn complete(&self, model: &str, prompt: &str) -> Result<DraftResult, CoreError> {
         let endpoints = self.oauth.endpoints();
         endpoints.check_origin(&endpoints.anthropic_messages)?;
-        let body = request_body(prompt);
+        let body = request_body(model, prompt);
         let body_bytes = serde_json::to_vec(&body).expect("JSON value encodes");
         let url = endpoints.anthropic_messages.clone();
 
@@ -110,11 +111,11 @@ impl AnthropicClient {
     }
 }
 
-fn request_body(prompt: &str) -> Value {
+fn request_body(model: &str, prompt: &str) -> Value {
     let schema = crate::workout::workout_draft_schema();
     json!({
-        "model": super::ANTHROPIC_MODEL_ID,
-        "max_tokens": 16000,
+        "model": model,
+        "max_tokens": DRAFT_MAX_TOKENS,
         "system": [
             { "type": "text", "text": SYSTEM_IDENTITY },
             { "type": "text", "text": super::generation_rules() },
@@ -176,7 +177,7 @@ fn chat_request_body(request: &ChatRequest) -> Value {
         }
     }
     let mut body = json!({
-        "model": super::ANTHROPIC_MODEL_ID,
+        "model": &request.model,
         "max_tokens": 8192,
         "stream": true,
         "system": [
@@ -212,19 +213,30 @@ async fn send_request(
     let request = client
         .post(url.clone())
         .timeout(TIMEOUT)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .body(body.to_vec());
+    identify(request, access)
+        .send()
+        .await
+        .map_err(request_error)
+}
+
+/// Adds the credential and client headers every Anthropic request carries.
+pub(super) fn identify(
+    request: reqwest::RequestBuilder,
+    access: &ProviderAccess,
+) -> reqwest::RequestBuilder {
+    request
         .header(
             "Authorization",
             format!("Bearer {}", access.access_token.expose()),
         )
         .header("anthropic-version", "2023-06-01")
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json")
         .header("User-Agent", "claude-cli/2.1.336 (external, cli)")
         .header("x-app", "cli")
         .header("anthropic-dangerous-direct-browser-access", "true")
         .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20")
-        .body(body.to_vec());
-    request.send().await.map_err(request_error)
 }
 
 fn request_error(err: reqwest::Error) -> CoreError {

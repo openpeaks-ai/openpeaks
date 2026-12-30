@@ -61,6 +61,7 @@ fn task_input(schedule: Schedule, enabled: bool) -> TaskInput {
         title: "Morning check-in".to_owned(),
         prompt: "Summarize training".to_owned(),
         provider: ModelProvider::Anthropic,
+        model: "claude-opus-5-5".into(),
         schedule,
         enabled,
         athlete_ids: Vec::new(),
@@ -146,6 +147,7 @@ fn all_blocks() -> Vec<ContentBlock> {
         },
         ContentBlock::Opaque {
             provider: ModelProvider::OpenAiCodex,
+            model: "gpt-6.2-sol".into(),
             value: json!({ "encrypted": "abc", "items": [true, null] }),
         },
     ]
@@ -205,7 +207,7 @@ fn open_reopen_and_migration_are_idempotent() {
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("user_version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let table_count: i64 = raw
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'approvals'",
@@ -874,6 +876,7 @@ fn task_crud_validation_next_run_and_listing() {
         title: "Zeta".to_owned(),
         prompt: "Prompt".to_owned(),
         provider: ModelProvider::OpenAiCodex,
+        model: "gpt-6.2-sol".into(),
         schedule: daily(9, 0),
         enabled: true,
         athlete_ids: vec![1000, 2000],
@@ -1550,6 +1553,7 @@ fn search_matches_fields_escapes_wildcards_and_orders_hits() {
                 title: "Weekly marathon review".to_owned(),
                 prompt: "Ask about marathon".to_owned(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule: daily(9, 0),
                 enabled: true,
                 athlete_ids: Vec::new(),
@@ -1942,6 +1946,7 @@ PRAGMA user_version = 1;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].id, "old-task");
     assert!(tasks[0].input.athlete_ids.is_empty());
+    assert_eq!(tasks[0].input.model, "claude-opus-5-5");
 
     let created = store
         .create_task(
@@ -1950,6 +1955,7 @@ PRAGMA user_version = 1;
                 title: "New task".to_owned(),
                 prompt: "Prompt".to_owned(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule: daily(9, 0),
                 enabled: true,
                 athlete_ids: vec![7, 8],
@@ -1990,9 +1996,223 @@ PRAGMA user_version = 1;
     let version: i64 = raw
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     drop(raw);
     std::fs::remove_dir_all(&root).ok();
+}
+
+fn catalog(id: &str, label: &str) -> openpeaks_core::model::CatalogModel {
+    openpeaks_core::model::CatalogModel {
+        id: id.to_owned(),
+        label: label.to_owned(),
+    }
+}
+
+#[test]
+fn models_start_with_the_two_seeded_models_and_choices_are_kept_across_refreshes() {
+    use openpeaks_core::store::ModelOption;
+
+    let store = Store::open_in_memory().expect("memory store");
+    let seeded = store.list_models().expect("seeded");
+    assert_eq!(
+        seeded,
+        vec![
+            ModelOption {
+                provider: ModelProvider::Anthropic,
+                id: "claude-opus-5-5".into(),
+                label: "Claude Opus 5.5".into(),
+                enabled: true,
+                listed: true,
+            },
+            ModelOption {
+                provider: ModelProvider::OpenAiCodex,
+                id: "gpt-6.2-sol".into(),
+                label: "GPT-6.2 Sol".into(),
+                enabled: true,
+                listed: true,
+            },
+        ]
+    );
+
+    // A refresh lists one new model and drops the seeded one; the new one
+    // starts off, and the seeded choice survives while it is still on.
+    store
+        .save_model_list(
+            ModelProvider::Anthropic,
+            &[
+                catalog("claude-opus-5-6", "Claude Opus 5.6"),
+                catalog("claude-haiku-5-5", "Claude Haiku 5.5"),
+            ],
+        )
+        .expect("save list");
+    let listed = store.list_models().expect("after refresh");
+    let anthropic: Vec<&ModelOption> = listed
+        .iter()
+        .filter(|model| model.provider == ModelProvider::Anthropic)
+        .collect();
+    assert_eq!(
+        anthropic
+            .iter()
+            .map(|model| (model.id.as_str(), model.enabled, model.listed))
+            .collect::<Vec<_>>(),
+        vec![
+            ("claude-opus-5-6", false, true),
+            ("claude-haiku-5-5", false, true),
+            ("claude-opus-5-5", true, false),
+        ]
+    );
+
+    // Turning the delisted model off removes it; turning on a listed one sticks.
+    store
+        .set_model_enabled(ModelProvider::Anthropic, "claude-opus-5-5", false)
+        .expect("turn off");
+    store
+        .set_model_enabled(ModelProvider::Anthropic, "claude-haiku-5-5", true)
+        .expect("turn on");
+    let listed = store.list_models().expect("after toggle");
+    let anthropic: Vec<&ModelOption> = listed
+        .iter()
+        .filter(|model| model.provider == ModelProvider::Anthropic)
+        .collect();
+    assert_eq!(
+        anthropic
+            .iter()
+            .map(|model| (model.id.as_str(), model.enabled))
+            .collect::<Vec<_>>(),
+        vec![("claude-opus-5-6", false), ("claude-haiku-5-5", true),]
+    );
+
+    // A refresh with the same IDs keeps both choices and updates labels.
+    store
+        .save_model_list(
+            ModelProvider::Anthropic,
+            &[
+                catalog("claude-opus-5-6", "Claude Opus 5.6 (new)"),
+                catalog("claude-haiku-5-5", "Claude Haiku 5.5"),
+            ],
+        )
+        .expect("re-save list");
+    let listed = store.list_models().expect("after re-save");
+    let haiku = listed
+        .iter()
+        .find(|model| model.id == "claude-haiku-5-5")
+        .expect("haiku kept");
+    assert!(haiku.enabled && haiku.listed);
+    let opus = listed
+        .iter()
+        .find(|model| model.id == "claude-opus-5-6")
+        .expect("opus listed");
+    assert!(!opus.enabled);
+    assert_eq!(opus.label, "Claude Opus 5.6 (new)");
+
+    // Same model id under the other provider is a separate row.
+    assert!(
+        store
+            .require_model_enabled(ModelProvider::OpenAiCodex, "gpt-6.2-sol")
+            .is_ok()
+    );
+    assert!(
+        store
+            .require_model_enabled(ModelProvider::OpenAiCodex, "claude-haiku-5-5")
+            .is_err()
+    );
+    assert!(
+        store
+            .require_model_enabled(ModelProvider::Anthropic, "claude-opus-5-6")
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .set_model_enabled(ModelProvider::Anthropic, "missing", true)
+            .unwrap_err(),
+        CoreError::NotFound("model".into())
+    );
+}
+
+#[test]
+fn v2_database_migrates_tasks_to_their_providers_model_and_ignores_a_new_provider() {
+    let root = std::env::temp_dir().join(format!(
+        "openpeaks-store-test-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let path = root.join("v2.db");
+    {
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let conn = rusqlite::Connection::open(&path).expect("v2 file");
+        let v1_schema =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/store/mod.rs"))
+                .expect("store source");
+        let start = v1_schema
+            .find("const SCHEMA_V1: &str = r#\"")
+            .expect("v1 marker")
+            + "const SCHEMA_V1: &str = r#\"".len();
+        let end = v1_schema[start..].find("\"#;").expect("v1 end") + start;
+        conn.execute_batch(&v1_schema[start..end])
+            .expect("v1 schema");
+        conn.execute_batch(
+            "ALTER TABLE tasks ADD COLUMN athlete_ids TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE messages ADD COLUMN athletes TEXT NOT NULL DEFAULT '[]';
+             PRAGMA user_version = 2;",
+        )
+        .expect("v2 schema");
+        conn.execute_batch(
+            "INSERT INTO tasks (id, project_id, title, prompt, provider, schedule, enabled,
+                                next_run_at, created_at, updated_at)
+             VALUES
+               ('a', NULL, 'A', 'P', 'anthropic',
+                '{\"recurrence\":{\"type\":\"daily\"},\"time\":\"09:00\",\"time_zone\":\"UTC\"}',
+                1, NULL, 1000, 1000),
+               ('b', NULL, 'B', 'P', 'openai-codex',
+                '{\"recurrence\":{\"type\":\"daily\"},\"time\":\"09:00\",\"time_zone\":\"UTC\"}',
+                1, NULL, 1000, 1000);",
+        )
+        .expect("seed v2 tasks");
+    }
+
+    let store = Store::open(&path).expect("open v2 and migrate");
+    let model_of = |id: &str| store.get_task(id).expect("task").input.model;
+    assert_eq!(model_of("a"), "claude-opus-5-5");
+    assert_eq!(model_of("b"), "gpt-6.2-sol");
+    assert!(
+        store
+            .require_model_enabled(ModelProvider::Anthropic, "claude-opus-5-5")
+            .is_ok()
+    );
+    assert!(
+        store
+            .require_model_enabled(ModelProvider::OpenAiCodex, "gpt-6.2-sol")
+            .is_ok()
+    );
+    drop(store);
+
+    let raw = rusqlite::Connection::open(&path).expect("raw reopen");
+    let version: i64 = raw
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 3);
+    drop(raw);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn task_model_round_trips_through_save() {
+    let store = Store::open_in_memory().expect("memory store");
+    let mut input = task_input(daily(9, 0), true);
+    input.provider = ModelProvider::OpenAiCodex;
+    input.model = "gpt-6.2-mini".into();
+    let task = store
+        .create_task(&input, at("2026-01-01T00:00:00Z"))
+        .expect("create");
+    assert_eq!(
+        store.get_task(&task.id).expect("get").input.model,
+        "gpt-6.2-mini"
+    );
+    input.model = "gpt-6.2-sol".into();
+    let updated = store
+        .update_task(&task.id, &input, at("2026-01-02T00:00:00Z"))
+        .expect("update");
+    assert_eq!(updated.input.model, "gpt-6.2-sol");
 }
 
 #[test]
@@ -2055,6 +2275,7 @@ fn search_matches_artifact_kind_metrics_schedule_words_and_strips_markdown() {
                 title: "Morning check".to_owned(),
                 prompt: "Summarize".to_owned(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule: daily(9, 0),
                 enabled: true,
                 athlete_ids: Vec::new(),
@@ -2069,6 +2290,7 @@ fn search_matches_artifact_kind_metrics_schedule_words_and_strips_markdown() {
                 title: "Review".to_owned(),
                 prompt: "Check the week".to_owned(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule: schedule(
                     Recurrence::Weekly {
                         days: vec![chrono::Weekday::Mon, chrono::Weekday::Wed],

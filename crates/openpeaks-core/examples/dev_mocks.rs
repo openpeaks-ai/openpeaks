@@ -930,6 +930,58 @@ async fn handle_model(req: Request) -> Vec<u8> {
         if req.path == "/anthropic/api/claude_cli/bootstrap" {
             return json_response(200, &json!({}));
         }
+        if req.path == "/anthropic/v1/models" {
+            return json_response(
+                200,
+                &json!({
+                    "data": [
+                        {
+                            "type": "model",
+                            "id": "claude-opus-5-5",
+                            "display_name": "Claude Opus 5.5",
+                            "max_tokens": 64000
+                        },
+                        {
+                            "type": "model",
+                            "id": "claude-sonnet-5-5",
+                            "display_name": "Claude Sonnet 5.5",
+                            "max_tokens": 64000
+                        }
+                    ],
+                    "has_more": false
+                }),
+            );
+        }
+        if req.path == "/codex/backend-api/codex/models" {
+            return json_response(
+                200,
+                &json!({
+                    "models": [
+                        {
+                            "slug": "gpt-6.2-sol",
+                            "display_name": "GPT-6.2 Sol",
+                            "visibility": "list",
+                            "priority": 1,
+                            "supported_in_api": true
+                        },
+                        {
+                            "slug": "gpt-6.2-mini",
+                            "display_name": "GPT-6.2 Mini",
+                            "visibility": "list",
+                            "priority": 2,
+                            "supported_in_api": true
+                        },
+                        {
+                            "slug": "gpt-internal",
+                            "display_name": "GPT Internal",
+                            "visibility": "hide",
+                            "priority": 0,
+                            "supported_in_api": true
+                        }
+                    ]
+                }),
+            );
+        }
         return json_response(404, &json!({"error": "not_found"}));
     }
 

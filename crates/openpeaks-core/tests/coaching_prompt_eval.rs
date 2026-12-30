@@ -425,7 +425,11 @@ async fn live_provider_eval() {
             fixture.athlete_ftp_watts,
         )
         .expect("fixture athlete data serializes");
-        match service.complete_workout(provider, &prompt).await {
+        let model = match provider {
+            ModelProvider::Anthropic => "claude-opus-5-5",
+            ModelProvider::OpenAiCodex => "gpt-6.2-sol",
+        };
+        match service.complete_workout(provider, model, &prompt).await {
             Ok(result) => {
                 let mismatches =
                     row_evaluation_mismatches(fixture, &result.draft, &result.analysis);

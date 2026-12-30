@@ -708,6 +708,7 @@ impl WorkoutModel for FakeWorkoutModel {
     async fn complete_workout(
         &self,
         _provider: ModelProvider,
+        _model: &str,
         prompt: &str,
     ) -> Result<DraftResult, CoreError> {
         self.prompts.lock().unwrap().push(prompt.to_string());
@@ -873,6 +874,7 @@ fn send_request(
         conversation_id,
         project_id,
         provider: ModelProvider::Anthropic,
+        model: "claude-opus-5-5".into(),
         text: text.to_string(),
         athlete_ids: Vec::new(),
         source: RunSource::Chat,
@@ -1930,6 +1932,7 @@ async fn scheduled_run_creates_unread_linked_conversation() {
                 title: "Morning summary".into(),
                 prompt: "Summarize yesterday".into(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule,
                 enabled: true,
                 athlete_ids: vec![1000],
@@ -2671,6 +2674,141 @@ async fn cancel_before_any_output_persists_stopped_message_and_clears_running_id
 }
 
 #[tokio::test]
+async fn chat_and_scheduled_runs_send_the_selected_model() {
+    let harness = Harness::new().await;
+    harness.model.push_text("Answer.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(None, None, "hello");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    assert_eq!(harness.model.requests()[0].model, "gpt-6.2-mini");
+
+    let schedule = Schedule {
+        recurrence: Recurrence::Daily,
+        time: NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+        time_zone: "UTC".parse().unwrap(),
+    };
+    let task = harness
+        .store
+        .create_task(
+            &TaskInput {
+                project_id: None,
+                title: "Morning summary".into(),
+                prompt: "Summarize yesterday".into(),
+                provider: ModelProvider::Anthropic,
+                model: "claude-haiku-5-5".into(),
+                schedule,
+                enabled: true,
+                athlete_ids: Vec::new(),
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    let run = harness
+        .store
+        .start_task_run_now(&task.id, Utc::now())
+        .unwrap();
+    harness.model.push_text("Summary ready.");
+    let (emit, mut rx) = sink();
+    harness.engine.run_scheduled(task, run, emit);
+    collect_done(&mut rx).await;
+    assert_eq!(harness.model.requests()[1].model, "claude-haiku-5-5");
+}
+
+#[tokio::test]
+async fn create_task_tool_uses_the_running_model() {
+    let harness = Harness::new().await;
+    harness.model.push_tool_call(
+        "task_1",
+        "create_task",
+        json!({
+            "title": "Daily check",
+            "prompt": "Summarize training",
+            "schedule": {
+                "recurrence": {"type": "daily"},
+                "time": "08:00",
+                "time_zone": "UTC"
+            }
+        }),
+    );
+    harness.model.push_text("Task created.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(None, None, "Make a daily task");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    let (_events, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+    let tasks = harness.store.list_tasks().unwrap();
+    assert_eq!(tasks[0].input.provider, ModelProvider::OpenAiCodex);
+    assert_eq!(tasks[0].input.model, "gpt-6.2-mini");
+}
+
+#[tokio::test]
+async fn model_switch_drops_reasoning_from_the_previous_model() {
+    let harness = Harness::new().await;
+    let conversation = harness
+        .store
+        .create_conversation(None, None, ModelProvider::OpenAiCodex, "Chat")
+        .unwrap();
+    harness
+        .store
+        .append_message(
+            &conversation.id,
+            ChatRole::Assistant,
+            &[
+                ContentBlock::Opaque {
+                    provider: ModelProvider::OpenAiCodex,
+                    model: "gpt-6.2-sol".into(),
+                    value: json!({"type": "reasoning", "id": "rs_old"}),
+                },
+                ContentBlock::Text {
+                    text: "Earlier".into(),
+                },
+            ],
+        )
+        .unwrap();
+    harness.model.push_text("Next.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(Some(conversation.id.clone()), None, "again");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    let sent = &harness.model.requests()[0];
+    let blocks: Vec<&ContentBlock> = sent
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .collect();
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Opaque { .. })),
+        "reasoning from another model must not be sent"
+    );
+
+    harness.model.push_text("Same model.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(Some(conversation.id.clone()), None, "once more");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-sol".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    let sent = &harness.model.requests()[1];
+    assert!(
+        sent.messages
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .any(|block| matches!(block, ContentBlock::Opaque { .. })),
+        "reasoning returns to the model that wrote it"
+    );
+}
+
+#[tokio::test]
 async fn create_task_tool_persists_athlete_ids() {
     let harness = Harness::new().await;
     let project = harness.project();
@@ -2730,6 +2868,7 @@ async fn second_send_during_roster_fetch_conflicts_without_extra_message() {
         conversation_id: Some(conversation_id),
         project_id: None,
         provider: ModelProvider::Anthropic,
+        model: "claude-opus-5-5".into(),
         text: text.to_string(),
         athlete_ids: vec![1000],
         source: RunSource::Chat,

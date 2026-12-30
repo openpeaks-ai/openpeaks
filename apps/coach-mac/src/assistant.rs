@@ -201,6 +201,7 @@ pub(crate) async fn chat_send(
     conversation_id: Option<String>,
     project_id: Option<String>,
     provider: ModelProvider,
+    model: String,
     text: String,
     athlete_ids: Vec<u64>,
     state: State<'_, AppState>,
@@ -209,6 +210,7 @@ pub(crate) async fn chat_send(
     if text.is_empty() {
         return Err(CoreError::Config("message cannot be empty".to_owned()));
     }
+    state.store.require_model_enabled(provider, &model)?;
     let engine = state.engine.clone();
     engine
         .send(
@@ -216,6 +218,7 @@ pub(crate) async fn chat_send(
                 conversation_id,
                 project_id,
                 provider,
+                model,
                 text: text.to_owned(),
                 athlete_ids,
                 source: RunSource::Chat,
@@ -332,6 +335,17 @@ pub(crate) async fn task_save(
     state: State<'_, AppState>,
 ) -> Result<Task, CoreError> {
     let now = Utc::now();
+    let saved = match &id {
+        Some(id) => Some(state.store.get_task(id)?.input),
+        None => None,
+    };
+    let keeps_saved_model =
+        saved.is_some_and(|saved| saved.provider == input.provider && saved.model == input.model);
+    if !keeps_saved_model {
+        state
+            .store
+            .require_model_enabled(input.provider, &input.model)?;
+    }
     match id {
         Some(id) => state.store.update_task(&id, &input, now),
         None => state.store.create_task(&input, now),
