@@ -2,8 +2,8 @@
 //!
 //! A query names a source (`workouts`, `peaks`, `zones`, `laps`, `samples`),
 //! a scope (athletes, date range, disciplines, optional workout ids) and a
-//! pipeline of steps (filter, derive, aggregate, rolling, histogram, fit, sort,
-//! limit). Every number is computed here from fetched records; the model never
+//! pipeline of steps (filter, derive, aggregate, rolling, histogram, fit,
+//! frc_balance, sort, limit). Every number is computed here from fetched records; the model never
 //! supplies values and never runs code.
 
 use chrono::NaiveDate;
@@ -343,6 +343,15 @@ pub enum Step {
         column: String,
         window: u32,
         func: AggFunc,
+        output: String,
+    },
+    /// Differential W' balance from power and time samples: depletes above CP and
+    /// recovers exponentially at or below CP. `output` is in kJ.
+    FrcBalance {
+        power: String,
+        time: String,
+        cp_w: f64,
+        frc_kj: f64,
         output: String,
     },
     /// Replaces the table with bins of `column`: bin start and count.

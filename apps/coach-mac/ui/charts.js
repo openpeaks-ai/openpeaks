@@ -43,6 +43,12 @@
     sessions: "Sessions",
     percent: "Percent (%)",
   };
+  // Short names for the axes of a plot that mixes units.
+  var AXIS_TITLES = { seconds: "Duration", meters: "Distance", percent: "Percent" };
+  var PLOT_LEFT = 68;
+  var PLOT_RIGHT = 14;
+  var MAX_SHARED_AXES = 4;
+  var MIN_SHARED_WIDTH = 160;
   var SERIES_COLOR_COUNT = 6;
   var SERIES_DASH_COUNT = 4;
   var DISCIPLINE_LABELS = {
@@ -715,9 +721,9 @@
     var opts = options || {};
     var H = opts.height || 240;
     var margin = {
-      left: 68,
-      right: 14,
-      top: 14,
+      left: PLOT_LEFT,
+      right: opts.right !== undefined ? opts.right : PLOT_RIGHT,
+      top: opts.top !== undefined ? opts.top : 14,
       bottom: opts.bottom !== undefined ? opts.bottom : 30,
     };
     var node = svg("svg", {
@@ -823,45 +829,180 @@
     return -1;
   }
 
-  function drawYAxis(group, plot, domain, unit) {
-    domain.ticks.forEach(function (tick) {
-      var y = round2(yPos(plot, domain, tick));
+  function axisTitleFor(unit) {
+    if (!unit) return "Value";
+    if (unitKind(unit) === "duration") return "Duration";
+    return AXIS_TITLES[unit] || unitLabel(unit);
+  }
+
+  // One y axis: the series of one unit and the domain they share.
+  function metricAxis(series, unit, domain) {
+    return {
+      series: series,
+      unit: unit,
+      domain: domain,
+      title: axisTitleFor(unit),
+      panelLabel: unitLabel(unit),
+      ticks: domain.ticks.map(function (tick) {
+        return { value: tick, label: fmtValue(tick, unit) };
+      }),
+      y: function (plot, value) {
+        return yPos(plot, domain, value);
+      },
+      baseline: function (plot) {
+        return zeroBaseline(plot, domain);
+      },
+    };
+  }
+
+  function rightAxisWidth(axis) {
+    var longest = axis.title.length;
+    axis.ticks.forEach(function (tick) {
+      longest = Math.max(longest, tick.label.length);
+    });
+    return Math.ceil(longest * 6.8) + 14;
+  }
+
+  // Puts every axis on one plot: the first on the left, the others stacked
+  // outward on the right. Falls back to one plot per axis when the axes would
+  // leave too little room for the data.
+  function planPlots(axes, W) {
+    var right = 0;
+    axes.forEach(function (axis, index) {
+      if (index === 0) return;
+      axis.rightOffset = right;
+      right += rightAxisWidth(axis);
+    });
+    var fits =
+      axes.length <= 2 ||
+      (axes.length <= MAX_SHARED_AXES && W - PLOT_LEFT - right >= MIN_SHARED_WIDTH);
+    if (axes.length > 1 && fits) return [{ axes: axes, right: right }];
+    return axes.map(function (axis) {
+      axis.rightOffset = undefined;
+      return { axes: [axis], right: PLOT_RIGHT };
+    });
+  }
+
+  // Bars on different axes must grow from the same line, so every domain gets
+  // the same share below zero.
+  function alignZero(domains) {
+    var below = 0;
+    var anyPositive = false;
+    domains.forEach(function (domain) {
+      below = Math.max(below, -domain.min / (domain.max - domain.min));
+      if (domain.max > 0) anyPositive = true;
+    });
+    if (!(below > 0)) return;
+    if (below >= 1) {
+      if (!anyPositive) return;
+      below = 0.5;
+    }
+    domains.forEach(function (domain) {
+      if (-domain.min / (domain.max - domain.min) < below) {
+        domain.min = (-below / (1 - below)) * domain.max;
+      } else {
+        domain.max = (-domain.min * (1 - below)) / below;
+      }
+    });
+  }
+
+  function drawValueAxis(group, plot, axis, shared) {
+    var onRight = axis.rightOffset !== undefined;
+    var axisX = onRight ? plot.left + plot.w + axis.rightOffset : plot.left;
+    axis.ticks.forEach(function (tick) {
+      var y = round2(axis.y(plot, tick.value));
+      if (y < plot.top - 0.5 || y > plot.top + plot.h + 0.5) return;
+      if (!onRight) {
+        group.appendChild(
+          svg("line", {
+            x1: plot.left,
+            y1: y,
+            x2: plot.left + plot.w,
+            y2: y,
+            class: "chart-grid-line",
+          })
+        );
+      }
+      var label = svg("text", {
+        x: onRight ? axisX + 8 : axisX - 8,
+        y: round2(y + 4),
+        "text-anchor": onRight ? "start" : "end",
+        class: "chart-axis-text",
+      });
+      label.textContent = tick.label;
+      group.appendChild(label);
+    });
+    if (!onRight) {
       group.appendChild(
         svg("line", {
           x1: plot.left,
-          y1: y,
+          y1: plot.top + plot.h,
           x2: plot.left + plot.w,
-          y2: y,
-          class: "chart-grid-line",
+          y2: plot.top + plot.h,
+          class: "chart-axis-line",
         })
       );
-      var label = svg("text", {
-        x: plot.left - 8,
-        y: round2(y + 4),
-        "text-anchor": "end",
-        class: "chart-axis-text",
-      });
-      label.textContent = fmtValue(tick, unit);
-      group.appendChild(label);
-    });
+    }
     group.appendChild(
       svg("line", {
-        x1: plot.left,
+        x1: axisX,
         y1: plot.top,
-        x2: plot.left,
+        x2: axisX,
         y2: plot.top + plot.h,
-        class: "chart-axis-line",
+        class:
+          "chart-axis-line" +
+          (shared && axis.series.length === 1
+            ? " chart-axis-series " + axis.series[0].colorClass
+            : ""),
       })
     );
-    group.appendChild(
-      svg("line", {
-        x1: plot.left,
-        y1: plot.top + plot.h,
-        x2: plot.left + plot.w,
-        y2: plot.top + plot.h,
-        class: "chart-axis-line",
-      })
-    );
+    if (shared) {
+      var title = svg("text", {
+        x: onRight ? axisX + 8 : 0,
+        y: 12,
+        "text-anchor": "start",
+        class: "chart-axis-text chart-axis-title",
+      });
+      title.textContent = axis.title;
+      group.appendChild(title);
+    }
+  }
+
+  // Adds the panel, SVG layers and y axes of one planned plot.
+  function openPlot(host, W, plots, index, title) {
+    var axisList = plots[index].axes;
+    var shared = axisList.length > 1;
+    var paneled = plots.length > 1;
+    var subplot = make("div", "chart-subplot");
+    if (paneled) {
+      subplot.appendChild(make("div", "chart-unit-label", axisList[0].panelLabel));
+    }
+    var wrapper = make("div", "chart-plot");
+    subplot.appendChild(wrapper);
+    host.appendChild(subplot);
+    var plot = createPlot(W, {
+      bottom: index === plots.length - 1 ? 30 : 14,
+      top: shared ? 28 : 14,
+      right: plots[index].right,
+      label: title + (paneled ? " — " + axisList[0].panelLabel : ""),
+    });
+    var axes = svg("g", { class: "chart-axes" });
+    var marks = svg("g", { class: "chart-marks" });
+    var overlay = svg("g", { class: "chart-overlay" });
+    plot.svg.appendChild(axes);
+    plot.svg.appendChild(marks);
+    plot.svg.appendChild(overlay);
+    axisList.forEach(function (axis) {
+      drawValueAxis(axes, plot, axis, shared);
+    });
+    wrapper.appendChild(plot.svg);
+    return { wrapper: wrapper, plot: plot, axes: axes, marks: marks, overlay: overlay };
+  }
+
+  function plotSeriesOf(axes) {
+    return axes.reduce(function (all, axis) {
+      return all.concat(axis.series);
+    }, []);
   }
 
   function xAnchor(x, plot, pad) {
@@ -1118,7 +1259,9 @@
     var hasCompleted = groupSeries.some(function (item) {
       return item.nature === "completed";
     });
-    var mixedPlannedCompleted = hasPlanned && hasCompleted;
+    // The outline style only tells planned from completed within one unit.
+    var mixedPlannedCompleted =
+      hasPlanned && hasCompleted && groupByUnit(groupSeries).length === 1;
     groupSeries.forEach(function (item) {
       if (!multi) {
         item.plotLabel = item.label;
@@ -1408,39 +1551,15 @@
       return { legend: null, notes: ctx.notes, dataWrap: null, summary: title + ". No data." };
     }
     prepareSeriesStyles(series);
-    var groups = groupByUnit(series);
-    groups.forEach(function (group) {
-      preparePlotLabels(group.series);
-      resolvePlotCollisions(group.series);
-    });
     var tableGroups = groupByMetric(series);
     var host = make("div", "chart-plots");
     fig.appendChild(host);
     var handles = [];
     var n = dates.length;
+    var W = measureWidth(host, fig, 320);
 
-    groups.forEach(function (group, gi) {
-      var isLast = gi === groups.length - 1;
-      var subplot = make("div", "chart-subplot");
-      if (groups.length > 1) {
-        subplot.appendChild(make("div", "chart-unit-label", unitLabel(group.unit)));
-      }
-      var wrapper = make("div", "chart-plot");
-      subplot.appendChild(wrapper);
-      host.appendChild(subplot);
-
-      var W = measureWidth(host, fig, 320);
-      var plot = createPlot(W, {
-        bottom: isLast ? 30 : 14,
-        label: title + (groups.length > 1 ? " — " + unitLabel(group.unit) : ""),
-      });
-      var axes = svg("g", { class: "chart-axes" });
-      var marks = svg("g", { class: "chart-marks" });
-      var overlay = svg("g", { class: "chart-overlay" });
-      plot.svg.appendChild(axes);
-      plot.svg.appendChild(marks);
-      plot.svg.appendChild(overlay);
-
+    var valueAxes = [];
+    groupByUnit(series).forEach(function (group) {
       var min = Infinity;
       var max = -Infinity;
       var hasZero = false;
@@ -1456,8 +1575,24 @@
       });
       if (!isFinite(min) || !isFinite(max)) return;
       var includeZero = view === "area" || hasZero;
-      var domain = niceDomain(min, max, includeZero, group.unit);
-      drawYAxis(axes, plot, domain, group.unit);
+      valueAxes.push(
+        metricAxis(group.series, group.unit, niceDomain(min, max, includeZero, group.unit))
+      );
+    });
+    var plots = planPlots(valueAxes, W);
+    if (plots.length > 1) {
+      ctx.notes.push("Series with different units are shown in separate panels.");
+    }
+
+    plots.forEach(function (planned, pi) {
+      var isLast = pi === plots.length - 1;
+      var plotSeries = plotSeriesOf(planned.axes);
+      preparePlotLabels(plotSeries);
+      resolvePlotCollisions(plotSeries);
+      var panel = openPlot(host, W, plots, pi, title);
+      var plot = panel.plot;
+      var axes = panel.axes;
+      var marks = panel.marks;
 
       var xs = dates.map(function (date, index) {
         return lineX(plot, index, n);
@@ -1465,7 +1600,7 @@
       var tickIdx = xTickIndices(
         n,
         xTickLimit(plot.w, bucket),
-        currentBucketIndex(dates, bucket, group.series)
+        currentBucketIndex(dates, bucket, plotSeries)
       );
       if (isLast) {
         drawXAxis(
@@ -1476,11 +1611,13 @@
           })
         );
       }
-      var baselineY = zeroBaseline(plot, domain);
+      var missingY = planned.axes[0].baseline(plot);
       var missingByDate = {};
       var showDots = n <= 31;
 
-      group.series.forEach(function (item) {
+      function drawSeries(axis, item) {
+        var domain = axis.domain;
+        var baselineY = axis.baseline(plot);
         var g = svg("g", { class: "chart-series " + item.colorClass + (item.dashClass || "") });
         var valid = [];
         dates.forEach(function (date, idx) {
@@ -1561,6 +1698,11 @@
           }
         });
         marks.appendChild(g);
+      }
+      planned.axes.forEach(function (axis) {
+        axis.series.forEach(function (item) {
+          drawSeries(axis, item);
+        });
       });
 
       Object.keys(missingByDate).forEach(function (key) {
@@ -1568,7 +1710,7 @@
         var info = missingByDate[idx];
         var mark = svg("text", {
           x: round2(xs[idx]),
-          y: round2(baselineY + 4),
+          y: round2(missingY + 4),
           "text-anchor": "middle",
           class: "chart-missing-mark",
           "aria-label": "no data",
@@ -1578,31 +1720,32 @@
         marks.appendChild(mark);
       });
 
-      wrapper.appendChild(plot.svg);
       handles.push(
         createHoverHandle({
-          wrapper: wrapper,
-          overlay: overlay,
+          wrapper: panel.wrapper,
+          overlay: panel.overlay,
           plot: plot,
           W: W,
           H: plot.H,
           dates: dates,
           bucket: bucket,
-          series: group.series,
+          series: plotSeries,
           mode: "line",
           xFor: function (index) {
             return xs[index];
           },
           yFor: function (index) {
             var best = null;
-            group.series.forEach(function (item) {
-              var point = item.map[dates[index]];
-              if (point && isNum(point.value)) {
-                var y = yPos(plot, domain, point.value);
-                if (best === null || y < best) best = y;
-              }
+            planned.axes.forEach(function (axis) {
+              axis.series.forEach(function (item) {
+                var point = item.map[dates[index]];
+                if (point && isNum(point.value)) {
+                  var y = axis.y(plot, point.value);
+                  if (best === null || y < best) best = y;
+                }
+              });
             });
-            return best === null ? baselineY : best;
+            return best === null ? missingY : best;
           },
         })
       );
@@ -1634,29 +1777,22 @@
       return { legend: null, notes: notes, dataWrap: null, summary: title + ". No data." };
     }
     prepareSeriesStyles(series);
-    var groups = groupByUnit(series);
-    groups.forEach(function (group) {
-      preparePlotLabels(group.series);
-      resolvePlotCollisions(group.series);
-    });
     var tableGroups = groupByMetric(series);
-    if (groups.length > 1) {
-      notes.push("Series with different units are shown in separate panels.");
-    }
     var host = make("div", "chart-plots");
     fig.appendChild(host);
     var handles = [];
     var n = dates.length;
+    var W = measureWidth(host, fig, 320);
     var sideBySideNoted = false;
     var anyStacked = false;
 
-    groups.forEach(function (group, gi) {
-      var isLast = gi === groups.length - 1;
+    var valueAxes = [];
+    groupByUnit(series).forEach(function (group) {
       var clusters = clusterBarSeries(group.series);
-      var plotSeries = [];
+      var axisSeries = [];
       clusters.forEach(function (cluster) {
         cluster.items.forEach(function (item) {
-          plotSeries.push(item);
+          axisSeries.push(item);
         });
       });
       var hasNonAdditive = group.series.some(function (item) {
@@ -1674,26 +1810,6 @@
         sideBySideNoted = true;
       }
 
-      var subplot = make("div", "chart-subplot");
-      if (groups.length > 1) {
-        subplot.appendChild(make("div", "chart-unit-label", unitLabel(group.unit)));
-      }
-      var wrapper = make("div", "chart-plot");
-      subplot.appendChild(wrapper);
-      host.appendChild(subplot);
-
-      var W = measureWidth(host, fig, 320);
-      var plot = createPlot(W, {
-        bottom: isLast ? 30 : 14,
-        label: title + (groups.length > 1 ? " — " + unitLabel(group.unit) : ""),
-      });
-      var axes = svg("g", { class: "chart-axes" });
-      var marks = svg("g", { class: "chart-marks" });
-      var overlay = svg("g", { class: "chart-overlay" });
-      plot.svg.appendChild(axes);
-      plot.svg.appendChild(marks);
-      plot.svg.appendChild(overlay);
-
       var min = Infinity;
       var max = -Infinity;
       var hasAny = false;
@@ -1701,7 +1817,7 @@
         dates.forEach(function (date) {
           var pos = 0;
           var neg = 0;
-          plotSeries.forEach(function (item) {
+          axisSeries.forEach(function (item) {
             var point = item.map[date];
             if (point && isNum(point.value)) {
               hasAny = true;
@@ -1713,7 +1829,7 @@
           if (neg < min) min = neg;
         });
       } else {
-        plotSeries.forEach(function (item) {
+        axisSeries.forEach(function (item) {
           dates.forEach(function (date) {
             var point = item.map[date];
             if (point && isNum(point.value)) {
@@ -1726,13 +1842,37 @@
       }
       if (!hasAny) return;
 
-      var domain = niceDomain(min, max, true, group.unit);
-      drawYAxis(axes, plot, domain, group.unit);
+      var axis = metricAxis(axisSeries, group.unit, niceDomain(min, max, true, group.unit));
+      axis.stacked = stacked;
+      axis.clusters = clusters;
+      valueAxes.push(axis);
+    });
+    var plots = planPlots(valueAxes, W);
+    if (plots.length > 1) {
+      notes.push("Series with different units are shown in separate panels.");
+    }
+
+    plots.forEach(function (planned, pi) {
+      var isLast = pi === plots.length - 1;
+      var plotSeries = plotSeriesOf(planned.axes);
+      preparePlotLabels(plotSeries);
+      resolvePlotCollisions(plotSeries);
+      if (planned.axes.length > 1) {
+        alignZero(
+          planned.axes.map(function (axis) {
+            return axis.domain;
+          })
+        );
+      }
+      var panel = openPlot(host, W, plots, pi, title);
+      var plot = panel.plot;
+      var axes = panel.axes;
+      var marks = panel.marks;
       var band = plot.w / n;
       var tickIdx = xTickIndices(
         n,
         xTickLimit(plot.w, bucket),
-        currentBucketIndex(dates, bucket, group.series)
+        currentBucketIndex(dates, bucket, plotSeries)
       );
       if (isLast) {
         drawXAxis(
@@ -1746,26 +1886,25 @@
           })
         );
       }
-      var zeroY = yPos(plot, domain, 0);
-      var missingByDate = {};
+      var zeroY = planned.axes[0].y(plot, 0);
 
-      if (stacked) {
-        var stackedWidth = Math.max(1, band * 0.58);
+      function drawStackedBars(axis, offset, width) {
         dates.forEach(function (date, index) {
           var posBase = 0;
           var negBase = 0;
-          var x = plot.left + index * band + (band - stackedWidth) / 2;
+          var x = plot.left + index * band + (band - groupWidth) / 2 + offset;
           var dateZero = false;
           var dateCurrentZero = false;
           var dateCurrent = false;
+          var missing = false;
           var missingCurrent = false;
-          plotSeries.forEach(function (item) {
+          axis.series.forEach(function (item) {
             var point = item.map[date];
             var val = point && isNum(point.value) ? point.value : null;
             var current = isCurrentBucket(date, bucket, item);
             if (val === null) {
               if (withinRange(date, item)) {
-                missingByDate[index] = true;
+                missing = true;
                 if (current) missingCurrent = true;
               }
               return;
@@ -1778,8 +1917,8 @@
             }
             var base = val >= 0 ? posBase : negBase;
             var top = base + val;
-            var y0 = yPos(plot, domain, base);
-            var y1 = yPos(plot, domain, top);
+            var y0 = axis.y(plot, base);
+            var y1 = axis.y(plot, top);
             var y = Math.min(y0, y1);
             var height = Math.abs(y1 - y0);
             if (height > 0) {
@@ -1792,7 +1931,7 @@
                 svg("rect", {
                   x: round2(x),
                   y: round2(y),
-                  width: round2(stackedWidth),
+                  width: round2(width),
                   height: round2(height),
                   rx: 1,
                   class: rectClass,
@@ -1807,7 +1946,7 @@
             marks.appendChild(
               svg("line", {
                 x1: round2(x),
-                x2: round2(x + stackedWidth),
+                x2: round2(x + width),
                 y1: round2(zeroY),
                 y2: round2(zeroY),
                 class: "chart-zero",
@@ -1815,9 +1954,9 @@
               })
             );
           }
-          if (missingByDate[index]) {
+          if (missing) {
             var dash = svg("text", {
-              x: round2(plot.left + (index + 0.5) * band),
+              x: round2(x + width / 2),
               y: round2(zeroY + 4),
               "text-anchor": "middle",
               class: "chart-missing-mark",
@@ -1828,89 +1967,121 @@
             marks.appendChild(dash);
           }
         });
-      } else {
-        var groupWidth = band * 0.72;
-        var count = plotSeries.length;
-        var clusterCount = clusters.length;
-        var clusterGap =
-          clusterCount > 1 ? Math.max(2, Math.min(6, band * 0.04)) : 0;
-        var totalClusterGap = clusterCount > 1 ? clusterGap * (clusterCount - 1) : 0;
-        var eachWidth = Math.max(1, (groupWidth - totalClusterGap) / Math.max(1, count));
-        var gap = eachWidth > 4 ? 1 : 0;
-        var slots = [];
-        var cursorX = 0;
-        clusters.forEach(function (cluster) {
-          cluster.items.forEach(function (item, si) {
-            slots.push({ item: item, offset: cursorX + si * eachWidth });
-          });
-          cursorX += cluster.items.length * eachWidth + clusterGap;
-        });
-        slots.forEach(function (slot) {
-          var item = slot.item;
-          dates.forEach(function (date, index) {
-            var point = item.map[date];
-            var val = point && isNum(point.value) ? point.value : null;
-            var current = isCurrentBucket(date, bucket, item);
-            var slotX = plot.left + index * band + (band - groupWidth) / 2 + slot.offset;
-            var barX = slotX + gap / 2;
-            var width = Math.max(1, eachWidth - gap);
-            if (val === null) {
-              if (withinRange(date, item)) {
-                var dash = svg("text", {
-                  x: round2(slotX + eachWidth / 2),
-                  y: round2(zeroY + 4),
-                  "text-anchor": "middle",
-                  class: "chart-missing-mark",
-                  "aria-label": "no data",
-                  opacity: current ? 0.45 : null,
-                });
-                dash.textContent = "–";
-                marks.appendChild(dash);
-              }
-              return;
+      }
+
+      function drawSeriesBars(axis, item, offset, slotWidth) {
+        var gap = slotWidth > 4 ? 1 : 0;
+        dates.forEach(function (date, index) {
+          var point = item.map[date];
+          var val = point && isNum(point.value) ? point.value : null;
+          var current = isCurrentBucket(date, bucket, item);
+          var slotX = plot.left + index * band + (band - groupWidth) / 2 + offset;
+          var barX = slotX + gap / 2;
+          var width = Math.max(1, slotWidth - gap);
+          if (val === null) {
+            if (withinRange(date, item)) {
+              var dash = svg("text", {
+                x: round2(slotX + slotWidth / 2),
+                y: round2(zeroY + 4),
+                "text-anchor": "middle",
+                class: "chart-missing-mark",
+                "aria-label": "no data",
+                opacity: current ? 0.45 : null,
+              });
+              dash.textContent = "–";
+              marks.appendChild(dash);
             }
-            if (val === 0) {
-              marks.appendChild(
-                svg("line", {
-                  x1: round2(barX),
-                  x2: round2(barX + width),
-                  y1: round2(zeroY),
-                  y2: round2(zeroY),
-                  class: "chart-zero " + item.colorClass + (item.dashClass || ""),
-                  opacity: current ? 0.45 : null,
-                })
-              );
-              return;
-            }
-            var valueY = yPos(plot, domain, val);
-            var y = Math.min(zeroY, valueY);
-            var height = Math.abs(valueY - zeroY);
-            if (!(height > 0)) return;
-            var rectClass =
-              "chart-bar " +
-              item.colorClass +
-              (item.dashClass || "") +
-              (item.nature === "planned" ? " chart-bar-planned" : "");
+            return;
+          }
+          if (val === 0) {
             marks.appendChild(
-              svg("rect", {
-                x: round2(barX),
-                y: round2(y),
-                width: round2(width),
-                height: round2(height),
-                rx: 1,
-                class: rectClass,
+              svg("line", {
+                x1: round2(barX),
+                x2: round2(barX + width),
+                y1: round2(zeroY),
+                y2: round2(zeroY),
+                class: "chart-zero " + item.colorClass + (item.dashClass || ""),
                 opacity: current ? 0.45 : null,
               })
             );
-          });
+            return;
+          }
+          var valueY = axis.y(plot, val);
+          var y = Math.min(zeroY, valueY);
+          var height = Math.abs(valueY - zeroY);
+          if (!(height > 0)) return;
+          var rectClass =
+            "chart-bar " +
+            item.colorClass +
+            (item.dashClass || "") +
+            (item.nature === "planned" ? " chart-bar-planned" : "");
+          marks.appendChild(
+            svg("rect", {
+              x: round2(barX),
+              y: round2(y),
+              width: round2(width),
+              height: round2(height),
+              rx: 1,
+              class: rectClass,
+              opacity: current ? 0.45 : null,
+            })
+          );
         });
       }
 
-      wrapper.appendChild(plot.svg);
+      // A stacked axis takes one slot; otherwise every series takes its own.
+      var slotClusters = [];
+      planned.axes.forEach(function (axis) {
+        if (axis.stacked) {
+          slotClusters.push({ axis: axis, items: [null] });
+          return;
+        }
+        axis.clusters.forEach(function (cluster) {
+          slotClusters.push({ axis: axis, items: cluster.items });
+        });
+      });
+      var slotCount = slotClusters.reduce(function (total, cluster) {
+        return total + cluster.items.length;
+      }, 0);
+      var onlyStack = slotCount === 1 && planned.axes[0].stacked;
+      var groupWidth = onlyStack ? Math.max(1, band * 0.58) : band * 0.72;
+      var clusterGap =
+        slotClusters.length > 1 ? Math.max(2, Math.min(6, band * 0.04)) : 0;
+      var eachWidth = Math.max(
+        1,
+        (groupWidth - clusterGap * (slotClusters.length - 1)) / slotCount
+      );
+      var cursorX = 0;
+      slotClusters.forEach(function (cluster) {
+        cluster.items.forEach(function (item, si) {
+          var offset = cursorX + si * eachWidth;
+          if (item) drawSeriesBars(cluster.axis, item, offset, eachWidth);
+          else drawStackedBars(cluster.axis, offset, eachWidth);
+        });
+        cursorX += cluster.items.length * eachWidth + clusterGap;
+      });
+
+      function axisTopY(axis, date) {
+        var values = [];
+        axis.series.forEach(function (item) {
+          var point = item.map[date];
+          if (point && isNum(point.value)) values.push(point.value);
+        });
+        if (!values.length) return zeroY;
+        if (!axis.stacked) return axis.y(plot, Math.max.apply(null, values));
+        var pos = 0;
+        var neg = 0;
+        values.forEach(function (value) {
+          if (value >= 0) pos += value;
+          else neg += value;
+        });
+        return axis.y(plot, pos !== 0 ? pos : neg);
+      }
+
       handles.push(
         createHoverHandle({
-          wrapper: wrapper,
-          overlay: overlay,
+          wrapper: panel.wrapper,
+          overlay: panel.overlay,
           plot: plot,
           W: W,
           H: plot.H,
@@ -1923,29 +2094,12 @@
             return plot.left + (index + 0.5) * band;
           },
           yFor: function (index) {
-            if (stacked) {
-              var pos = 0;
-              var neg = 0;
-              plotSeries.forEach(function (item) {
-                var point = item.map[dates[index]];
-                if (point && isNum(point.value)) {
-                  if (point.value >= 0) pos += point.value;
-                  else neg += point.value;
-                }
-              });
-              if (pos !== 0) return yPos(plot, domain, pos);
-              if (neg !== 0) return yPos(plot, domain, neg);
-              return zeroY;
-            }
-            var best = null;
-            plotSeries.forEach(function (item) {
-              var point = item.map[dates[index]];
-              if (point && isNum(point.value)) {
-                var y = yPos(plot, domain, point.value);
-                if (best === null || y < best) best = y;
-              }
-            });
-            return best === null ? zeroY : best;
+            return Math.min.apply(
+              null,
+              planned.axes.map(function (axis) {
+                return axisTopY(axis, dates[index]);
+              })
+            );
           },
         })
       );
@@ -2075,7 +2229,7 @@
     plot.svg.appendChild(axes);
     plot.svg.appendChild(marks);
 
-    drawYAxis(axes, plot, yDomain, yResult.unit);
+    drawValueAxis(axes, plot, metricAxis([], yResult.unit, yDomain), false);
     xDomain.ticks.forEach(function (tick) {
       var x = round2(xScale(plot, xDomain, tick));
       axes.appendChild(
@@ -2734,20 +2888,6 @@
     });
   }
 
-  function groupDataSeries(seriesList) {
-    var groups = [];
-    var byUnit = {};
-    seriesList.forEach(function (item) {
-      var unit = item.unit || "";
-      if (!byUnit[unit]) {
-        byUnit[unit] = { unit: unit, series: [] };
-        groups.push(byUnit[unit]);
-      }
-      byUnit[unit].series.push(item);
-    });
-    return groups;
-  }
-
   function yDataPos(plot, scale, value, reverse) {
     var t;
     if (scale.log) {
@@ -2805,46 +2945,26 @@
     return out;
   }
 
-  function drawDataYAxis(group, plot, scale, unit, reverse) {
-    (scale.ticks || []).forEach(function (tick) {
-      var y = round2(yDataPos(plot, scale, tick, reverse));
-      if (y < plot.top - 0.5 || y > plot.top + plot.h + 0.5) return;
-      group.appendChild(
-        svg("line", {
-          x1: plot.left,
-          y1: y,
-          x2: plot.left + plot.w,
-          y2: y,
-          class: "chart-grid-line",
-        })
-      );
-      var label = svg("text", {
-        x: plot.left - 8,
-        y: round2(y + 4),
-        "text-anchor": "end",
-        class: "chart-axis-text",
-      });
-      label.textContent = fmtDatum(tick, unit);
-      group.appendChild(label);
-    });
-    group.appendChild(
-      svg("line", {
-        x1: plot.left,
-        y1: plot.top,
-        x2: plot.left,
-        y2: plot.top + plot.h,
-        class: "chart-axis-line",
-      })
-    );
-    group.appendChild(
-      svg("line", {
-        x1: plot.left,
-        y1: plot.top + plot.h,
-        x2: plot.left + plot.w,
-        y2: plot.top + plot.h,
-        class: "chart-axis-line",
-      })
-    );
+  function dataAxis(group, view, model) {
+    var scale = buildYScale(group, view, model);
+    if (!scale) return null;
+    var name = group.unit || "Value";
+    return {
+      series: group.series,
+      unit: group.unit,
+      scale: scale,
+      title: axisTitleFor(group.unit),
+      panelLabel: name,
+      ticks: scale.ticks.map(function (tick) {
+        return { value: tick, label: fmtDatum(tick, group.unit) };
+      }),
+      y: function (plot, value) {
+        return yDataPos(plot, scale, value, model.reverseY);
+      },
+      baseline: function (plot) {
+        return dataBaselineY(plot, scale, model.reverseY);
+      },
+    };
   }
 
   function drawDataXAxis(group, plot, xLayout, showLabels) {
@@ -3166,17 +3286,30 @@
     });
   }
 
-  function drawDataBarSeries(marks, plot, model, scale, seriesList, view, baselineY, slotX) {
+  // Draws one axis's bars into `lanes.count` side-by-side lanes per slot,
+  // starting at `lanes.first`. A stacked axis uses a single lane.
+  function drawDataBarSeries(marks, plot, model, axis, view, slotX, lanes) {
+    var scale = axis.scale;
+    var seriesList = axis.series;
+    var baselineY = axis.baseline(plot);
     var slotCount = model.xLayout.count;
     var missingY = plot.top + plot.h - 4;
     var band = plot.w / Math.max(1, slotCount);
-    if (view === "stacked_bar") {
-      var stackedWidth = Math.max(1, band * 0.58);
+    var stacked = view === "stacked_bar";
+    var count = lanes.count;
+    var clusterWidth = stacked && count === 1 ? Math.max(1, band * 0.58) : band * 0.72;
+    var gap = count > 1 && clusterWidth / count > 4 ? 1 : 0;
+    var eachWidth = Math.max(1, (clusterWidth - gap * (count - 1)) / count);
+    function laneX(slot, lane) {
+      var left = slotX[slot] - clusterWidth / 2;
+      if (!model.xLayout.category) {
+        left = Math.max(plot.left, Math.min(plot.left + plot.w - clusterWidth, left));
+      }
+      return left + lane * (eachWidth + gap);
+    }
+    if (stacked) {
       for (var i = 0; i < slotCount; i++) {
-        var center = slotX[i];
-        var x = model.xLayout.category
-          ? center - stackedWidth / 2
-          : Math.max(plot.left, Math.min(plot.left + plot.w - stackedWidth, center - stackedWidth / 2));
+        var x = laneX(i, lanes.first);
         var posBase = 0;
         var negBase = 0;
         var anyValue = false;
@@ -3199,7 +3332,7 @@
               svg("rect", {
                 x: round2(x),
                 y: round2(y),
-                width: round2(stackedWidth),
+                width: round2(eachWidth),
                 height: round2(height),
                 rx: 1,
                 class: "chart-bar " + item.colorClass + (item.dashClass || ""),
@@ -3209,21 +3342,13 @@
           if (value >= 0) posBase = top;
           else negBase = top;
         });
-        if (!anyValue && anyNull) addDataMissingMark(marks, center, missingY);
+        if (!anyValue && anyNull) addDataMissingMark(marks, x + eachWidth / 2, missingY);
       }
       return;
     }
-    var clusterWidth = band * 0.72;
-    var count = Math.max(1, seriesList.length);
-    var gap = count > 1 && clusterWidth / count > 4 ? 1 : 0;
-    var eachWidth = Math.max(1, (clusterWidth - gap * (count - 1)) / count);
     for (var i = 0; i < slotCount; i++) {
-      var center = slotX[i];
-      var groupLeft = model.xLayout.category
-        ? center - clusterWidth / 2
-        : Math.max(plot.left, Math.min(plot.left + plot.w - clusterWidth, center - clusterWidth / 2));
       seriesList.forEach(function (item, si) {
-        var barX = groupLeft + si * (eachWidth + gap);
+        var barX = laneX(i, lanes.first + si);
         var value = item.valuesBySlot[i];
         if (!isNum(value)) {
           if (item.nullSlots[i]) addDataMissingMark(marks, barX + eachWidth / 2, missingY);
@@ -3259,15 +3384,17 @@
     }
   }
 
-  function dataHoverY(plot, scale, reverse, seriesList, index, fallback) {
+  function dataHoverY(plot, axes, index) {
     var best = null;
-    seriesList.forEach(function (item) {
-      var value = item.valuesBySlot[index];
-      if (!isNum(value)) return;
-      var y = yDataPos(plot, scale, value, reverse);
-      if (best === null || y < best) best = y;
+    axes.forEach(function (axis) {
+      axis.series.forEach(function (item) {
+        var value = item.valuesBySlot[index];
+        if (!isNum(value)) return;
+        var y = axis.y(plot, value);
+        if (best === null || y < best) best = y;
+      });
     });
-    return best === null ? fallback : best;
+    return best === null ? axes[0].baseline(plot) : best;
   }
 
   function createDataHoverHandle(opts) {
@@ -3741,7 +3868,10 @@
     }
 
     model.series.forEach(function (item) {
-      if (view === "scatter" && item.yOrder > 0) item.lineOverlay = true;
+      // Only a column in the points' own unit can be a fitted line over them.
+      if (view === "scatter" && item.yOrder > 0 && item.unit === model.series[0].unit) {
+        item.lineOverlay = true;
+      }
     });
     var plottedSeries = model.series.filter(function (item) {
       return item.hasData;
@@ -3753,7 +3883,6 @@
     }
     applyDataPalette(plottedSeries, state.palette);
 
-    var groups = groupDataSeries(plottedSeries);
     var host = make("div", "chart-plots");
     fig.appendChild(host);
     var handles = [];
@@ -3761,62 +3890,86 @@
       return { label: model.xLayout.label(slot) };
     });
 
-    groups.forEach(function (group, gi) {
-      var isLast = gi === groups.length - 1;
-      var scale = buildYScale(group, view, model);
-      if (!scale) return;
-      var subplot = make("div", "chart-subplot");
-      if (groups.length > 1) {
-        subplot.appendChild(make("div", "chart-unit-label", group.unit ? group.unit : "Value"));
+    var W = measureWidth(host, fig, 320);
+    var isBar = view === "bar" || view === "stacked_bar";
+    var valueAxes = groupByUnit(plottedSeries)
+      .map(function (group) {
+        return dataAxis(group, view, model);
+      })
+      .filter(Boolean);
+    var plots = planPlots(valueAxes, W);
+    if (plots.length > 1) {
+      notes.push("Series with different units are shown in separate panels.");
+    }
+    // Reference lines carry no unit: y lines belong to the first y column.
+    var refUnit = model.series[0].unit;
+
+    plots.forEach(function (planned, pi) {
+      if (isBar && !model.yLog && planned.axes.length > 1) {
+        alignZero(
+          planned.axes.map(function (axis) {
+            return axis.scale;
+          })
+        );
       }
-      var wrapper = make("div", "chart-plot");
-      subplot.appendChild(wrapper);
-      host.appendChild(subplot);
+      var panel = openPlot(host, W, plots, pi, title);
+      var plot = panel.plot;
+      var marks = panel.marks;
+      drawDataXAxis(panel.axes, plot, model.xLayout, pi === plots.length - 1);
 
-      var W = measureWidth(host, fig, 320);
-      var plot = createPlot(W, {
-        bottom: isLast ? 30 : 14,
-        label: title + (groups.length > 1 ? " — " + (group.unit || "Value") : ""),
-      });
-      var axes = svg("g", { class: "chart-axes" });
-      var marks = svg("g", { class: "chart-marks" });
-      var overlay = svg("g", { class: "chart-overlay" });
-      plot.svg.appendChild(axes);
-      plot.svg.appendChild(marks);
-      plot.svg.appendChild(overlay);
-
-      drawDataYAxis(axes, plot, scale, group.unit, model.reverseY);
-      drawDataXAxis(axes, plot, model.xLayout, isLast);
-
-      var baselineY = dataBaselineY(plot, scale, model.reverseY);
       var slotX = [];
       for (var i = 0; i < model.xLayout.count; i++) {
         slotX.push(slotXPos(plot, model.xLayout, i));
       }
-      if (view === "scatter") {
-        drawDataScatterSeries(marks, plot, model, scale, group.series, slotX);
-      } else if (view === "bar" || view === "stacked_bar") {
-        drawDataBarSeries(marks, plot, model, scale, group.series, view, baselineY, slotX);
-      } else {
-        drawDataLineSeries(marks, plot, model, scale, group.series, view, baselineY, slotX);
+      function laneCount(axis) {
+        return view === "stacked_bar" ? 1 : axis.series.length;
       }
-      drawDataReferenceLines(overlay, plot, model.xLayout, scale, model.reverseY, model.refs);
+      var lanes = {
+        first: 0,
+        count: planned.axes.reduce(function (total, axis) {
+          return total + laneCount(axis);
+        }, 0),
+      };
+      planned.axes.forEach(function (axis) {
+        if (view === "scatter") {
+          drawDataScatterSeries(marks, plot, model, axis.scale, axis.series, slotX);
+        } else if (isBar) {
+          drawDataBarSeries(marks, plot, model, axis, view, slotX, lanes);
+          lanes.first += laneCount(axis);
+        } else {
+          drawDataLineSeries(
+            marks, plot, model, axis.scale, axis.series, view, axis.baseline(plot), slotX
+          );
+        }
+      });
+      var refAxis = planned.axes.filter(function (axis) {
+        return axis.unit === refUnit;
+      })[0];
+      drawDataReferenceLines(
+        panel.overlay,
+        plot,
+        model.xLayout,
+        (refAxis || planned.axes[0]).scale,
+        model.reverseY,
+        model.refs.filter(function (ref) {
+          return refAxis || ref.axis === "x";
+        })
+      );
 
-      wrapper.appendChild(plot.svg);
       handles.push(
         createDataHoverHandle({
-          wrapper: wrapper,
-          overlay: overlay,
+          wrapper: panel.wrapper,
+          overlay: panel.overlay,
           plot: plot,
           W: W,
           H: plot.H,
           slots: slotLabels,
-          series: group.series,
+          series: plotSeriesOf(planned.axes),
           xFor: function (index) {
             return slotX[index];
           },
           yFor: function (index) {
-            return dataHoverY(plot, scale, model.reverseY, group.series, index, baselineY);
+            return dataHoverY(plot, planned.axes, index);
           },
         })
       );
