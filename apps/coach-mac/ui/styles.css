@@ -316,6 +316,56 @@ p {
   overflow-wrap: anywhere;
 }
 
+.update-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--warn);
+  border-radius: 50%;
+  background: #ffcc00;
+}
+
+#tab-settings {
+  position: relative;
+}
+
+.tab .update-dot {
+  margin-left: auto;
+}
+
+.sidebar-collapsed .tab .update-dot {
+  position: absolute;
+  top: 6px;
+  left: calc(50% + 7px);
+  margin: 0;
+}
+
+.update-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 8px 8px 8px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.update-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-banner .btn {
+  flex: none;
+}
+
+.update-banner .btn[aria-disabled="true"],
 #update-actions .btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
@@ -4149,7 +4199,30 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
   display: none;
 }
 
+/* The docked layout is a row, so the banner takes its own grid row above it. */
+#app.has-docked-pane:has(#update-banner:not(.hidden)) .main-content {
+  display: grid;
+  grid-template-columns: minmax(420px, 1fr) auto auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+#app.has-docked-pane .update-banner {
+  grid-column: 1 / -1;
+  width: auto;
+  max-width: none;
+  margin: 24px 24px 0;
+}
+
+#app.has-docked-pane:has(#update-banner:not(.hidden)) #chat-tab,
+#app.has-docked-pane:has(#update-banner:not(.hidden)) #artifact-pane {
+  height: auto;
+  min-height: 0;
+}
+
 @media (max-width: 1100px) {
+  #app.has-docked-pane:has(#update-banner:not(.hidden)) .main-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
   #app.has-docked-pane #chat-tab {
     display: none;
   }

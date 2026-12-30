@@ -64,6 +64,7 @@
         <button id="tab-settings" class="tab" type="button" role="tab" aria-selected="false" aria-controls="settings-tab" tabindex="-1">
           <span class="tab-icon" data-icon="settings"></span>
           <span class="tab-label">Settings</span>
+          <span id="settings-update-dot" class="update-dot hidden"><span class="sr-only">Update available</span></span>
         </button>
       </div>
       <div id="sidebar-recent" class="sidebar-recent" aria-label="Recent chats">
@@ -80,6 +81,17 @@
 
     <main class="main-content">
       <div class="drag-strip" data-tauri-drag-region aria-hidden="true"></div>
+      <section id="update-banner" class="update-banner hidden" aria-label="App update">
+        <span class="update-dot" aria-hidden="true"></span>
+        <p class="update-banner-text" role="status">
+          <strong id="update-banner-title"></strong>
+          <span id="update-banner-detail"></span>
+        </p>
+        <button id="update-banner-action" class="btn small primary" type="button">Restart to update</button>
+        <button id="update-banner-dismiss" class="icon-btn" type="button" aria-label="Dismiss update notification" title="Dismiss">
+          <span class="icon-slot" data-icon="close"></span>
+        </button>
+      </section>
       <div class="page-head">
         <h1 id="page-title" class="page-title" data-tauri-drag-region>Chat</h1>
         <button id="artifacts-refresh" class="btn small" type="button">Refresh</button>
@@ -387,7 +399,7 @@
 
         <section id="updates-section" class="panel hidden" aria-labelledby="updates-heading">
           <div class="section-head">
-            <h2 id="updates-heading">Updates</h2>
+            <h2 id="updates-heading" tabindex="-1">Updates</h2>
             <span id="update-version" class="badge badge-default"></span>
           </div>
           <div class="row" id="update-actions">
