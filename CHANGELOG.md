@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A banner now tells you when a new version is available, with a button to restart and update. Settings shows a yellow dot until the update is installed, even if you dismiss the banner.
 - Every workout uploaded to TrainingPeaks, from chat or Workout Builder, now ends its notes with "Suggested by OpenPeaks" so the athlete knows where it came from. The approval card and the upload confirmation say so before you upload.
 
 ## 0.2.0 — 2026-12-29
