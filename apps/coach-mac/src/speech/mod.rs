@@ -14,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use self::model::ModelStore;
 
-/// JSON status shared by the Whisper and dictation commands.
+/// JSON status shared by the speech model and dictation commands.
 #[derive(Debug, Clone, Serialize)]
-pub struct WhisperStatus {
+pub struct SpeechStatus {
     pub model_name: String,
     pub downloaded: bool,
     pub downloading: bool,
@@ -58,7 +58,7 @@ impl SpeechError {
     pub fn model_missing() -> Self {
         Self::new(
             "model_missing",
-            "Whisper Small is not downloaded. Download it in Settings first.",
+            "The dictation model is not downloaded. Download it in Settings first.",
         )
     }
 
@@ -148,7 +148,7 @@ impl Drop for FlagReset<'_> {
     }
 }
 
-/// Serializes Whisper model downloads and dictation transitions for one app instance.
+/// Serializes model downloads and dictation transitions for one app instance.
 pub struct SpeechManager {
     store: ModelStore,
     transcriber: Arc<transcribe::Transcriber>,
@@ -173,12 +173,12 @@ impl SpeechManager {
         }
     }
 
-    /// Release the cached Whisper context and its GPU resources.
+    /// Release the loaded dictation models.
     pub fn clear_model_cache(&self) {
         self.transcriber.clear();
     }
 
-    pub fn status(&self) -> WhisperStatus {
+    pub fn status(&self) -> SpeechStatus {
         let downloading = self.flags.downloading.load(Ordering::SeqCst);
         let downloaded = self.store.is_downloaded();
         let downloaded_bytes = if downloading {
@@ -188,7 +188,7 @@ impl SpeechManager {
         } else {
             0
         };
-        WhisperStatus {
+        SpeechStatus {
             model_name: model::MODEL_DISPLAY_NAME.to_owned(),
             downloaded,
             downloading,
@@ -200,7 +200,7 @@ impl SpeechManager {
     }
 
     /// Downloads the pinned model, sharing one in-flight operation across callers.
-    pub async fn download(&self) -> Result<WhisperStatus, SpeechError> {
+    pub async fn download(&self) -> Result<SpeechStatus, SpeechError> {
         let mut waiter = None;
         let cancel;
         let done_tx;
@@ -251,7 +251,7 @@ impl SpeechManager {
         }
     }
 
-    pub async fn cancel_download(&self) -> Result<WhisperStatus, SpeechError> {
+    pub async fn cancel_download(&self) -> Result<SpeechStatus, SpeechError> {
         let active = {
             let slot = self.download.lock().await;
             slot.as_ref()
@@ -264,7 +264,7 @@ impl SpeechManager {
         Ok(self.status())
     }
 
-    pub async fn dictation_start(&self) -> Result<WhisperStatus, SpeechError> {
+    pub async fn dictation_start(&self) -> Result<SpeechStatus, SpeechError> {
         if self.flags.recording.load(Ordering::SeqCst) {
             return Err(SpeechError::already_recording());
         }
@@ -292,13 +292,13 @@ impl SpeechManager {
         operation.capture = Some(capture);
         self.flags.recording.store(true, Ordering::SeqCst);
 
-        // Overlap model load and fresh-state setup with recording. Stop uses the
-        // same single-flight path and reports any real error to the UI.
+        // Overlap model load with recording. Stop uses the same single-flight path
+        // and reports any real error to the UI.
         let transcriber = self.transcriber.clone();
-        let model_path = self.store.model_path();
+        let model_dir = self.store.dir().to_path_buf();
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = transcriber.warm_up(&model_path) {
-                eprintln!("Whisper model warm-up failed: {err}");
+            if let Err(err) = transcriber.warm_up(&model_dir) {
+                eprintln!("Dictation model warm-up failed: {err}");
             }
         });
         Ok(self.status())
@@ -317,7 +317,7 @@ impl SpeechManager {
 
         let text = transcribe::transcribe_recording(
             self.transcriber.clone(),
-            self.store.model_path(),
+            self.store.dir().to_path_buf(),
             capture,
         )
         .await?;
@@ -325,7 +325,7 @@ impl SpeechManager {
         Ok(DictationResult { text })
     }
 
-    pub async fn dictation_cancel(&self) -> Result<WhisperStatus, SpeechError> {
+    pub async fn dictation_cancel(&self) -> Result<SpeechStatus, SpeechError> {
         if self.flags.transcribing.load(Ordering::SeqCst) {
             return Err(SpeechError::busy("A transcription is already in progress."));
         }

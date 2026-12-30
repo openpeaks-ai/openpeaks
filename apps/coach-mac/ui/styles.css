@@ -771,19 +771,19 @@ label.field-check {
   white-space: nowrap;
 }
 
-#whisper-progress-label:empty {
+#dictation-model-progress-label:empty {
   display: none;
 }
 
 #tp-busy-hint,
 #model-pending,
-#whisper-progress-label {
+#dictation-model-progress-label {
   margin: 0;
   font-size: 12px;
 }
 
 #tp-status:focus,
-#whisper-badge:focus {
+#dictation-model-badge:focus {
   outline: none;
 }
 

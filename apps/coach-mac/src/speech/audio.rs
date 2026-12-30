@@ -6,8 +6,6 @@ use objc2_av_foundation::{AVCaptureDevice, AVMediaTypeAudio};
 
 use super::SpeechError;
 
-pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
-
 pub fn i16_to_f32(sample: i16) -> f32 {
     f32::from(sample) / 32_768.0
 }
@@ -62,7 +60,7 @@ pub fn resample_linear(samples: &[f32], input_rate: u32, output_rate: u32) -> Ve
     output
 }
 
-/// Downmix and resample captured audio to 16 kHz mono f32 for Whisper.
+/// Downmix and resample captured audio to 16 kHz mono f32 for the recognizer.
 pub fn prepare_samples(
     samples: &[f32],
     channels: u16,
@@ -72,7 +70,7 @@ pub fn prepare_samples(
     if mono.is_empty() {
         return Err(SpeechError::empty_audio());
     }
-    let prepared = resample_linear(&mono, sample_rate, WHISPER_SAMPLE_RATE);
+    let prepared = resample_linear(&mono, sample_rate, tinyasr::SAMPLE_RATE);
     if prepared.is_empty() {
         return Err(SpeechError::empty_audio());
     }
@@ -174,7 +172,7 @@ impl Capture {
         })
     }
 
-    /// Stop the stream and return 16 kHz mono f32 samples for Whisper.
+    /// Stop the stream and return 16 kHz mono f32 samples for the recognizer.
     pub fn finish(self) -> Result<Vec<f32>, SpeechError> {
         let Self {
             stream,

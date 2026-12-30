@@ -23,27 +23,26 @@ The app opens on a chat:
 - **Workout Builder**: choose an athlete and day, describe a workout in natural language or dictate it, build an editable structured draft, review the analysis, and upload to TrainingPeaks after explicit confirmation.
 - **Plan & Calendar**: view one athlete's Monday-to-Sunday week of planned and completed sessions, split by discipline, with TSS and an estimated ECO load. Click a day or session for its details and to build a workout for that day. ECO is estimated from the position of each training zone (run ×1, swim ×0.75, bike ×0.5).
 - **Search**: find projects, chats, artifacts and tasks.
-- **Settings**: sign in to TrainingPeaks and to a model account (Claude or ChatGPT), and manage the local Whisper model.
+- **Settings**: sign in to TrainingPeaks and to a model account (Claude or ChatGPT), and manage the local dictation model.
 
 Chats, projects, artifacts, scheduled tasks and proposals are stored in a local SQLite database on your Mac. Keyboard shortcuts: ⌘1 Chat, ⌘2 Workout Builder, ⌘3 Plan & Calendar, ⌘4 Settings; ⌘[ and ⌘] change calendar weeks.
 
 ## Privacy summary
 
-- Audio recorded with **Dictate** is transcribed on this Mac with Whisper. The transcript becomes prompt text if you use Build or send it as a chat message.
+- Audio recorded with **Dictate** is transcribed on this Mac with TinyASR. The transcript becomes prompt text if you use Build or send it as a chat message.
 - **Chat** and **Build workout** send your messages, project instructions, tool results (athlete names, calendar sessions, workout titles/details, zones and FTP) and the selected athlete's zones/FTP to the model provider you chose (Anthropic or OpenAI/ChatGPT). Scheduled tasks send their prompt and the same data when they run. OpenAI or ChatGPT requests set `store: false`.
 - Chats, projects, artifacts, scheduled tasks and workout proposals are stored locally in `~/Library/Application Support/ai.openpeaks.coach/openpeaks.db`; OpenPeaks receives no copy.
 - TrainingPeaks receives sign-in, status, athlete, calendar, workout-detail and upload traffic. Uploads happen only after you confirm them.
-- The Whisper Small model is downloaded once from Hugging Face when you ask for it.
+- The dictation model is downloaded once from Hugging Face when you ask for it.
 - Anonymous usage counts are off unless you turn them on in **Settings**. No crash reporting.
 
 Details: [PRIVACY.md](https://github.com/openpeaks-ai/openpeaks/blob/main/PRIVACY.md).
 
 ## Build from source
 
-Prerequisites: Rust stable, Node.js (for `node --check`), Xcode or the Command Line Tools, CMake, and the Tauri CLI:
+Prerequisites: Rust stable, Node.js (for `node --check`), Xcode or the Command Line Tools, and the Tauri CLI:
 
 ```bash
-brew install cmake
 cargo install tauri-cli --version 2.13.1 --locked
 ```
 
@@ -62,7 +61,7 @@ cargo test --workspace --locked
 for f in apps/coach-mac/ui/*.js; do node --check "$f"; done
 ```
 
-Speech-to-text needs a one-time download of **Whisper Small (multilingual)** (about 466 MiB): open **Settings** and choose **Download Whisper Small**. The download is verified by size and SHA-256.
+Speech-to-text needs a one-time download of the **TinyASR** model (about 38 MB): open **Settings** and choose **Download dictation model**. It understands English, Spanish, Italian and Portuguese and detects which one you speak. The download is verified by size and SHA-256.
 
 ## Repository layout
 

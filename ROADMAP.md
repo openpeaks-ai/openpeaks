@@ -19,7 +19,7 @@ OpenPeaks Coach is a chat-first assistant for coaches, with the earlier workout 
 
 - Structured workout model, validation and TrainingPeaks upload/readback.
 - TrainingPeaks sign-in and calendar; Claude and ChatGPT sign-in for structured workout drafts.
-- Local Whisper dictation; automatic updates; optional anonymous usage counts.
+- Local dictation; automatic updates; optional anonymous usage counts.
 
 ## Next — Reviewed coaching adjustments
 

@@ -144,7 +144,7 @@ const state = {
   },
   speech: {
     loaded: false,
-    modelName: "Whisper Small (multilingual)",
+    modelName: "TinyASR (English, Spanish, Italian, Portuguese)",
     downloaded: false,
     downloading: false,
     downloadPending: false,
@@ -7326,13 +7326,13 @@ function switchTab(tab) {
   }
 }
 
-/* ---------- Speech: Whisper model and dictation ---------- */
+/* ---------- Speech: dictation model and recording ---------- */
 
 function speechErrorMessage(error) {
   if (error && typeof error === "object") {
     const code = typeof error.code === "string" ? error.code : "";
     if (code === "download") {
-      return "The Whisper Small download could not finish. Check your internet connection and try again.";
+      return "The dictation model download could not finish. Check your internet connection and try again.";
     }
     if (typeof error.message === "string" && error.message) return ensureSentence(error.message);
     if (code) return ensureSentence(code);
@@ -7365,7 +7365,7 @@ function isSpeechCancelError(error) {
   return /cancelled|canceled/i.test(String(error.message || ""));
 }
 
-const SPEECH_DOWNLOAD_HINT = "Download Whisper Small in Settings to dictate.";
+const SPEECH_DOWNLOAD_HINT = "Download the dictation model in Settings to dictate.";
 
 function clearDictationStatus() {
   const speech = state.speech;
@@ -7408,11 +7408,11 @@ function clearDictationNotice() {
 
 function renderSpeech() {
   const speech = state.speech;
-  const downloadBtn = document.getElementById("whisper-download");
-  const cancelDownloadBtn = document.getElementById("whisper-cancel-download");
-  const progress = document.getElementById("whisper-progress");
-  const progressLabel = document.getElementById("whisper-progress-label");
-  const badge = document.getElementById("whisper-badge");
+  const downloadBtn = document.getElementById("dictation-model-download");
+  const cancelDownloadBtn = document.getElementById("dictation-model-cancel-download");
+  const progress = document.getElementById("dictation-model-progress");
+  const progressLabel = document.getElementById("dictation-model-progress-label");
+  const badge = document.getElementById("dictation-model-badge");
   const dictateBtn = document.getElementById("dictation-button");
   const cancelDictationBtn = document.getElementById("dictation-cancel");
   const indicator = document.getElementById("recording-indicator");
@@ -7422,11 +7422,11 @@ function renderSpeech() {
   if (downloadBtn) {
     downloadBtn.classList.toggle("hidden", speech.downloaded);
     downloadBtn.disabled = downloadActive || speech.busy;
-    setButtonLabel(downloadBtn, downloadActive ? "Downloading…" : "Download Whisper Small");
+    setButtonLabel(downloadBtn, downloadActive ? "Downloading…" : "Download dictation model");
   }
-  const whisperActions = document.getElementById("whisper-actions");
-  if (whisperActions) {
-    whisperActions.classList.toggle("hidden", speech.downloaded && !downloadActive);
+  const modelActions = document.getElementById("dictation-model-actions");
+  if (modelActions) {
+    modelActions.classList.toggle("hidden", speech.downloaded && !downloadActive);
   }
   if (cancelDownloadBtn) {
     cancelDownloadBtn.classList.toggle("hidden", !downloadActive);
@@ -7461,7 +7461,7 @@ function renderSpeech() {
   }
   const errorText =
     speech.error && !isSpeechCancelError({ message: speech.error }) ? speech.error : "";
-  setText("whisper-error", errorText);
+  setText("dictation-model-error", errorText);
 
   if (dictateBtn) {
     const dictateLabel = speech.recording
@@ -7518,7 +7518,7 @@ async function pollSpeechStatus() {
   if (speech.pollBusy) return;
   speech.pollBusy = true;
   try {
-    const status = await invokeCore("whisper_status");
+    const status = await invokeCore("speech_model_status");
     applySpeechStatus(status);
     renderSpeech();
     renderPromptState();
@@ -7530,9 +7530,9 @@ async function pollSpeechStatus() {
   }
 }
 
-async function loadWhisperStatus() {
+async function loadSpeechModelStatus() {
   try {
-    applySpeechStatus(await invokeCore("whisper_status"));
+    applySpeechStatus(await invokeCore("speech_model_status"));
     state.speech.error = "";
   } catch (error) {
     state.speech.error = isSpeechCancelError(error) ? "" : speechErrorMessage(error);
@@ -7542,11 +7542,11 @@ async function loadWhisperStatus() {
   notifyChatStatus();
 }
 
-async function onWhisperDownload() {
+async function onSpeechModelDownload() {
   const speech = state.speech;
   if (speech.busy || speech.downloadPending || speech.downloading) return;
-  const downloadBtn = document.getElementById("whisper-download");
-  const cancelBtn = document.getElementById("whisper-cancel-download");
+  const downloadBtn = document.getElementById("dictation-model-download");
+  const cancelBtn = document.getElementById("dictation-model-cancel-download");
   const fromButton = document.activeElement === downloadBtn;
   speech.downloadPending = true;
   speech.error = "";
@@ -7554,13 +7554,13 @@ async function onWhisperDownload() {
   if (fromButton && cancelBtn) cancelBtn.focus();
   ensureSpeechPoll();
   try {
-    applySpeechStatus(await invokeCore("whisper_download"));
+    applySpeechStatus(await invokeCore("speech_model_download"));
   } catch (error) {
     if (!isSpeechCancelError(error)) {
       speech.error = speechErrorMessage(error);
     }
     try {
-      applySpeechStatus(await invokeCore("whisper_status"));
+      applySpeechStatus(await invokeCore("speech_model_status"));
     } catch (ignored) {
       // Keep the download error visible.
     }
@@ -7572,23 +7572,23 @@ async function onWhisperDownload() {
     const focusLost = !activeEl || activeEl === document.body || activeEl === cancelBtn;
     if (fromButton && focusLost) {
       const target = speech.downloaded
-        ? document.getElementById("whisper-badge")
+        ? document.getElementById("dictation-model-badge")
         : downloadBtn;
       if (target && !target.classList.contains("hidden")) target.focus();
     }
   }
 }
 
-async function onWhisperCancelDownload() {
+async function onSpeechModelCancelDownload() {
   const speech = state.speech;
   if (speech.cancelBusy || !(speech.downloading || speech.downloadPending)) return;
-  const cancelBtn = document.getElementById("whisper-cancel-download");
+  const cancelBtn = document.getElementById("dictation-model-cancel-download");
   const fromButton = document.activeElement === cancelBtn;
   speech.cancelBusy = true;
   speech.error = "";
   renderSpeech();
   try {
-    applySpeechStatus(await invokeCore("whisper_cancel_download"));
+    applySpeechStatus(await invokeCore("speech_model_cancel_download"));
   } catch (error) {
     if (!isSpeechCancelError(error)) speech.error = speechErrorMessage(error);
   } finally {
@@ -7599,8 +7599,8 @@ async function onWhisperCancelDownload() {
     const focusLost = !activeEl || activeEl === document.body || activeEl === cancelBtn;
     if (fromButton && focusLost) {
       const target = speech.downloaded
-        ? document.getElementById("whisper-badge")
-        : document.getElementById("whisper-download");
+        ? document.getElementById("dictation-model-badge")
+        : document.getElementById("dictation-model-download");
       if (target && !target.classList.contains("hidden")) target.focus();
     }
   }
@@ -7637,7 +7637,7 @@ async function onDictationButtonClick() {
   if (speech.transcribing) return;
   if (!speech.loaded) {
     try {
-      applySpeechStatus(await invokeCore("whisper_status"));
+      applySpeechStatus(await invokeCore("speech_model_status"));
     } catch (error) {
       setDictationStatus(speechErrorMessage(error), true);
       return;
@@ -7646,7 +7646,7 @@ async function onDictationButtonClick() {
   if (!speech.downloaded) {
     if (speech.downloading || speech.downloadPending) {
       setDictationStatus(
-        "Whisper Small is still downloading. Wait for it to finish, then dictate.",
+        "The dictation model is still downloading. Wait for it to finish, then dictate.",
         false
       );
     } else {
@@ -7696,7 +7696,7 @@ async function stopDictation() {
     speech.recording = false;
     speech.busy = false;
     try {
-      applySpeechStatus(await invokeCore("whisper_status"));
+      applySpeechStatus(await invokeCore("speech_model_status"));
     } catch (ignored) {
       // Keep the dictation result or error already shown.
     }
@@ -8027,7 +8027,7 @@ function updateRestartBlockedReason() {
     return "Finish dictation before restarting.";
   }
   if (state.speech.downloading || state.speech.downloadPending) {
-    return "Wait for the Whisper download to finish before restarting.";
+    return "Wait for the dictation model download to finish before restarting.";
   }
   if (state.models.pending) return "Finish signing in before restarting.";
   if (state.tp.busy) return "Finish signing in to TrainingPeaks before restarting.";
@@ -8378,10 +8378,10 @@ function bindStaticControls() {
   });
   document.getElementById("dictation-button").addEventListener("click", onDictationButtonClick);
   document.getElementById("dictation-cancel").addEventListener("click", onDictationCancel);
-  document.getElementById("whisper-download").addEventListener("click", onWhisperDownload);
+  document.getElementById("dictation-model-download").addEventListener("click", onSpeechModelDownload);
   document
-    .getElementById("whisper-cancel-download")
-    .addEventListener("click", onWhisperCancelDownload);
+    .getElementById("dictation-model-cancel-download")
+    .addEventListener("click", onSpeechModelCancelDownload);
   document.getElementById("usage-sharing").addEventListener("change", onUsageSharingChange);
   document.getElementById("build-draft").addEventListener("click", onBuildDraft);
   document.getElementById("upload-button").addEventListener("click", onUploadClick);
@@ -8412,7 +8412,7 @@ async function init() {
   updateUploadState();
   void loadTelemetryStatus();
   void startUpdates();
-  await Promise.all([loadTpStatus(), refreshModelStatus(), loadWhisperStatus()]);
+  await Promise.all([loadTpStatus(), refreshModelStatus(), loadSpeechModelStatus()]);
   notifyChatStatus();
   if (window.OpenPeaksProjects && typeof window.OpenPeaksProjects.onStatusChanged === "function") {
     window.OpenPeaksProjects.onStatusChanged();

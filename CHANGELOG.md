@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dictation now uses TinyASR instead of Whisper Small: the download is about 38 MB instead of 488 MB. Audio is still transcribed on the Mac. Open **Settings** and choose **Download dictation model** once after updating; the old Whisper model is deleted automatically.
+- Dictation understands English, Spanish, Italian and Portuguese and detects which one is spoken. Other languages that Whisper accepted are no longer supported.
+
 ## 0.2.0 — 2026-12-29
 
 - The app is now chat-first: opens on a new chat where coaches ask about their athletes and get answers with charts, dashboards and reports built from TrainingPeaks data. Workout Builder, Plan & Calendar and Settings remain as views in the sidebar.
