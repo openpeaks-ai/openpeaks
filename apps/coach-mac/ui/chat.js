@@ -3549,7 +3549,7 @@
     if (d.transcribing) return;
     if (!state.speech.loaded) {
       try {
-        applySpeechStatus(await invokeCore("whisper_status", {}));
+        applySpeechStatus(await invokeCore("speech_model_status", {}));
       } catch (error) {
         d.status = formatError(error);
         d.error = true;
@@ -3559,9 +3559,9 @@
     }
     if (!state.speech.downloaded) {
       if (state.speech.downloading || state.speech.downloadPending) {
-        d.status = "Whisper Small is still downloading. Wait for it to finish, then dictate.";
+        d.status = "The dictation model is still downloading. Wait for it to finish, then dictate.";
       } else {
-        d.status = "Download Whisper Small in Settings to dictate.";
+        d.status = "Download the dictation model in Settings to dictate.";
       }
       d.error = false;
       renderDictation();
@@ -3615,7 +3615,7 @@
       state.speech.recording = false;
       state.speech.transcribing = false;
       try {
-        applySpeechStatus(await invokeCore("whisper_status", {}));
+        applySpeechStatus(await invokeCore("speech_model_status", {}));
       } catch (error) {
         // Keep the dictation result already shown.
       }

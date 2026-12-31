@@ -40,9 +40,6 @@ jobs:
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
-      - name: Install CMake
-        run: brew install cmake
-
       - name: Install tauri-cli
         run: cargo install tauri-cli --version 2.13.1 --locked
 

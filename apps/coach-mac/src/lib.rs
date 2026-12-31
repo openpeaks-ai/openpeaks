@@ -36,7 +36,7 @@ mod scheduler;
 pub mod speech;
 pub mod update;
 
-use speech::{DictationResult, SpeechError, SpeechManager, WhisperStatus};
+use speech::{DictationResult, SpeechError, SpeechManager, SpeechStatus};
 use update::{UpdateError, UpdateManager, UpdateStatus};
 
 /// How often the open TrainingPeaks login window is checked for its session cookie.
@@ -594,22 +594,24 @@ async fn upload_workout(
 }
 
 #[tauri::command]
-fn whisper_status(state: State<'_, AppState>) -> WhisperStatus {
+fn speech_model_status(state: State<'_, AppState>) -> SpeechStatus {
     state.speech.status()
 }
 
 #[tauri::command]
-async fn whisper_download(state: State<'_, AppState>) -> Result<WhisperStatus, SpeechError> {
+async fn speech_model_download(state: State<'_, AppState>) -> Result<SpeechStatus, SpeechError> {
     state.speech.download().await
 }
 
 #[tauri::command]
-async fn whisper_cancel_download(state: State<'_, AppState>) -> Result<WhisperStatus, SpeechError> {
+async fn speech_model_cancel_download(
+    state: State<'_, AppState>,
+) -> Result<SpeechStatus, SpeechError> {
     state.speech.cancel_download().await
 }
 
 #[tauri::command]
-async fn dictation_start(state: State<'_, AppState>) -> Result<WhisperStatus, SpeechError> {
+async fn dictation_start(state: State<'_, AppState>) -> Result<SpeechStatus, SpeechError> {
     state.speech.dictation_start().await
 }
 
@@ -628,7 +630,7 @@ async fn dictation_stop(state: State<'_, AppState>) -> Result<DictationResult, S
 }
 
 #[tauri::command]
-async fn dictation_cancel(state: State<'_, AppState>) -> Result<WhisperStatus, SpeechError> {
+async fn dictation_cancel(state: State<'_, AppState>) -> Result<SpeechStatus, SpeechError> {
     state.speech.dictation_cancel().await
 }
 
@@ -784,7 +786,12 @@ pub fn run() {
                 }
                 let _ = app.set_menu(menu)?;
             }
-            let speech = SpeechManager::new(app_data_dir.join("whisper"));
+            // Debug builds share this directory with the installed app, which may
+            // be an older release that still uses the model.
+            if !cfg!(debug_assertions) {
+                speech::model::remove_legacy_model(&app_data_dir);
+            }
+            let speech = SpeechManager::new(app_data_dir.join("speech"));
             let state_file = if cfg!(debug_assertions) {
                 "telemetry-debug.json"
             } else {
@@ -845,9 +852,9 @@ pub fn run() {
             build_draft,
             analyze_draft,
             upload_workout,
-            whisper_status,
-            whisper_download,
-            whisper_cancel_download,
+            speech_model_status,
+            speech_model_download,
+            speech_model_cancel_download,
             dictation_start,
             dictation_stop,
             dictation_cancel,

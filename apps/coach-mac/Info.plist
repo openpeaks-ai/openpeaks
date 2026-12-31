@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpenPeaks uses your microphone to transcribe workout descriptions locally with Whisper.</string>
+    <string>OpenPeaks uses your microphone to transcribe workout descriptions locally on this Mac.</string>
 </dict>
 </plist>

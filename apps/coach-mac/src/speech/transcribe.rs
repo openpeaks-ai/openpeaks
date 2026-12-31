@@ -1,61 +1,87 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
-};
+use tinyasr::{DEFAULT_BEAM, DEFAULT_CONTEXT_SCORE, Files, Models, Transcription, Word, lid};
 
 use super::SpeechError;
-use super::audio::WHISPER_SAMPLE_RATE;
-use super::model::{MODEL_SHA256, MODEL_SIZE, validate_model_file};
+use super::model::{LANGUAGE_ID, RECOGNIZER, VOICE_ACTIVITY};
 
-const MAX_WORKER_THREADS: usize = 8;
-const AUDIO_CONTEXT_FRAMES_PER_SECOND: usize = 50;
-const AUDIO_CONTEXT_ALIGNMENT: usize = 256;
-const MAX_AUDIO_CONTEXT_FRAMES: usize = 1_500;
+const WORKER_THREADS: usize = 4;
 
-struct CachedContext {
-    model_path: PathBuf,
-    context: Arc<WhisperContext>,
+/// Training terms the decoder is biased toward in every language.
+const TRAINING_TERMS: [&str; 6] = ["FTP", "TSS", "RPE", "VO2 max", "sweet spot", "threshold"];
+
+/// The loaded models. Read-only, so every recording starts from a clean state.
+struct Engine {
+    recognizer: Models,
+    language_id: lid::Model,
+}
+
+impl Engine {
+    fn load(model_dir: &Path) -> Result<Self, SpeechError> {
+        let load_error = |err: &str| {
+            SpeechError::transcription(format!("Could not load the dictation model: {err}"))
+        };
+        let vad = VOICE_ACTIVITY.load(model_dir)?;
+        let mut recognizer = Models::load(Files {
+            asr: &RECOGNIZER.load(model_dir)?,
+            vad: &vad,
+        })
+        .map_err(load_error)?;
+        recognizer.set_threads(WORKER_THREADS);
+        let mut language_id =
+            lid::Model::from_bytes(&LANGUAGE_ID.load(model_dir)?).map_err(load_error)?;
+        language_id.set_vad(&vad).map_err(load_error)?;
+        language_id.set_threads(WORKER_THREADS);
+        Ok(Self {
+            recognizer,
+            language_id,
+        })
+    }
+
+    /// Returns an empty transcript when the recording contains no speech.
+    fn transcribe(&self, samples: &[f32]) -> Result<String, SpeechError> {
+        let Some((language, _)) = self.language_id.detect(samples, &self.recognizer.langs()) else {
+            return Ok(String::new());
+        };
+        let mut transcription = Transcription::new(&self.recognizer, &language, DEFAULT_BEAM)
+            .map_err(|err| SpeechError::transcription(format!("Transcription failed: {err}")))?;
+        transcription.set_context_phrases(&TRAINING_TERMS, DEFAULT_CONTEXT_SCORE);
+        transcription.push(samples);
+        transcription.finish();
+        let text = join_words(transcription.flatten());
+        if text.is_empty() {
+            return Err(SpeechError::transcription(
+                "Could not understand the recording. Dictation supports English, Spanish, Italian and Portuguese.",
+            ));
+        }
+        Ok(text)
+    }
 }
 
 #[derive(Default)]
 struct Cache {
-    context: Option<CachedContext>,
-    prepared_state: Option<WhisperState>,
+    engine: Option<(PathBuf, Arc<Engine>)>,
     closed: bool,
 }
 
-/// Caches one Whisper context plus one single-use prepared state.
-///
-/// Every transcription consumes a state that was created fresh for it, so
-/// decoder RNG and encoder context sizes are never carried between recordings.
-/// Owned by the speech manager so the loaded model is released when the cache
-/// is cleared (for example as the app exits).
+/// Caches the loaded models. Owned by the speech manager so they are released
+/// when the cache is cleared (for example as the app exits).
+#[derive(Default)]
 pub struct Transcriber {
     cache: StdMutex<Cache>,
 }
 
-impl Default for Transcriber {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Transcriber {
     pub fn new() -> Self {
-        Self {
-            cache: StdMutex::new(Cache::default()),
-        }
+        Self::default()
     }
 
-    /// Drop the cached context and prepared state, releasing the model and its
-    /// GPU resources, and refuse any later preparation.
+    /// Drop the cached models and refuse any later preparation.
     pub fn clear(&self) {
         let mut cache = self.lock_cache();
         cache.closed = true;
-        cache.prepared_state = None;
-        cache.context = None;
+        cache.engine = None;
     }
 
     fn lock_cache(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -64,191 +90,57 @@ impl Transcriber {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Load the model (validating its size and SHA-256) and create the fresh
-    /// state the next transcription will consume. Safe to call repeatedly and
-    /// concurrently with [`Transcriber::transcribe`].
-    pub fn warm_up(&self, model_path: &Path) -> Result<(), SpeechError> {
-        prepare_state(&mut self.lock_cache(), model_path)
+    /// Verify and load the models ahead of the next transcription. Safe to call
+    /// repeatedly and concurrently with [`Transcriber::transcribe`].
+    pub fn warm_up(&self, model_dir: &Path) -> Result<(), SpeechError> {
+        self.engine(model_dir).map(drop)
     }
 
-    /// Transcribe 16 kHz mono f32 samples with a fresh Whisper state per call.
-    ///
-    /// The model file's size and SHA-256 are validated before a context is
-    /// loaded; later calls reuse the cached context and a state prepared ahead
-    /// of time by [`Transcriber::warm_up`] when one is available.
-    pub fn transcribe(&self, model_path: &Path, samples: &[f32]) -> Result<String, SpeechError> {
-        let mut state = {
-            let mut cache = self.lock_cache();
-            prepare_state(&mut cache, model_path)?;
-            cache
-                .prepared_state
-                .take()
-                .expect("prepare_state stores a state on success")
-        };
-        transcribe_with_state(&mut state, samples)
-    }
-}
-
-fn create_state(context: &WhisperContext) -> Result<WhisperState, SpeechError> {
-    context.create_state().map_err(|err| {
-        SpeechError::transcription(format!("Could not create the Whisper state: {err}"))
-    })
-}
-
-fn prepare_state(cache: &mut Cache, model_path: &Path) -> Result<(), SpeechError> {
-    if cache.closed {
-        return Err(SpeechError::transcription(
-            "Whisper transcription is unavailable while the app is closing.",
-        ));
+    /// Transcribe 16 kHz mono f32 samples in the language that is spoken.
+    pub fn transcribe(&self, model_dir: &Path, samples: &[f32]) -> Result<String, SpeechError> {
+        self.engine(model_dir)?.transcribe(samples)
     }
 
-    let cached = cache
-        .context
-        .as_ref()
-        .filter(|entry| entry.model_path == model_path);
-    if let Some(entry) = cached {
-        if cache.prepared_state.is_none() {
-            cache.prepared_state = Some(create_state(&entry.context)?);
+    /// Loading happens under the lock so concurrent callers share one load.
+    fn engine(&self, model_dir: &Path) -> Result<Arc<Engine>, SpeechError> {
+        let mut cache = self.lock_cache();
+        if cache.closed {
+            return Err(SpeechError::transcription(
+                "Transcription is unavailable while the app is closing.",
+            ));
         }
-        return Ok(());
+        if let Some((dir, engine)) = &cache.engine
+            && dir == model_dir
+        {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Engine::load(model_dir)?);
+        cache.engine = Some((model_dir.to_path_buf(), engine.clone()));
+        Ok(engine)
     }
-
-    validate_model_file(model_path, MODEL_SIZE, MODEL_SHA256)?;
-    let context = WhisperContext::new_with_params(model_path, WhisperContextParameters::new())
-        .map_err(|err| {
-            SpeechError::transcription(format!("Could not load the Whisper model: {err}"))
-        })?;
-    let state = create_state(&context)?;
-    cache.context = Some(CachedContext {
-        model_path: model_path.to_path_buf(),
-        context: Arc::new(context),
-    });
-    cache.prepared_state = Some(state);
-    Ok(())
 }
 
-fn worker_threads() -> i32 {
-    std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, MAX_WORKER_THREADS) as i32
-}
-
-/// Encoder context frames (20 ms each) needed for `sample_count` samples,
-/// aligned to the native K/V padding and capped at the model's 30-second
-/// maximum so longer recordings keep the original full context.
-fn audio_context_frames(sample_count: usize) -> i32 {
-    let samples_per_frame = WHISPER_SAMPLE_RATE as usize / AUDIO_CONTEXT_FRAMES_PER_SECOND;
-    let required = sample_count
-        .div_ceil(samples_per_frame)
-        .clamp(1, MAX_AUDIO_CONTEXT_FRAMES);
-    (required.div_ceil(AUDIO_CONTEXT_ALIGNMENT) * AUDIO_CONTEXT_ALIGNMENT)
-        .min(MAX_AUDIO_CONTEXT_FRAMES) as i32
-}
-
-fn decode_params(sample_count: usize) -> FullParams<'static, 'static> {
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_n_threads(worker_threads());
-    params.set_language(None);
-    params.set_audio_ctx(audio_context_frames(sample_count));
-    params.set_translate(false);
-    params.set_no_context(true);
-    params.set_no_timestamps(true);
-    params.set_suppress_blank(true);
-    params.set_suppress_nst(true);
-    params.set_print_progress(false);
-    params.set_print_realtime(false);
-    params.set_print_timestamps(false);
-    params.set_print_special(false);
-    params
-}
-
-fn transcribe_with_state(state: &mut WhisperState, samples: &[f32]) -> Result<String, SpeechError> {
-    state
-        .full(decode_params(samples.len()), samples)
-        .map_err(|err| {
-            SpeechError::transcription(format!("Whisper transcription failed: {err}"))
-        })?;
-
-    let mut segments = Vec::new();
-    for segment in state.as_iter() {
-        let text = segment.to_str_lossy().map_err(|err| {
-            SpeechError::transcription(format!(
-                "Could not read a Whisper transcription segment: {err}"
-            ))
-        })?;
-        segments.push(text.into_owned());
-    }
-    Ok(join_segments(segments.iter().map(String::as_str)))
-}
-
-fn join_segments<'a>(segments: impl Iterator<Item = &'a str>) -> String {
+fn join_words(words: impl Iterator<Item = Word>) -> String {
     let mut joined = String::new();
-    for segment in segments {
-        let trimmed = segment.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if !joined.is_empty() {
+    for word in words {
+        if !word.join && !joined.is_empty() {
             joined.push(' ');
         }
-        joined.push_str(trimmed);
+        joined.push_str(&word.text);
     }
     joined
-}
-
-/// Transcribe 16 kHz mono f32 samples locally with the pinned Whisper model.
-///
-/// This creates a transcriber for the call and drops the loaded context and
-/// its prepared state before returning. The app manager keeps a long-lived
-/// [`Transcriber`] that caches the context and prepares a fresh state per
-/// recording.
-pub fn transcribe_samples(model_path: &Path, samples: &[f32]) -> Result<String, SpeechError> {
-    Transcriber::new().transcribe(model_path, samples)
 }
 
 /// Run local inference off the async runtime for one recording.
 pub async fn transcribe_recording(
     transcriber: Arc<Transcriber>,
-    model_path: PathBuf,
+    model_dir: PathBuf,
     capture: super::audio::Capture,
 ) -> Result<String, SpeechError> {
     tokio::task::spawn_blocking(move || {
         let samples = capture.finish()?;
-        transcriber.transcribe(&model_path, &samples)
+        transcriber.transcribe(&model_dir, &samples)
     })
     .await
-    .map_err(|err| {
-        SpeechError::transcription(format!("Whisper transcription task failed: {err}"))
-    })?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audio_context_is_aligned_and_capped() {
-        let rate = WHISPER_SAMPLE_RATE as usize;
-        assert_eq!(audio_context_frames(1), 256);
-        assert_eq!(audio_context_frames(5 * rate), 256);
-        assert_eq!(audio_context_frames(11 * rate), 768);
-        assert_eq!(audio_context_frames(25 * rate + rate * 3 / 5), 1_280);
-        assert_eq!(audio_context_frames(25 * rate + rate * 3 / 5 + 1), 1_500);
-        assert_eq!(audio_context_frames(30 * rate), 1_500);
-        assert_eq!(audio_context_frames(31 * rate), 1_500);
-    }
-
-    #[test]
-    fn joins_trimmed_segments_with_single_spaces() {
-        let joined =
-            join_segments(["  First segment  ", "", "   ", "\nSecond segment\n"].into_iter());
-        assert_eq!(joined, "First segment Second segment");
-    }
-
-    #[test]
-    fn joining_no_content_yields_empty_transcript() {
-        assert_eq!(join_segments(std::iter::empty()), "");
-        assert_eq!(join_segments([" ", "\n", "\t"].into_iter()), "");
-    }
+    .map_err(|err| SpeechError::transcription(format!("Transcription task failed: {err}")))?
 }

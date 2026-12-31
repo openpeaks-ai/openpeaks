@@ -15,8 +15,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust stable
         run: rustup toolchain install stable --profile minimal && rustup default stable
-      - name: Install CMake
-        run: brew install cmake
       - name: Check UI script syntax
         run: for f in apps/coach-mac/ui/*.js; do node --check "$f"; done
       - name: Test workspace

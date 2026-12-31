@@ -3,26 +3,89 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::SpeechError;
 
-pub const MODEL_FILE_NAME: &str = "ggml-small.bin";
-pub const MODEL_DISPLAY_NAME: &str = "Whisper Small (multilingual)";
-pub const MODEL_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin";
-pub const MODEL_FALLBACK_URL: &str =
-    "https://huggingface.co/ggml-org/whisper.cpp/resolve/main/ggml-small.bin";
-pub const MODEL_SIZE: u64 = 487_601_967;
-pub const MODEL_SHA256: &str = "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b";
+pub const MODEL_DISPLAY_NAME: &str = "TinyASR (English, Spanish, Italian, Portuguese)";
+const MODEL_BASE_URL: &str = "https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models";
+
+/// One pinned, gzip-compressed model file.
+#[derive(Debug)]
+pub struct ModelFile {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+/// Speech recognizer for English, Spanish, Italian and Portuguese.
+pub const RECOGNIZER: ModelFile = ModelFile {
+    name: "en-es-it-pt.tzf.gz",
+    size: 32_201_841,
+    sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+};
+/// Spoken language identification, which picks the recognizer's language.
+pub const LANGUAGE_ID: ModelFile = ModelFile {
+    name: "tinylid.bin.gz",
+    size: 3_877_996,
+    sha256: "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+};
+/// Silero voice activity detection.
+pub const VOICE_ACTIVITY: ModelFile = ModelFile {
+    name: "silero_vad.onnx.gz",
+    size: 1_936_861,
+    sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+};
+const MODEL_FILES: [&ModelFile; 3] = [&RECOGNIZER, &LANGUAGE_ID, &VOICE_ACTIVITY];
+pub const MODEL_SIZE: u64 = RECOGNIZER.size + LANGUAGE_ID.size + VOICE_ACTIVITY.size;
 
 const HASH_CHUNK_SIZE: usize = 64 * 1024;
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// App-owned store for the single pinned Whisper model.
+impl ModelFile {
+    fn is_present(&self, dir: &Path) -> bool {
+        std::fs::metadata(dir.join(self.name))
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == self.size)
+    }
+
+    /// Verify the file's exact size and SHA-256, then decompress it into memory.
+    pub fn load(&self, dir: &Path) -> Result<Vec<u8>, SpeechError> {
+        let compressed = std::fs::read(dir.join(self.name)).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                SpeechError::model_missing()
+            } else {
+                SpeechError::io(format!("Could not read the dictation model file: {err}"))
+            }
+        })?;
+        if compressed.len() as u64 != self.size {
+            return Err(SpeechError::checksum(format!(
+                "Dictation model size mismatch: expected {} bytes, found {}.",
+                self.size,
+                compressed.len()
+            )));
+        }
+        let digest = format!("{:x}", Sha256::digest(&compressed));
+        if digest != self.sha256 {
+            return Err(SpeechError::checksum(format!(
+                "Dictation model checksum mismatch: expected {}, found {digest}.",
+                self.sha256
+            )));
+        }
+        let mut contents = Vec::new();
+        GzDecoder::new(compressed.as_slice())
+            .read_to_end(&mut contents)
+            .map_err(|err| {
+                SpeechError::io(format!("Could not decompress the dictation model: {err}"))
+            })?;
+        Ok(contents)
+    }
+}
+
+/// App-owned store for the pinned dictation model files.
 #[derive(Debug, Clone)]
 pub struct ModelStore {
     dir: PathBuf,
@@ -37,28 +100,32 @@ impl ModelStore {
         &self.dir
     }
 
-    pub fn model_path(&self) -> PathBuf {
-        self.dir.join(MODEL_FILE_NAME)
-    }
-
-    /// A completed model is present at its expected byte size.
+    /// Every model file is present at its expected byte size.
     pub fn is_downloaded(&self) -> bool {
-        std::fs::metadata(self.model_path())
-            .map(|metadata| metadata.is_file() && metadata.len() == MODEL_SIZE)
-            .unwrap_or(false)
+        MODEL_FILES.iter().all(|file| file.is_present(&self.dir))
     }
 }
 
-fn unique_part_path(dir: &Path) -> PathBuf {
+/// Remove the dictation model that releases up to 0.2.0 downloaded. Only that
+/// file is deleted; its directory goes too when nothing else is in it.
+pub fn remove_legacy_model(app_data_dir: &Path) {
+    let dir = app_data_dir.join("whisper");
+    match std::fs::remove_file(dir.join("ggml-small.bin")) {
+        Ok(()) => {
+            let _ = std::fs::remove_dir(dir);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!("Could not remove the old dictation model: {err}"),
+    }
+}
+
+fn unique_part_path(dir: &Path, name: &str) -> PathBuf {
     let counter = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(
-        "{MODEL_FILE_NAME}.{}.{counter}.part",
-        std::process::id()
-    ))
+    dir.join(format!("{name}.{}.{counter}.part", std::process::id()))
 }
 
 fn cancelled_download_error() -> SpeechError {
-    SpeechError::download("Whisper model download was cancelled.")
+    SpeechError::download("Dictation model download was cancelled.")
 }
 
 /// Hash a file with SHA-256, optionally stopping between chunks when cancelled.
@@ -67,7 +134,7 @@ pub fn sha256_file(path: &Path, cancel: Option<&CancellationToken>) -> Result<St
         if err.kind() == std::io::ErrorKind::NotFound {
             SpeechError::model_missing()
         } else {
-            SpeechError::io(format!("Could not open the Whisper model file: {err}"))
+            SpeechError::io(format!("Could not open the dictation model file: {err}"))
         }
     })?;
     let mut reader = BufReader::new(file);
@@ -78,7 +145,7 @@ pub fn sha256_file(path: &Path, cancel: Option<&CancellationToken>) -> Result<St
             return Err(cancelled_download_error());
         }
         let read = reader.read(&mut buffer).map_err(|err| {
-            SpeechError::io(format!("Could not read the Whisper model file: {err}"))
+            SpeechError::io(format!("Could not read the dictation model file: {err}"))
         })?;
         if read == 0 {
             break;
@@ -86,43 +153,6 @@ pub fn sha256_file(path: &Path, cancel: Option<&CancellationToken>) -> Result<St
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// Verify a model file's exact size and SHA-256 before it is used for inference.
-pub fn validate_model_file(
-    path: &Path,
-    expected_size: u64,
-    expected_sha256: &str,
-) -> Result<(), SpeechError> {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(SpeechError::model_missing());
-        }
-        Err(err) => {
-            return Err(SpeechError::io(format!(
-                "Could not inspect the Whisper model file: {err}"
-            )));
-        }
-    };
-    if !metadata.is_file() {
-        return Err(SpeechError::checksum(
-            "The Whisper model path is not a file.",
-        ));
-    }
-    if metadata.len() != expected_size {
-        return Err(SpeechError::checksum(format!(
-            "Whisper model size mismatch: expected {expected_size} bytes, found {}.",
-            metadata.len()
-        )));
-    }
-    let digest = sha256_file(path, None)?;
-    if !digest.eq_ignore_ascii_case(expected_sha256) {
-        return Err(SpeechError::checksum(format!(
-            "Whisper model checksum mismatch: expected {expected_sha256}, found {digest}."
-        )));
-    }
-    Ok(())
 }
 
 /// Verify a `.part` download and atomically rename it to `final_path`.
@@ -144,7 +174,7 @@ pub fn commit_part_file(
     if let Err(err) = std::fs::rename(part, final_path) {
         let _ = std::fs::remove_file(part);
         return Err(SpeechError::io(format!(
-            "Could not finalize the Whisper model download: {err}"
+            "Could not finalize the dictation model download: {err}"
         )));
     }
     Ok(())
@@ -163,14 +193,14 @@ fn verify_part(
         .map_err(|err| SpeechError::io(format!("Could not inspect the partial download: {err}")))?;
     if metadata.len() != expected_size {
         return Err(SpeechError::checksum(format!(
-            "Downloaded Whisper model size mismatch: expected {expected_size} bytes, found {}.",
+            "Downloaded dictation model size mismatch: expected {expected_size} bytes, found {}.",
             metadata.len()
         )));
     }
     let digest = sha256_file(part, cancel)?;
     if !digest.eq_ignore_ascii_case(expected_sha256) {
         return Err(SpeechError::checksum(format!(
-            "Downloaded Whisper model checksum mismatch: expected {expected_sha256}, found {digest}."
+            "Downloaded dictation model checksum mismatch: expected {expected_sha256}, found {digest}."
         )));
     }
     Ok(())
@@ -199,9 +229,9 @@ impl Drop for PartFileGuard {
     }
 }
 
-/// Download the pinned Whisper model to a unique `.part` file, verify it, and
-/// atomically commit it. The pinned URL is tried first; an unavailable pinned
-/// URL falls back to the alternate Hugging Face repository.
+/// Download every pinned model file that is not installed yet. Each file goes
+/// to a unique `.part` file, is verified, and is then committed atomically, so
+/// a cancelled or failed download resumes at the first missing file.
 pub async fn download_model(
     store: &ModelStore,
     progress: &AtomicU64,
@@ -211,13 +241,9 @@ pub async fn download_model(
         .await
         .map_err(|err| {
             SpeechError::io(format!(
-                "Could not create the Whisper model directory: {err}"
+                "Could not create the dictation model directory: {err}"
             ))
         })?;
-
-    let part_path = unique_part_path(store.dir());
-    let mut guard = PartFileGuard::new(part_path.clone());
-    progress.store(0, Ordering::SeqCst);
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("OpenPeaks-Coach/", env!("CARGO_PKG_VERSION")))
@@ -226,71 +252,59 @@ pub async fn download_model(
             SpeechError::download(format!("Could not initialize the model download: {err}"))
         })?;
 
-    let urls = [MODEL_URL, MODEL_FALLBACK_URL];
-    let mut last_error = None;
-    for (index, url) in urls.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err(cancelled_download_error());
+    let mut completed = 0;
+    for file in MODEL_FILES {
+        if !file.is_present(store.dir()) {
+            progress.store(completed, Ordering::SeqCst);
+            download_file(&client, file, store.dir(), completed, progress, cancel).await?;
         }
-        let _ = tokio::fs::remove_file(&part_path).await;
-        progress.store(0, Ordering::SeqCst);
-
-        match download_from_url(&client, url, &part_path, progress, cancel).await {
-            Ok(()) => {
-                let part_for_commit = part_path.clone();
-                let final_path = store.model_path();
-                let cancel_for_commit = cancel.clone();
-                let verified = tokio::task::spawn_blocking(move || {
-                    commit_part_file(
-                        &part_for_commit,
-                        &final_path,
-                        MODEL_SIZE,
-                        MODEL_SHA256,
-                        Some(&cancel_for_commit),
-                    )
-                })
-                .await
-                .map_err(|err| {
-                    SpeechError::download(format!("Could not verify the Whisper model: {err}"))
-                })?;
-
-                match verified {
-                    Ok(()) => {
-                        guard.disarm();
-                        return Ok(());
-                    }
-                    Err(err) => {
-                        let _ = tokio::fs::remove_file(&part_path).await;
-                        progress.store(0, Ordering::SeqCst);
-                        return Err(err);
-                    }
-                }
-            }
-            Err(err) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                progress.store(0, Ordering::SeqCst);
-                if cancel.is_cancelled() {
-                    return Err(err);
-                }
-                let has_fallback = index + 1 < urls.len();
-                if err.code() == "download" && has_fallback {
-                    last_error = Some(err);
-                    continue;
-                }
-                return Err(err);
-            }
-        }
+        completed += file.size;
     }
+    progress.store(completed, Ordering::SeqCst);
+    Ok(())
+}
 
-    Err(last_error.unwrap_or_else(|| {
-        SpeechError::download("Could not download the Whisper model from any source.")
-    }))
+async fn download_file(
+    client: &reqwest::Client,
+    file: &'static ModelFile,
+    dir: &Path,
+    completed: u64,
+    progress: &AtomicU64,
+    cancel: &CancellationToken,
+) -> Result<(), SpeechError> {
+    let part_path = unique_part_path(dir, file.name);
+    let mut guard = PartFileGuard::new(part_path.clone());
+    let url = format!("{MODEL_BASE_URL}/{}", file.name);
+    download_from_url(
+        client, &url, &part_path, file.size, completed, progress, cancel,
+    )
+    .await?;
+
+    let final_path = dir.join(file.name);
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        commit_part_file(
+            &part_path,
+            &final_path,
+            file.size,
+            file.sha256,
+            Some(&cancel),
+        )
+    })
+    .await
+    .map_err(|err| {
+        SpeechError::download(format!("Could not verify the dictation model: {err}"))
+    })??;
+    guard.disarm();
+    Ok(())
 }
 
 async fn download_from_url(
     client: &reqwest::Client,
     url: &str,
     part_path: &Path,
+    expected_size: u64,
+    completed: u64,
     progress: &AtomicU64,
     cancel: &CancellationToken,
 ) -> Result<(), SpeechError> {
@@ -298,20 +312,20 @@ async fn download_from_url(
         biased;
         _ = cancel.cancelled() => return Err(cancelled_download_error()),
         response = client.get(url).send() => response.map_err(|err| {
-            SpeechError::download(format!("Whisper model download request failed: {err}"))
+            SpeechError::download(format!("Dictation model download request failed: {err}"))
         })?,
     };
 
     let status = response.status();
     if !status.is_success() {
         return Err(SpeechError::download(format!(
-            "Whisper model download returned HTTP {status}."
+            "Dictation model download returned HTTP {status}."
         )));
     }
 
     let mut file = tokio::fs::File::create(part_path).await.map_err(|err| {
         SpeechError::io(format!(
-            "Could not create the Whisper model download file: {err}"
+            "Could not create the dictation model download file: {err}"
         ))
     })?;
     let mut downloaded: u64 = 0;
@@ -320,7 +334,7 @@ async fn download_from_url(
             biased;
             _ = cancel.cancelled() => return Err(cancelled_download_error()),
             chunk = response.chunk() => chunk.map_err(|err| {
-                SpeechError::download(format!("Whisper model download stream failed: {err}"))
+                SpeechError::download(format!("Dictation model download stream failed: {err}"))
             })?,
         };
         let Some(bytes) = next else {
@@ -330,20 +344,22 @@ async fn download_from_url(
             continue;
         }
         let new_total = downloaded.saturating_add(bytes.len() as u64);
-        if new_total > MODEL_SIZE {
+        if new_total > expected_size {
             return Err(SpeechError::download(format!(
-                "Whisper model download exceeded the expected size of {MODEL_SIZE} bytes."
+                "Dictation model download exceeded the expected size of {expected_size} bytes."
             )));
         }
         file.write_all(&bytes).await.map_err(|err| {
-            SpeechError::io(format!("Could not write the Whisper model download: {err}"))
+            SpeechError::io(format!(
+                "Could not write the dictation model download: {err}"
+            ))
         })?;
         downloaded = new_total;
-        progress.store(downloaded, Ordering::SeqCst);
+        progress.store(completed + downloaded, Ordering::SeqCst);
     }
     file.flush().await.map_err(|err| {
         SpeechError::io(format!(
-            "Could not finish the Whisper model download: {err}"
+            "Could not finish the dictation model download: {err}"
         ))
     })?;
     drop(file);
@@ -351,9 +367,9 @@ async fn download_from_url(
     if cancel.is_cancelled() {
         return Err(cancelled_download_error());
     }
-    if downloaded != MODEL_SIZE {
+    if downloaded != expected_size {
         return Err(SpeechError::download(format!(
-            "Whisper model download size mismatch: expected {MODEL_SIZE} bytes, received {downloaded}."
+            "Dictation model download size mismatch: expected {expected_size} bytes, received {downloaded}."
         )));
     }
     Ok(())
@@ -366,7 +382,7 @@ mod tests {
     #[test]
     fn checksum_mismatch_rejects_part_and_keeps_existing_model() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let final_path = dir.path().join(MODEL_FILE_NAME);
+        let final_path = dir.path().join(RECOGNIZER.name);
         let previous = b"previously verified model";
         std::fs::write(&final_path, previous).expect("write previous model");
 
@@ -396,14 +412,14 @@ mod tests {
     #[test]
     fn size_mismatch_rejects_part_and_keeps_existing_model() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let final_path = dir.path().join(MODEL_FILE_NAME);
+        let final_path = dir.path().join(RECOGNIZER.name);
         let previous = b"previously verified model";
         std::fs::write(&final_path, previous).expect("write previous model");
 
         let part_path = dir.path().join("short.part");
         std::fs::write(&part_path, b"short").expect("write part");
 
-        let error = commit_part_file(&part_path, &final_path, 100, MODEL_SHA256, None)
+        let error = commit_part_file(&part_path, &final_path, 100, RECOGNIZER.sha256, None)
             .expect_err("size mismatch must be rejected");
 
         assert_eq!(error.code(), "checksum");
@@ -417,7 +433,7 @@ mod tests {
     #[test]
     fn commit_replaces_final_only_after_verification() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let final_path = dir.path().join(MODEL_FILE_NAME);
+        let final_path = dir.path().join(RECOGNIZER.name);
         std::fs::write(&final_path, b"old model").expect("write old model");
 
         let part_path = dir.path().join("good.part");
@@ -436,5 +452,58 @@ mod tests {
 
         assert!(!part_path.exists());
         assert_eq!(std::fs::read(&final_path).expect("read model"), contents);
+    }
+
+    #[test]
+    fn model_is_downloaded_only_when_every_file_is_complete() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = ModelStore::new(dir.path().to_path_buf());
+        for file in MODEL_FILES {
+            assert!(!store.is_downloaded(), "{} is still missing", file.name);
+            File::create(dir.path().join(file.name))
+                .and_then(|created| created.set_len(file.size))
+                .expect("create model file");
+        }
+        assert!(store.is_downloaded());
+
+        File::create(dir.path().join(LANGUAGE_ID.name))
+            .and_then(|truncated| truncated.set_len(LANGUAGE_ID.size - 1))
+            .expect("truncate model file");
+        assert!(!store.is_downloaded());
+    }
+
+    #[test]
+    fn corrupted_model_file_is_rejected_on_load() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert_eq!(
+            VOICE_ACTIVITY.load(dir.path()).expect_err("missing").code(),
+            "model_missing"
+        );
+        File::create(dir.path().join(VOICE_ACTIVITY.name))
+            .and_then(|created| created.set_len(VOICE_ACTIVITY.size))
+            .expect("create model file");
+        assert_eq!(
+            VOICE_ACTIVITY.load(dir.path()).expect_err("corrupt").code(),
+            "checksum"
+        );
+    }
+
+    #[test]
+    fn legacy_cleanup_removes_only_the_old_model() {
+        let app_data = tempfile::tempdir().expect("temp dir");
+        remove_legacy_model(app_data.path());
+
+        let legacy = app_data.path().join("whisper");
+        std::fs::create_dir(&legacy).expect("create legacy dir");
+        std::fs::write(legacy.join("ggml-small.bin"), b"old").expect("write model");
+        std::fs::write(legacy.join("other.txt"), b"keep").expect("write other file");
+        remove_legacy_model(app_data.path());
+        assert!(!legacy.join("ggml-small.bin").exists());
+        assert!(legacy.join("other.txt").exists());
+
+        std::fs::remove_file(legacy.join("other.txt")).expect("remove other file");
+        std::fs::write(legacy.join("ggml-small.bin"), b"old").expect("write model");
+        remove_legacy_model(app_data.path());
+        assert!(!legacy.exists());
     }
 }

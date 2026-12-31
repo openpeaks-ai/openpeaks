@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use openpeaks_coach_mac::speech::transcribe::{Transcriber, transcribe_samples};
+use openpeaks_coach_mac::speech::transcribe::Transcriber;
 
 const SAMPLE_RATE: usize = 16_000;
 
@@ -9,8 +9,11 @@ fn required_env(name: &str, what: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must point at {what}"))
 }
 
-fn model_path() -> PathBuf {
-    PathBuf::from(required_env("OPENPEAKS_WHISPER_MODEL", "ggml-small.bin"))
+fn model_dir() -> PathBuf {
+    PathBuf::from(required_env(
+        "OPENPEAKS_SPEECH_MODEL",
+        "the directory with the pinned model files",
+    ))
 }
 
 fn load_wav(path: &str) -> Vec<f32> {
@@ -36,7 +39,7 @@ fn load_wav(path: &str) -> Vec<f32> {
 }
 
 fn load_jfk() -> Vec<f32> {
-    load_wav(&required_env("OPENPEAKS_WHISPER_SAMPLE", "jfk.wav"))
+    load_wav(&required_env("OPENPEAKS_SPEECH_SAMPLE", "jfk.wav"))
 }
 
 fn assert_jfk_transcript(text: &str) {
@@ -53,7 +56,7 @@ fn assert_jfk_transcript(text: &str) {
 
 fn load_non_english() -> Vec<f32> {
     let samples = load_wav(&required_env(
-        "OPENPEAKS_WHISPER_NON_ENGLISH_SAMPLE",
+        "OPENPEAKS_SPEECH_NON_ENGLISH_SAMPLE",
         "an over-30-second non-English 16 kHz mono WAV",
     ));
     assert!(
@@ -64,25 +67,27 @@ fn load_non_english() -> Vec<f32> {
 }
 
 #[test]
-#[ignore = "requires OPENPEAKS_WHISPER_MODEL and OPENPEAKS_WHISPER_SAMPLE pointing at the pinned model and jfk.wav"]
+#[ignore = "requires OPENPEAKS_SPEECH_MODEL and OPENPEAKS_SPEECH_SAMPLE pointing at the pinned model files and jfk.wav"]
 fn transcribes_jfk_sample_with_production_transcription() {
     let samples = load_jfk();
 
-    let text = transcribe_samples(&model_path(), &samples).expect("local Whisper transcription");
-    eprintln!("Whisper transcript: {text}");
+    let text = Transcriber::new()
+        .transcribe(&model_dir(), &samples)
+        .expect("local transcription");
+    eprintln!("transcript: {text}");
     assert_jfk_transcript(&text);
 }
 
 #[test]
-#[ignore = "benchmark: requires OPENPEAKS_WHISPER_MODEL and OPENPEAKS_WHISPER_SAMPLE"]
+#[ignore = "benchmark: requires OPENPEAKS_SPEECH_MODEL and OPENPEAKS_SPEECH_SAMPLE"]
 fn reports_cold_and_warm_transcription_latency() {
-    let model_path = model_path();
+    let model_dir = model_dir();
     let samples = load_jfk();
     let transcriber = Transcriber::new();
 
     let started = Instant::now();
     let text = transcriber
-        .transcribe(&model_path, &samples)
+        .transcribe(&model_dir, &samples)
         .expect("cold transcription");
     let cold = started.elapsed();
     assert_jfk_transcript(&text);
@@ -91,7 +96,7 @@ fn reports_cold_and_warm_transcription_latency() {
     for _ in 0..3 {
         let started = Instant::now();
         let text = transcriber
-            .transcribe(&model_path, &samples)
+            .transcribe(&model_dir, &samples)
             .expect("warm transcription");
         let warm = started.elapsed();
         assert_jfk_transcript(&text);
@@ -100,10 +105,10 @@ fn reports_cold_and_warm_transcription_latency() {
 
     // Preparation happens during recording in the app, so it is outside the timer.
     for _ in 0..3 {
-        transcriber.warm_up(&model_path).expect("warm up");
+        transcriber.warm_up(&model_dir).expect("warm up");
         let started = Instant::now();
         let text = transcriber
-            .transcribe(&model_path, &samples)
+            .transcribe(&model_dir, &samples)
             .expect("prewarmed transcription");
         let prewarmed = started.elapsed();
         assert_jfk_transcript(&text);
@@ -112,24 +117,24 @@ fn reports_cold_and_warm_transcription_latency() {
 }
 
 #[test]
-#[ignore = "requires OPENPEAKS_WHISPER_MODEL, OPENPEAKS_WHISPER_SAMPLE, OPENPEAKS_WHISPER_NON_ENGLISH_SAMPLE and OPENPEAKS_WHISPER_NON_ENGLISH_EXPECTED"]
+#[ignore = "requires OPENPEAKS_SPEECH_MODEL, OPENPEAKS_SPEECH_SAMPLE, OPENPEAKS_SPEECH_NON_ENGLISH_SAMPLE and OPENPEAKS_SPEECH_NON_ENGLISH_EXPECTED"]
 fn transcribes_non_english_sample_between_english_recordings() {
-    let model_path = model_path();
+    let model_dir = model_dir();
     let jfk = load_jfk();
     let non_english = load_non_english();
     let expected = normalize_transcript(&required_env(
-        "OPENPEAKS_WHISPER_NON_ENGLISH_EXPECTED",
+        "OPENPEAKS_SPEECH_NON_ENGLISH_EXPECTED",
         "a distinctive phrase spoken in the non-English sample",
     ));
     let transcriber = Transcriber::new();
 
     let first = transcriber
-        .transcribe(&model_path, &jfk)
+        .transcribe(&model_dir, &jfk)
         .expect("first English transcription");
     assert_jfk_transcript(&first);
 
     let foreign = transcriber
-        .transcribe(&model_path, &non_english)
+        .transcribe(&model_dir, &non_english)
         .expect("non-English transcription");
     eprintln!("non-English transcript length: {}", foreign.len());
     assert!(
@@ -138,15 +143,27 @@ fn transcribes_non_english_sample_between_english_recordings() {
     );
 
     let second = transcriber
-        .transcribe(&model_path, &jfk)
+        .transcribe(&model_dir, &jfk)
         .expect("second English transcription");
     assert_jfk_transcript(&second);
 }
 
 #[test]
-#[ignore = "benchmark: requires OPENPEAKS_WHISPER_MODEL and OPENPEAKS_WHISPER_NON_ENGLISH_SAMPLE"]
-fn reports_audio_context_latency() {
-    let model_path = model_path();
+#[ignore = "requires OPENPEAKS_SPEECH_MODEL"]
+fn silence_yields_an_empty_transcript() {
+    let transcriber = Transcriber::new();
+    for samples in [&[][..], &[0.0; 160], &vec![0.0; 5 * SAMPLE_RATE]] {
+        let text = transcriber
+            .transcribe(&model_dir(), samples)
+            .expect("silent transcription");
+        assert_eq!(text, "", "{} silent samples", samples.len());
+    }
+}
+
+#[test]
+#[ignore = "benchmark: requires OPENPEAKS_SPEECH_MODEL and OPENPEAKS_SPEECH_NON_ENGLISH_SAMPLE"]
+fn reports_latency_by_recording_length() {
+    let model_dir = model_dir();
     let samples = load_non_english();
     let transcriber = Transcriber::new();
 
@@ -154,7 +171,7 @@ fn reports_audio_context_latency() {
         let prefix = &samples[..seconds * SAMPLE_RATE];
         let started = Instant::now();
         transcriber
-            .transcribe(&model_path, prefix)
+            .transcribe(&model_dir, prefix)
             .expect("prefix transcription");
         eprintln!(
             "seconds={seconds} elapsed_ms={}",

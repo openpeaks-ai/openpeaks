@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-speech-model-download"
+description = "Enables the speech_model_download command without any pre-configured scope."
+commands.allow = ["speech_model_download"]
+
+[[permission]]
+identifier = "deny-speech-model-download"
+description = "Denies the speech_model_download command without any pre-configured scope."
+commands.deny = ["speech_model_download"]
