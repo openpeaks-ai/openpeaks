@@ -220,6 +220,23 @@ pub fn sample_channel_coverage(detaildata: Option<&Value>) -> SampleChannelCover
     }
 }
 
+/// Adds a peak, keeping one record per athlete, workout, channel and exact
+/// interval (same f64 bits) with the highest value.
+fn push_peak(peaks: &mut Vec<PeakRecord>, peak: PeakRecord) {
+    if let Some(existing) = peaks.iter_mut().find(|p| {
+        p.athlete_id == peak.athlete_id
+            && p.workout_id == peak.workout_id
+            && p.channel == peak.channel
+            && p.interval_seconds.to_bits() == peak.interval_seconds.to_bits()
+    }) {
+        if peak.value > existing.value {
+            existing.value = peak.value;
+        }
+    } else {
+        peaks.push(peak);
+    }
+}
+
 /// Parses `/details` and `/detaildata` of one workout into peak, zone, lap and sample records.
 #[allow(clippy::too_many_arguments)]
 pub fn parse_workout_data(
@@ -257,16 +274,19 @@ pub fn parse_workout_data(
                     .and_then(Value::as_f64)
                     .filter(|value| value.is_finite() && *value > 0.0);
                 if let (Some(interval), Some(value)) = (interval, value) {
-                    peaks.push(PeakRecord {
-                        athlete_id,
-                        athlete: athlete.to_owned(),
-                        workout_id,
-                        day,
-                        discipline,
-                        channel: channel.to_owned(),
-                        interval_seconds: interval,
-                        value,
-                    });
+                    push_peak(
+                        &mut peaks,
+                        PeakRecord {
+                            athlete_id,
+                            athlete: athlete.to_owned(),
+                            workout_id,
+                            day,
+                            discipline,
+                            channel: channel.to_owned(),
+                            interval_seconds: interval,
+                            value,
+                        },
+                    );
                 }
             }
         }
@@ -294,16 +314,19 @@ pub fn parse_workout_data(
                     .and_then(Value::as_f64)
                     .filter(|value| value.is_finite() && *value > 0.0);
                 if let (Some(interval), Some(value)) = (interval, value) {
-                    peaks.push(PeakRecord {
-                        athlete_id,
-                        athlete: athlete.to_owned(),
-                        workout_id,
-                        day,
-                        discipline,
-                        channel: channel.to_owned(),
-                        interval_seconds: interval,
-                        value,
-                    });
+                    push_peak(
+                        &mut peaks,
+                        PeakRecord {
+                            athlete_id,
+                            athlete: athlete.to_owned(),
+                            workout_id,
+                            day,
+                            discipline,
+                            channel: channel.to_owned(),
+                            interval_seconds: interval,
+                            value,
+                        },
+                    );
                 }
             }
         }

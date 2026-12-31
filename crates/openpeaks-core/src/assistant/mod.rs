@@ -1082,10 +1082,17 @@ fn push_cancelled_results(
 
 fn derive_title(text: &str) -> Option<String> {
     let line = text.lines().find(|line| !line.trim().is_empty())?;
+    let words: Vec<&str> = line.split_whitespace().collect();
     let mut title = String::new();
-    for word in line.split_whitespace().take(TITLE_MAX_WORDS) {
+    let mut truncated = false;
+    for (index, word) in words.iter().enumerate() {
+        if index == TITLE_MAX_WORDS {
+            truncated = true;
+            break;
+        }
         let extra = word.chars().count() + usize::from(!title.is_empty());
         if title.chars().count() + extra > TITLE_MAX_CHARS {
+            truncated = true;
             break;
         }
         if !title.is_empty() {
@@ -1094,13 +1101,21 @@ fn derive_title(text: &str) -> Option<String> {
         title.push_str(word);
     }
     if title.is_empty() {
-        title = line
-            .split_whitespace()
-            .next()
+        // A single word longer than the budget keeps its prefix, marked as cut.
+        title = words
+            .first()
+            .copied()
             .unwrap_or_default()
             .chars()
-            .take(TITLE_MAX_CHARS)
+            .take(TITLE_MAX_CHARS - 1)
             .collect();
+        truncated = true;
+    }
+    if truncated {
+        while title.chars().count() + 1 > TITLE_MAX_CHARS {
+            title.pop();
+        }
+        title.push('…');
     }
     (!title.is_empty()).then_some(title)
 }
@@ -1908,12 +1923,12 @@ mod tests {
                 .unwrap();
         assert_eq!(
             twelve,
-            "one two three four five six seven eight nine ten eleven twelve"
+            "one two three four five six seven eight nine ten eleven twelve…"
         );
         let long = derive_title(&format!("prefix {}", "word ".repeat(80))).unwrap();
         assert!(long.chars().count() <= TITLE_MAX_CHARS);
         assert_eq!(long.split_whitespace().count(), TITLE_MAX_WORDS);
-        assert!(!long.contains('…'));
+        assert!(long.ends_with('…'));
         let full_line =
             derive_title("completed TSS for the whole block and more words here").unwrap();
         assert_eq!(
@@ -1922,15 +1937,16 @@ mod tests {
         );
         let long_word = derive_title(&format!("{} tail", "A".repeat(300))).unwrap();
         assert_eq!(long_word.chars().count(), TITLE_MAX_CHARS);
-        assert!(long_word.chars().all(|ch| ch == 'A'));
+        assert_eq!(long_word, format!("{}…", "A".repeat(TITLE_MAX_CHARS - 1)));
         // Fit at a word boundary under the character limit.
         let boundary = derive_title(&format!("{} tail", "a".repeat(75))).unwrap();
         assert_eq!(boundary, format!("{} tail", "a".repeat(75)));
         assert_eq!(boundary.chars().count(), TITLE_MAX_CHARS);
         let cut = derive_title(&format!("{} tail", "a".repeat(76))).unwrap();
-        assert_eq!(cut, "a".repeat(76));
+        assert_eq!(cut, format!("{}…", "a".repeat(76)));
         let words = derive_title(&"abcd ".repeat(30)).unwrap();
         assert!(words.chars().count() <= TITLE_MAX_CHARS);
         assert_eq!(words.split_whitespace().count(), 12);
+        assert!(words.ends_with('…'));
     }
 }

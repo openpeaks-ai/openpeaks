@@ -51,6 +51,7 @@
     "allow-artifact-list",
     "allow-artifact-refresh",
     "allow-artifact-compose-dashboard",
+    "allow-artifact-compose-blockers",
     "allow-artifact-set-athlete",
     "allow-artifact-delete",
     "allow-artifact-export",

@@ -3304,6 +3304,7 @@ function renderPromptState() {
   setText("build-status", running ? "Building workout…" : "");
   setText("build-error", state.build.error || "");
   setText("build-hint", buildDisabledHint());
+  renderDraftDiscard();
   autoGrowPrompt();
   renderSpeech();
 }
@@ -3583,10 +3584,23 @@ function restoreEditorFocus(editor, request, activeKey, activePath) {
   if (target && typeof target.focus === "function") target.focus();
 }
 
+function draftDiscardBlocked() {
+  return state.upload.running || state.confirmOpen || state.build.running;
+}
+
+function renderDraftDiscard() {
+  const button = document.getElementById("draft-discard");
+  if (!button) return;
+  const visible = Boolean(state.draft);
+  button.classList.toggle("hidden", !visible);
+  button.disabled = !visible || draftDiscardBlocked();
+}
+
 function renderEditor() {
   const editor = document.getElementById("draft-editor");
   const draftSection = document.getElementById("draft-section");
   const uploadSection = document.getElementById("upload-section");
+  renderDraftDiscard();
   if (!state.draft) {
     draftSection.hidden = true;
     uploadSection.hidden = true;
@@ -4803,6 +4817,7 @@ function updateUploadState() {
     }
   }
   if (hint.textContent !== hintText) hint.textContent = hintText;
+  renderDraftDiscard();
   const hasTarget = state.draft && state.athlete.id !== null && state.athlete.date;
   setText(
     "upload-target",
@@ -5332,6 +5347,24 @@ function resetBuilderForNewWorkout() {
   renderAnalysis();
   renderUpload();
   updateUploadState();
+}
+
+async function onDiscardDraft() {
+  if (!state.draft || draftDiscardBlocked()) return;
+  const button = document.getElementById("draft-discard");
+  if (!window.OpenPeaksDialog || typeof window.OpenPeaksDialog.confirm !== "function") return;
+  const confirmed = await window.OpenPeaksDialog.confirm({
+    title: "Discard draft?",
+    message: "This removes the draft and its analysis. Nothing was uploaded to TrainingPeaks.",
+    confirmLabel: "Discard",
+    danger: true,
+    opener: button
+  });
+  if (!confirmed) return;
+  if (!state.draft || draftDiscardBlocked()) return;
+  resetBuilderForNewWorkout();
+  const promptInput = document.getElementById("prompt-input");
+  if (promptInput && typeof promptInput.focus === "function") promptInput.focus();
 }
 
 /** Opens a draft from outside the builder without running a model build. */
@@ -9606,6 +9639,7 @@ function bindStaticControls() {
     .addEventListener("click", onSpeechModelCancelDownload);
   document.getElementById("usage-sharing").addEventListener("change", onUsageSharingChange);
   document.getElementById("build-draft").addEventListener("click", onBuildDraft);
+  document.getElementById("draft-discard").addEventListener("click", onDiscardDraft);
   document.getElementById("upload-button").addEventListener("click", onUploadClick);
 }
 

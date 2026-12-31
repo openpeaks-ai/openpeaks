@@ -475,8 +475,43 @@ fn row_start(columns: &[Column<'_>], row: usize) -> Option<NaiveDate> {
         .find_map(|column| column.point(row).map(|point| point.start))
 }
 
-fn partial_total(point: &MetricPoint) -> Option<bool> {
-    point.value.map(|_| point.missing > 0)
+/// Whether the exported value must be marked `≥`: only when a total exists,
+/// sessions are missing, and the metric is not DurationCompliance (whose
+/// `missing` counts completed sessions lacking a duration, not a partial total).
+fn partial_total(metric: Metric, point: &MetricPoint) -> Option<bool> {
+    point
+        .value
+        .map(|_| point.missing > 0 && metric != Metric::DurationCompliance)
+}
+
+fn push_period_note(
+    periods: &mut Vec<(String, String, u32)>,
+    column: &str,
+    period: String,
+    count: u32,
+) {
+    match periods
+        .iter_mut()
+        .find(|(existing_column, existing_period, _)| {
+            existing_column == column && *existing_period == period
+        }) {
+        Some(entry) => entry.2 = entry.2.max(count),
+        None => periods.push((column.to_string(), period, count)),
+    }
+}
+
+fn sessions_wording(count: u32) -> &'static str {
+    if count == 1 { "session" } else { "sessions" }
+}
+
+fn period_details(periods: &[(String, String, u32)]) -> String {
+    periods
+        .iter()
+        .map(|(column, period, count)| {
+            format!("{column}: {period}: {count} {}", sessions_wording(*count))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn markdown_table(results: &[MetricResult]) -> String {
@@ -497,7 +532,7 @@ fn markdown_table(results: &[MetricResult]) -> String {
                 Some(point) => match point.value {
                     Some(value) => {
                         let text = format_value(value, column.result.unit);
-                        if partial_total(point) == Some(true) {
+                        if partial_total(column.result.metric, point) == Some(true) {
                             format!("≥ {text}")
                         } else {
                             text
@@ -533,38 +568,61 @@ fn period_label(bucket: Bucket, start: NaiveDate) -> String {
     }
 }
 
-/// Footnote naming every period whose total was drawn from partial data, or
-/// `None` when no exported point has a value with missing sessions.
+/// Footnotes naming every column and period whose value is marked `≥`, had
+/// missed planned sessions, or is compliance over completed sessions lacking a
+/// duration. `None` when no exported point needs one.
 fn partial_note(results: &[MetricResult]) -> Option<String> {
-    let mut periods: Vec<(String, u32)> = Vec::new();
-    for result in results {
-        for series in &result.series {
-            for point in &series.points {
-                if !partial_total(point).unwrap_or(false) {
-                    continue;
+    let mut missing: Vec<(String, String, u32)> = Vec::new();
+    let mut missed: Vec<(String, String, u32)> = Vec::new();
+    let mut compliance_missing: Vec<(String, String, u32)> = Vec::new();
+    for column in columns(results) {
+        let header = column.markdown_header();
+        let points = &column.result.series[column.series].points;
+        for point in points {
+            let period = period_label(column.result.bucket, point.start);
+            if column.metric == Metric::DurationCompliance {
+                if point.missing > 0 {
+                    push_period_note(
+                        &mut compliance_missing,
+                        &header,
+                        period.clone(),
+                        point.missing,
+                    );
                 }
-                let period = period_label(result.bucket, point.start);
-                match periods.iter_mut().find(|(existing, _)| *existing == period) {
-                    Some(entry) => entry.1 = entry.1.max(point.missing),
-                    None => periods.push((period, point.missing)),
-                }
+            } else if partial_total(column.metric, point) == Some(true) {
+                push_period_note(&mut missing, &header, period.clone(), point.missing);
+            }
+            if point.missed > 0 {
+                push_period_note(&mut missed, &header, period, point.missed);
             }
         }
     }
-    if periods.is_empty() {
-        return None;
+    let mut notes = Vec::new();
+    if !missing.is_empty() {
+        notes.push(format!(
+            "≥ marks totals where some sessions had no data ({}).",
+            period_details(&missing)
+        ));
     }
-    let details: Vec<String> = periods
-        .iter()
-        .map(|(period, missing)| {
-            let sessions = if *missing == 1 { "session" } else { "sessions" };
-            format!("{period}: {missing} {sessions}")
-        })
-        .collect();
-    Some(format!(
-        "≥ marks totals where some sessions had no data ({}).",
-        details.join(", ")
-    ))
+    if !missed.is_empty() {
+        let details: Vec<String> = missed
+            .iter()
+            .map(|(column, period, count)| {
+                format!(
+                    "{column}: {period}: {count} planned {} missed",
+                    sessions_wording(*count)
+                )
+            })
+            .collect();
+        notes.push(format!("Planned sessions missed: {}.", details.join(", ")));
+    }
+    if !compliance_missing.is_empty() {
+        notes.push(format!(
+            "Completed sessions lacking duration: {}.",
+            period_details(&compliance_missing)
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
 /// Number for CSV and Markdown data tables. Whole numbers stay exact, so ids
@@ -754,7 +812,7 @@ fn csv_document(results: &[MetricResult]) -> String {
                 Some(point) => match point.value {
                     Some(value) => {
                         let text = format!("{value:.1}");
-                        if partial_total(point) == Some(true) {
+                        if partial_total(column.result.metric, point) == Some(true) {
                             format!("≥ {text}")
                         } else {
                             text
@@ -853,6 +911,7 @@ mod tests {
                 value: *value,
                 sessions: value.is_some() as u32,
                 missing: 0,
+                missed: 0,
             })
             .collect();
         MetricResult {
@@ -1098,6 +1157,7 @@ mod tests {
                         value,
                         sessions: value.is_some() as u32,
                         missing: 0,
+                        missed: 0,
                     })
                     .collect(),
             })
@@ -1737,12 +1797,14 @@ mod tests {
                         value: Some(142.0),
                         sessions: 3,
                         missing: 2,
+                        missed: 0,
                     },
                     MetricPoint {
                         start: day(2026, 12, 21),
                         value: Some(100.0),
                         sessions: 4,
                         missing: 0,
+                        missed: 0,
                     },
                 ],
             }],
@@ -1765,7 +1827,7 @@ mod tests {
             resolved.clone(),
         );
         let (_, csv) = export_text(&chart);
-        let note = "≥ marks totals where some sessions had no data (Dec 14 week: 2 sessions).";
+        let note = "≥ marks totals where some sessions had no data (Completed TSS · Ana Prado: Dec 14 week: 2 sessions).";
         assert!(csv.contains("2026-12-14,≥ 142.0\n"), "{csv}");
         assert!(csv.contains("2026-12-21,100.0\n"), "{csv}");
         assert!(csv.contains(note), "{csv}");
@@ -1797,6 +1859,7 @@ mod tests {
                     value: Some(42.0),
                     sessions: 1,
                     missing: 1,
+                    missed: 0,
                 }],
             }],
             notes: Vec::new(),
@@ -1824,12 +1887,110 @@ mod tests {
         ));
         assert!(stat_markdown.contains("≥ 42.0"), "{stat_markdown}");
         assert!(
-            stat_markdown
-                .contains("≥ marks totals where some sessions had no data (Dec 14: 1 session)."),
+            stat_markdown.contains(
+                "≥ marks totals where some sessions had no data (Completed TSS · Ana Prado: Dec 14: 1 session)."
+            ),
             "{stat_markdown}"
         );
         let (_, stat_csv) = export_text(&stat);
         assert!(stat_csv.contains("≥ 42.0"), "{stat_csv}");
-        assert!(stat_csv.contains("(Dec 14: 1 session)"), "{stat_csv}");
+        assert!(
+            stat_csv.contains("(Completed TSS · Ana Prado: Dec 14: 1 session)"),
+            "{stat_csv}"
+        );
+    }
+    #[test]
+    fn missed_sessions_and_compliance_export_without_at_least_mark() {
+        let weekly = MetricResult {
+            metric: Metric::CompletedTss,
+            unit: MetricUnit::Tss,
+            bucket: Bucket::Week,
+            start: day(2026, 12, 14),
+            end: day(2026, 12, 20),
+            today: None,
+            series: vec![MetricSeries {
+                key: "bike".to_string(),
+                label: "Bike".to_string(),
+                points: vec![MetricPoint {
+                    start: day(2026, 12, 14),
+                    value: Some(80.0),
+                    sessions: 2,
+                    missing: 0,
+                    missed: 1,
+                }],
+            }],
+            notes: Vec::new(),
+        };
+        let compliance = MetricResult {
+            metric: Metric::DurationCompliance,
+            unit: MetricUnit::Percent,
+            bucket: Bucket::Week,
+            start: day(2026, 12, 14),
+            end: day(2026, 12, 20),
+            today: None,
+            series: vec![MetricSeries {
+                key: "bike".to_string(),
+                label: "Bike".to_string(),
+                points: vec![MetricPoint {
+                    start: day(2026, 12, 14),
+                    value: Some(62.5),
+                    sessions: 3,
+                    missing: 1,
+                    missed: 0,
+                }],
+            }],
+            notes: Vec::new(),
+        };
+        let resolved = vec![ResolvedVisual {
+            title: "Weekly".to_string(),
+            view: VisualKind::Bar,
+            results: vec![weekly, compliance],
+            table: None,
+            encoding: None,
+            error: None,
+        }];
+        let chart = artifact(
+            "Weekly",
+            ArtifactSpec::Chart {
+                visual: Box::new(visual(VisualKind::Bar, Vec::new())),
+            },
+            resolved.clone(),
+        );
+        let (_, csv) = export_text(&chart);
+        assert!(csv.contains("2026-12-14,80.0,62.5\n"), "{csv}");
+        assert!(
+            csv.contains(
+                "Planned sessions missed: Completed TSS · Bike: Dec 14 week: 1 planned session missed."
+            ),
+            "{csv}"
+        );
+        assert!(
+            csv.contains(
+                "Completed sessions lacking duration: Duration compliance · Bike: Dec 14 week: 1 session."
+            ),
+            "{csv}"
+        );
+        assert!(!csv.contains("≥ 62.5"), "{csv}");
+        assert!(!csv.contains("≥ 80.0"), "{csv}");
+
+        let dashboard = artifact(
+            "Weekly",
+            ArtifactSpec::Dashboard {
+                visuals: Vec::new(),
+            },
+            resolved,
+        );
+        let (_, markdown) = export_text(&dashboard);
+        assert!(
+            markdown.contains("| 2026-12-14 | 80.0 | 62.5% |"),
+            "{markdown}"
+        );
+        assert!(markdown.contains("1 planned session missed"), "{markdown}");
+        assert!(markdown.contains("Completed TSS · Bike"), "{markdown}");
+        assert!(
+            markdown.contains("Duration compliance · Bike"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("≥"), "{markdown}");
     }
 }

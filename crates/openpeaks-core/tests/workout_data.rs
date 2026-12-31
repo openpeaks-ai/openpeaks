@@ -488,6 +488,71 @@ fn parse_workout_data_builds_peaks_zones_laps_and_samples() {
     assert_eq!(samples[2].power_w, None);
 }
 
+#[test]
+fn parse_workout_data_keeps_one_peak_per_channel_and_interval() {
+    // TrainingPeaks can list an interval twice; keep the highest value.
+    let detaildata = json!({
+        "peakPowers": [
+            {"interval": 5, "value": 800.0},
+            {"interval": 5, "value": 950.0},
+            {"interval": 5, "value": 900.0},
+            {"interval": 60, "value": 400.0},
+            {"interval": 60, "value": 420.0}
+        ],
+        "peakHeartRates": [
+            {"interval": 5, "value": 170.0},
+            {"interval": 5, "value": 175.0},
+            {"interval": 60, "value": 160.0}
+        ]
+    });
+    let (peaks, _, _, _) = parse_workout_data(
+        None,
+        Some(&detaildata),
+        42,
+        "Ana",
+        77,
+        day(2026, 1, 5),
+        Discipline::Bike,
+    );
+    let rows: Vec<(&str, f64, f64)> = peaks
+        .iter()
+        .map(|peak| (peak.channel.as_str(), peak.interval_seconds, peak.value))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("power", 5.0, 950.0),
+            ("power", 60.0, 420.0),
+            ("heart_rate", 5.0, 175.0),
+            ("heart_rate", 60.0, 160.0),
+        ]
+    );
+
+    // The mean-max label fallback deduplicates repeated labels the same way.
+    let details = json!({
+        "meanMaxPowers": {
+            "meanMaxes": [
+                {"label": "5s", "value": 700.0},
+                {"label": "5s", "value": 900.0},
+                {"label": "1m", "value": 450.0},
+                {"label": "1m", "value": 400.0}
+            ]
+        }
+    });
+    let (peaks, _, _, _) = parse_workout_data(
+        Some(&details),
+        None,
+        42,
+        "Ana",
+        78,
+        day(2026, 1, 6),
+        Discipline::Bike,
+    );
+    assert_eq!(peaks.len(), 2);
+    assert_eq!((peaks[0].interval_seconds, peaks[0].value), (5.0, 900.0));
+    assert_eq!((peaks[1].interval_seconds, peaks[1].value), (60.0, 450.0));
+}
+
 fn parse_samples(sample_list: Value) -> Vec<openpeaks_core::dataset::SampleRecord> {
     let detaildata = json!({ "workoutSampleList": sample_list });
     parse_workout_data(

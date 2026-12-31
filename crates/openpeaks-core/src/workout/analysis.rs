@@ -118,15 +118,33 @@ fn push_once(reasons: &mut Vec<String>, reason: String) {
     }
 }
 
-fn original_path(blocks: &[Block], block_index: usize, step_index: usize) -> String {
+fn step_label(step: &Step) -> &str {
+    let name = step.name.trim();
+    if name.is_empty() {
+        "Unnamed step"
+    } else {
+        name
+    }
+}
+
+/// Human-readable step reference for metric reasons, matching the Builder's
+/// timeline naming: step name plus block/step position.
+fn step_reference(blocks: &[Block], block_index: usize, step_index: usize) -> String {
+    let block_number = block_index + 1;
     match &blocks[block_index] {
-        Block::Step(_) => format!("blocks[{block_index}]"),
-        Block::Repeat { .. } => format!("blocks[{block_index}].steps[{step_index}]"),
+        Block::Step(step) => format!("{} (block {block_number})", step_label(step)),
+        Block::Repeat { steps, .. } => {
+            let name = steps
+                .get(step_index)
+                .map(step_label)
+                .unwrap_or("Unnamed step");
+            format!("{name} (block {block_number}, step {})", step_index + 1)
+        }
     }
 }
 
 /// Seconds range for a step plus whether the value is estimated. Missing or
-/// invalid inputs append path-addressed reasons and return `None`.
+/// invalid inputs append step-named reasons and return `None`.
 fn step_seconds(step: &Step, path: &str, reasons: &mut Vec<String>) -> Option<(f64, f64, bool)> {
     match step.length_unit {
         LengthUnit::Second => {
@@ -199,7 +217,7 @@ fn compute_density(draft: &WorkoutDraft, expanded: &[ExpandedStep<'_>]) -> Metri
         if is_rest && Some(idx) == last_rest_idx {
             continue;
         }
-        let path = original_path(&draft.blocks, exp.block_index, exp.step_index);
+        let path = step_reference(&draft.blocks, exp.block_index, exp.step_index);
         let Some((min, max, est)) = step_seconds(exp.step, &path, &mut reasons) else {
             continue;
         };
@@ -256,12 +274,12 @@ fn uniform_density(draft: &WorkoutDraft, expanded: &[ExpandedStep<'_>]) -> Optio
     let mut reasons = Vec::new();
     let work = step_seconds(
         &steps[work_idx],
-        &format!("blocks[0].steps[{work_idx}]"),
+        &step_reference(&draft.blocks, 0, work_idx),
         &mut reasons,
     );
     let rest = step_seconds(
         &steps[rest_idx],
-        &format!("blocks[0].steps[{rest_idx}]"),
+        &step_reference(&draft.blocks, 0, rest_idx),
         &mut reasons,
     );
     if !reasons.is_empty() {
@@ -337,7 +355,7 @@ fn compute_eco(draft: &WorkoutDraft, expanded: &[ExpandedStep<'_>]) -> MetricVal
 
     for (idx, exp) in expanded.iter().enumerate() {
         let is_rest = exp.step.intensity_class == IntensityClass::Rest;
-        let path = original_path(&draft.blocks, exp.block_index, exp.step_index);
+        let path = step_reference(&draft.blocks, exp.block_index, exp.step_index);
         if is_rest {
             match exp.step.recovery_kind {
                 Some(RecoveryKind::Passive) => continue,
@@ -691,7 +709,7 @@ mod tests {
         assert!(
             reasons
                 .iter()
-                .any(|r| r == "blocks[0].steps[0]: distance step has no estimated duration"),
+                .any(|r| r == "Swim (block 1, step 1): distance step has no estimated duration"),
             "reasons: {reasons:?}"
         );
     }
@@ -757,7 +775,7 @@ mod tests {
         assert!(
             reasons
                 .iter()
-                .any(|r| r.contains("blocks[0]: invalid estimated duration")),
+                .any(|r| r.contains("Swim (block 1): invalid estimated duration")),
             "reasons: {reasons:?}"
         );
     }
@@ -899,7 +917,9 @@ mod tests {
         );
         let reasons = unavailable_reasons(&missing_zone.analyze().metrics.eco).to_vec();
         assert!(
-            reasons.iter().any(|r| r == "blocks[0]: missing ECO zone"),
+            reasons
+                .iter()
+                .any(|r| r == "Step (block 1): missing ECO zone"),
             "reasons: {reasons:?}"
         );
 
@@ -919,7 +939,7 @@ mod tests {
         assert!(
             reasons
                 .iter()
-                .any(|r| r == "blocks[1]: recovery kind is unspecified"),
+                .any(|r| r == "Step (block 2): recovery kind is unspecified"),
             "reasons: {reasons:?}"
         );
 
@@ -942,7 +962,7 @@ mod tests {
         assert!(
             reasons
                 .iter()
-                .any(|r| r == "blocks[0]: distance step has no estimated duration"),
+                .any(|r| r == "Swim (block 1): distance step has no estimated duration"),
             "reasons: {reasons:?}"
         );
 
@@ -1010,14 +1030,14 @@ mod tests {
         assert_eq!(
             reasons
                 .iter()
-                .filter(|r| r.contains("blocks[0].steps[0]"))
+                .filter(|r| r.contains("Work (block 1, step 1)"))
                 .count(),
             1
         );
         assert_eq!(
             reasons
                 .iter()
-                .filter(|r| r.contains("blocks[0].steps[1]"))
+                .filter(|r| r.contains("Rest (block 1, step 2)"))
                 .count(),
             1
         );

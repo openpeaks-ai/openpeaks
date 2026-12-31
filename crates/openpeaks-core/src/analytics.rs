@@ -110,6 +110,9 @@ pub struct MetricPoint {
     pub sessions: u32,
     /// Sessions that should have contributed but have no value.
     pub missing: u32,
+    /// Planned sessions that were not done.
+    #[serde(default)]
+    pub missed: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -368,10 +371,14 @@ fn last_day_of_month(year: i32, month: u32) -> Result<NaiveDate, CoreError> {
 /// Missing-value semantics:
 /// - Planned duration/distance/TSS ignore sessions with no planned side; a
 ///   planned session whose measure is `None` counts as `missing`.
-/// - Completed duration/distance/TSS ignore sessions with no completed side,
-///   count a completed side with a `None` measure as `missing`, and count a
-///   scheduled-but-not-completed session as `missing`.
-/// - `value` is `None` whenever no session contributed a value.
+/// - Completed duration/distance/TSS ignore sessions with neither side, count a
+///   completed side with a `None` measure as `missing`, and count a planned
+///   session that was not done as `missed`.
+/// - Duration compliance counts planned sessions due up to today: a session
+///   without a completed side is `missed`, and a completed session without a
+///   recorded duration is `missing`.
+/// - `value` is `None` whenever no session contributed a value; `missed` stays
+///   0 for planned metrics and every other metric.
 pub fn resolve_query(
     query: &MetricQuery,
     athletes: &[AthleteSessions],
@@ -638,6 +645,7 @@ fn compute_series_points(
                         value: Some(f64::from(count)),
                         sessions: count,
                         missing: 0,
+                        missed: 0,
                     }
                 })
                 .collect())
@@ -658,6 +666,7 @@ fn compute_series_points(
                     let mut sum = 0.0;
                     let mut contributing = 0u32;
                     let mut missing = 0u32;
+                    let mut missed = 0u32;
                     for session in sessions
                         .iter()
                         .filter(|s| s.day >= b.start && s.day <= b.end)
@@ -688,7 +697,7 @@ fn compute_series_points(
                             }
                             None => {
                                 if !planned && session.planned.is_some() {
-                                    missing += 1;
+                                    missed += 1;
                                 }
                             }
                         }
@@ -698,6 +707,7 @@ fn compute_series_points(
                         value: (contributing > 0).then_some(sum),
                         sessions: contributing,
                         missing,
+                        missed,
                     }
                 })
                 .collect())
@@ -709,6 +719,7 @@ fn compute_series_points(
                 let mut completed_seconds = 0.0;
                 let mut included = 0u32;
                 let mut missing = 0u32;
+                let mut missed = 0u32;
                 for session in sessions
                     .iter()
                     .filter(|s| s.day >= b.start && s.day <= b.end && s.day <= today)
@@ -724,9 +735,12 @@ fn compute_series_points(
                     }
                     included += 1;
                     planned_seconds += planned_duration;
-                    match session.completed.as_ref().and_then(|c| c.duration_seconds) {
-                        Some(seconds) => completed_seconds += seconds,
-                        None => missing += 1,
+                    match session.completed.as_ref() {
+                        Some(completed) => match completed.duration_seconds {
+                            Some(seconds) => completed_seconds += seconds,
+                            None => missing += 1,
+                        },
+                        None => missed += 1,
                     }
                 }
                 MetricPoint {
@@ -735,6 +749,7 @@ fn compute_series_points(
                         .then_some(100.0 * completed_seconds / planned_seconds),
                     sessions: included,
                     missing,
+                    missed,
                 }
             })
             .collect()),
@@ -778,6 +793,7 @@ fn fitness_points(
                     .filter(|s| s.day >= b.start && s.day <= b.end)
                     .count() as u32,
                 missing: 0,
+                missed: 0,
             })
             .collect();
     };
@@ -847,6 +863,7 @@ fn fitness_points(
                     .filter(|s| s.day >= b.start && s.day <= b.end)
                     .count() as u32,
                 missing: 0,
+                missed: 0,
             }
         })
         .collect()
@@ -1189,9 +1206,9 @@ mod tests {
         let p = &planned.series[0].points;
         assert_eq!(p[0].start, day(2026, 1, 2));
         assert_eq!(p[0].value, Some(3600.0));
-        assert_eq!((p[0].sessions, p[0].missing), (1, 1));
+        assert_eq!((p[0].sessions, p[0].missing, p[0].missed), (1, 1, 0));
         assert_eq!(p[1].value, Some(1800.0));
-        assert_eq!((p[1].sessions, p[1].missing), (1, 0));
+        assert_eq!((p[1].sessions, p[1].missing, p[1].missed), (1, 0, 0));
 
         let completed = resolve_query(
             &query(Metric::CompletedDuration, range, Bucket::Day, GroupBy::None)
@@ -1203,10 +1220,10 @@ mod tests {
         let p = &completed.series[0].points;
         assert_eq!(p[0].value, Some(1800.0));
         // Session 2 is scheduled but not completed.
-        assert_eq!((p[0].sessions, p[0].missing), (1, 1));
+        assert_eq!((p[0].sessions, p[0].missing, p[0].missed), (1, 0, 1));
         // Session 3 is completed with no duration measure.
         assert_eq!(p[1].value, None);
-        assert_eq!((p[1].sessions, p[1].missing), (0, 1));
+        assert_eq!((p[1].sessions, p[1].missing, p[1].missed), (0, 1, 0));
         assert!(
             completed
                 .notes
@@ -1222,9 +1239,79 @@ mod tests {
         .unwrap();
         let p = &sessions.series[0].points;
         assert_eq!(p[0].value, Some(1.0));
-        assert_eq!((p[0].sessions, p[0].missing), (1, 0));
+        assert_eq!((p[0].sessions, p[0].missing, p[0].missed), (1, 0, 0));
         assert_eq!(p[1].value, Some(1.0));
-        assert_eq!((p[1].sessions, p[1].missing), (1, 0));
+        assert_eq!((p[1].sessions, p[1].missing, p[1].missed), (1, 0, 0));
+    }
+
+    #[test]
+    fn completed_missed_and_missing_sessions_are_distinct() {
+        let today = day(2026, 1, 5);
+        let athletes = vec![athlete(
+            1,
+            "A",
+            vec![
+                session(
+                    1,
+                    day(2026, 1, 2),
+                    Discipline::Bike,
+                    Some((Some(3600.0), None, Some(60.0))),
+                    Some((Some(3600.0), None, Some(50.0))),
+                ),
+                session(
+                    2,
+                    day(2026, 1, 2),
+                    Discipline::Bike,
+                    Some((Some(3600.0), None, Some(40.0))),
+                    None,
+                ),
+                session(
+                    3,
+                    day(2026, 1, 3),
+                    Discipline::Bike,
+                    Some((Some(3600.0), None, Some(30.0))),
+                    Some((Some(3600.0), None, None)),
+                ),
+            ],
+        )];
+        let range = DateRange::Fixed {
+            start: day(2026, 1, 2),
+            end: day(2026, 1, 3),
+        };
+        let tss = resolve_query(
+            &query(Metric::CompletedTss, range, Bucket::Day, GroupBy::None),
+            &athletes,
+            today,
+        )
+        .unwrap();
+        let p = &tss.series[0].points;
+        // Jan 2: 50 completed TSS; the other planned session was not done.
+        assert_eq!(p[0].value, Some(50.0));
+        assert_eq!((p[0].sessions, p[0].missing, p[0].missed), (1, 0, 1));
+        // Jan 3: a completed session with no TSS measure.
+        assert_eq!(p[1].value, None);
+        assert_eq!((p[1].sessions, p[1].missing, p[1].missed), (0, 1, 0));
+
+        // Compliance counts a planned session that was not done as missed.
+        let compliance_range = DateRange::Fixed {
+            start: day(2026, 1, 2),
+            end: day(2026, 1, 2),
+        };
+        let compliance = resolve_query(
+            &query(
+                Metric::DurationCompliance,
+                compliance_range,
+                Bucket::Total,
+                GroupBy::None,
+            )
+            .with_disciplines(vec![Discipline::Bike]),
+            &athletes,
+            today,
+        )
+        .unwrap();
+        let point = &compliance.series[0].points[0];
+        assert_eq!(point.value, Some(50.0));
+        assert_eq!((point.sessions, point.missing, point.missed), (2, 0, 1));
     }
 
     #[test]
@@ -1376,13 +1463,13 @@ mod tests {
         )
         .unwrap();
         let p = &result.series[0].points[0];
-        // Jan 1: 1800/3600, Jan 2: 0/3600 (missing), Jan 5 excluded (future),
+        // Jan 1: 1800/3600, Jan 2: 0/3600 (missed), Jan 5 excluded (future),
         // Jan 3 has no planned side so excluded.
         assert_eq!(p.value, Some(25.0));
-        assert_eq!((p.sessions, p.missing), (2, 1));
+        assert_eq!((p.sessions, p.missing, p.missed), (2, 0, 1));
         assert!(result.notes.iter().any(|n| n == COMPLIANCE_NOTE));
         assert!(
-            result
+            !result
                 .notes
                 .iter()
                 .any(|n| n == "Periods without data are shown as gaps (never zero).")

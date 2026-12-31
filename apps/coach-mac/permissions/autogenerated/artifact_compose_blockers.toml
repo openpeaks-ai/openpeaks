@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-compose-blockers"
+description = "Enables the artifact_compose_blockers command without any pre-configured scope."
+commands.allow = ["artifact_compose_blockers"]
+
+[[permission]]
+identifier = "deny-artifact-compose-blockers"
+description = "Denies the artifact_compose_blockers command without any pre-configured scope."
+commands.deny = ["artifact_compose_blockers"]

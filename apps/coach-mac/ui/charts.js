@@ -84,9 +84,25 @@
     dfrc_kj: "dFRC",
     best_20min_w: "Best 20 min",
     duration_s: "Duration",
-    distance_m: "Distance",
     elapsed_s: "Elapsed time",
     altitude_m: "Altitude",
+  };
+  // Unit suffixes still attached to raw column names in legacy saved charts.
+  var COLUMN_NAME_UNITS = {
+    w: "W",
+    kw: "kW",
+    kj: "kJ",
+    bpm: "bpm",
+    rpm: "rpm",
+    mps: "m/s",
+    kmh: "km/h",
+    km: "km",
+    m: "m",
+    s: "s",
+    min: "min",
+    pct: "%",
+    kcal: "kcal",
+    kg: "kg",
   };
   var MISSING_SWATCH_STYLE =
     "background:transparent;border:1.5px dashed var(--muted);border-radius:50%;";
@@ -686,42 +702,116 @@
     return "";
   }
 
-  function pointPartial(point) {
+  function metricIsCompliance(metric) {
+    return /compliance/i.test(String(metric === undefined || metric === null ? "" : metric));
+  }
+
+  function pointMissingCount(point) {
+    return point && typeof point.missing === "number" && point.missing > 0 ? point.missing : 0;
+  }
+
+  function pointMissedCount(point) {
+    return point && typeof point.missed === "number" && point.missed > 0 ? point.missed : 0;
+  }
+
+  // A `≥` total has a value but also sessions with no recorded value. Compliance
+  // is a ratio, not a total, so its shortfall is only explained in words.
+  function pointPartial(point, metric) {
     return Boolean(
-      point && isNum(point.value) && typeof point.missing === "number" && point.missing > 0
+      point &&
+        isNum(point.value) &&
+        !metricIsCompliance(metric) &&
+        pointMissingCount(point) > 0
     );
   }
 
-  function partialPrefix(point) {
-    return pointPartial(point) ? "≥ " : "";
+  function partialPrefix(point, metric) {
+    return pointPartial(point, metric) ? "≥ " : "";
   }
 
-  function partialMetricNoun(metric) {
+  function countNoun(count, singular, plural) {
+    return count + " " + (count === 1 ? singular : plural || singular + "s");
+  }
+
+  function missingMetricNoun(metric) {
     var key = String(metric === undefined || metric === null ? "" : metric);
     if (/tss/.test(key)) return "TSS";
     if (/duration/.test(key)) return "duration";
     if (/distance/.test(key)) return "distance";
-    if (/sessions/.test(key)) return "session count";
-    if (/compliance/.test(key)) return "compliance";
     return "value";
   }
 
-  function partialNoteText(series, point, showSeriesLabel) {
+  function missingValueClause(count, metric) {
+    if (metricIsCompliance(metric)) {
+      return (
+        countNoun(count, "completed session") +
+        (count === 1 ? " has" : " have") +
+        " no duration recorded"
+      );
+    }
+    return (
+      countNoun(count, "session") +
+      (count === 1 ? " has" : " have") +
+      " no recorded " +
+      missingMetricNoun(metric)
+    );
+  }
+
+  function missedSessionClause(count) {
+    return countNoun(count, "planned session") + " missed";
+  }
+
+  function seriesNoteName(series) {
+    var metric = metricLabel(series && series.metric);
+    var who =
+      series && (series.label || series.originalLabel)
+        ? String(series.label || series.originalLabel)
+        : "";
+    if (metric && who && metric.toLowerCase() !== who.toLowerCase()) {
+      return metric + " · " + who;
+    }
+    return metric || who || "Series";
+  }
+
+  function periodLabelForSeries(series, point) {
     var bucket = series && series.bucket ? series.bucket : "day";
+    if (bucket === "total") {
+      var range = formatDateRange(
+        series.start || (point && point.start),
+        series.end || (point && point.start)
+      );
+      if (range) return range;
+    }
     var includeYear = false;
     if (series && series.start && series.end) {
       var rangeStart = parseIso(series.start);
       var rangeEnd = parseIso(series.end);
       includeYear = Boolean(rangeStart && rangeEnd && rangeStart.y !== rangeEnd.y);
     }
-    var period = periodLabel(point.start, bucket, includeYear);
-    var missing = point.missing;
-    var noun = partialMetricNoun(series && series.metric);
-    var who = showSeriesLabel && series && series.label ? " (" + series.label + ")" : "";
-    return (
-      period + who + ": " + missing + " planned session" + (missing === 1 ? "" : "s") + " " +
-      (missing === 1 ? "has" : "have") + " no " + noun
-    );
+    return periodLabel(point && point.start, bucket, includeYear);
+  }
+
+  function seriesProgressNote(series) {
+    var clauses = [];
+    var partial = false;
+    ((series && series.points) || []).forEach(function (point) {
+      if (!point) return;
+      var hasValue = isNum(point.value);
+      var missing = hasValue ? pointMissingCount(point) : 0;
+      var missed = pointMissedCount(point);
+      if (!missing && !missed) return;
+      var parts = [];
+      if (missed > 0) parts.push(missedSessionClause(missed));
+      if (missing > 0) {
+        parts.push(missingValueClause(missing, series.metric));
+        if (!metricIsCompliance(series.metric)) partial = true;
+      }
+      clauses.push(periodLabelForSeries(series, point) + ": " + parts.join(" and "));
+    });
+    return {
+      partial: partial,
+      text: clauses.length ? seriesNoteName(series) + " — " + clauses.join("; ") : "",
+    };
   }
 
   function partialPattern(plot) {
@@ -1026,59 +1116,26 @@
     return plot.left + (index / (count - 1)) * plot.w;
   }
 
-  function xTickIndices(count, maxLabels, currentIndex) {
-    if (count <= 0) return [];
-    if (count <= maxLabels) {
+  // Labels sit on one constant step anchored at the last slot. The first slot is
+  // labelled only when it lands on that step; no label is crowded in beside another.
+  function categoryTickIndices(count, maxLabels) {
+    if (!(count > 0)) return [];
+    var maxCount = Math.max(2, maxLabels || 2);
+    if (count <= maxCount) {
       var all = [];
       for (var j = 0; j < count; j++) all.push(j);
       return all;
     }
-    var minGap = Math.max(1, Math.ceil((count - 1) / Math.max(1, maxLabels - 1)));
-    var out = [0];
-    var current =
-      typeof currentIndex === "number" && currentIndex > 0 && currentIndex < count
-        ? currentIndex
-        : -1;
-    if (current > 0) out.push(current);
-    var last = count - 1;
-    for (var i = 1; i < count; i += minGap) {
-      var near = false;
-      for (var k = 0; k < out.length; k++) {
-        if (Math.abs(out[k] - i) < minGap) {
-          near = true;
-          break;
-        }
-      }
-      if (!near) out.push(i);
-    }
-    if (last !== current) {
-      var lastNear = false;
-      for (var m = 0; m < out.length; m++) {
-        if (Math.abs(out[m] - last) < minGap) {
-          lastNear = true;
-          break;
-        }
-      }
-      if (!lastNear) out.push(last);
-    }
-    out.sort(function (a, b) {
-      return a - b;
-    });
+    var step = Math.max(1, Math.ceil((count - 1) / (maxCount - 1)));
+    var out = [];
+    for (var i = count - 1; i >= 0; i -= step) out.push(i);
+    out.reverse();
     return out;
   }
 
   function xTickLimit(width, bucket) {
     var perLabel = bucket === "month" ? 86 : 52;
     return Math.max(2, Math.floor(width / perLabel));
-  }
-
-  function currentBucketIndex(dates, bucket, seriesList) {
-    for (var i = 0; i < dates.length; i++) {
-      for (var j = 0; j < seriesList.length; j++) {
-        if (isCurrentBucket(dates[i], bucket, seriesList[j])) return i;
-      }
-    }
-    return -1;
   }
 
   function axisTitleFor(unit) {
@@ -1279,7 +1336,7 @@
       var label = svg("text", {
         x: round2(entry.x),
         y: plot.top + plot.h + 18,
-        "text-anchor": xAnchor(entry.x, plot, 44),
+        "text-anchor": entry.anchor || xAnchor(entry.x, plot, 44),
         class: "chart-axis-text",
       });
       label.textContent = entry.label;
@@ -1337,9 +1394,20 @@
     });
     if (!unique.length) return;
     var box = make("div", "chart-notes");
-    unique.forEach(function (note) {
+    var visible = unique.slice(0, 3);
+    visible.forEach(function (note) {
       box.appendChild(make("div", "chart-note", note));
     });
+    if (unique.length > visible.length) {
+      var rest = unique.slice(visible.length);
+      var more = make(
+        "div",
+        "chart-note chart-note-more",
+        "… and " + rest.length + " more"
+      );
+      more.setAttribute("title", rest.join(" "));
+      box.appendChild(more);
+    }
     fig.appendChild(box);
   }
 
@@ -1391,7 +1459,7 @@
         cells: series.map(function (item) {
           var point = item.map[date];
           return (
-            partialPrefix(point) +
+            partialPrefix(point, item.metric) +
             fmtValue(point && isNum(point.value) ? point.value : null, item.unit)
           );
         }),
@@ -1423,7 +1491,7 @@
           cells: group.series.map(function (item) {
             var point = item.map[date];
             return (
-              partialPrefix(point) +
+              partialPrefix(point, item.metric) +
               fmtValue(point && isNum(point.value) ? point.value : null, item.unit)
             );
           }),
@@ -1693,7 +1761,7 @@
           make(
             "span",
             "chart-tooltip-value",
-            hasVal ? partialPrefix(point) + fmtDisplay(point.value, series.unit) : "no data"
+            hasVal ? partialPrefix(point, series.metric) + fmtDisplay(point.value, series.unit) : "no data"
           )
         );
         tooltip.appendChild(row);
@@ -1796,7 +1864,7 @@
         var point = series.map[date];
         var value =
           point && isNum(point.value)
-            ? partialPrefix(point) + fmtDisplay(point.value, series.unit)
+            ? partialPrefix(point, series.metric) + fmtDisplay(point.value, series.unit)
             : "no data";
         parts.push((series.plotLabel || series.label) + " " + value);
       });
@@ -1921,11 +1989,7 @@
       var xs = dates.map(function (date, index) {
         return lineX(plot, index, n);
       });
-      var tickIdx = xTickIndices(
-        n,
-        xTickLimit(plot.w, bucket),
-        currentBucketIndex(dates, bucket, plotSeries)
-      );
+      var tickIdx = categoryTickIndices(n, xTickLimit(plot.w, bucket));
       if (isLast) {
         drawXAxis(
           axes,
@@ -1960,7 +2024,7 @@
             x: xs[idx],
             y: yPos(plot, domain, val),
             value: val,
-            partial: pointPartial(point),
+            partial: pointPartial(point, item.metric),
             current: isCurrentBucket(date, bucket, item),
           });
         });
@@ -2208,11 +2272,7 @@
       var axes = panel.axes;
       var marks = panel.marks;
       var band = plot.w / n;
-      var tickIdx = xTickIndices(
-        n,
-        xTickLimit(plot.w, bucket),
-        currentBucketIndex(dates, bucket, plotSeries)
-      );
+      var tickIdx = categoryTickIndices(n, xTickLimit(plot.w, bucket));
       if (isLast) {
         drawXAxis(
           axes,
@@ -2221,6 +2281,7 @@
             return {
               x: plot.left + (index + 0.5) * band,
               label: formatTick(dates[index], bucket),
+              anchor: "middle",
             };
           })
         );
@@ -2253,7 +2314,7 @@
             if (val === 0) {
               dateZero = true;
               if (current) dateCurrentZero = true;
-              if (pointPartial(point)) datePartialZero = true;
+              if (pointPartial(point, item.metric)) datePartialZero = true;
               return;
             }
             var base = val >= 0 ? posBase : negBase;
@@ -2279,7 +2340,7 @@
                   opacity: current ? 0.45 : null,
                 })
               );
-              if (pointPartial(point)) {
+              if (pointPartial(point, item.metric)) {
                 appendPartialOverlay(
                   marks,
                   {
@@ -2369,7 +2430,7 @@
                 opacity: current ? 0.45 : null,
               })
             );
-            if (pointPartial(point)) {
+            if (pointPartial(point, item.metric)) {
               var zeroMarkWidth = Math.min(width, 8);
               appendPartialOverlay(
                 marks,
@@ -2406,7 +2467,7 @@
               opacity: current ? 0.45 : null,
             })
           );
-          if (pointPartial(point)) {
+          if (pointPartial(point, item.metric)) {
             appendPartialOverlay(
               marks,
               {
@@ -2552,8 +2613,8 @@
         if (!xPoint || typeof xPoint.start !== "string" || !isNum(xPoint.value)) return;
         var yPoint = yMap[xPoint.start];
         if (!yPoint || !isNum(yPoint.value)) return;
-        var xPartial = pointPartial(xPoint);
-        var yPartial = pointPartial(yPoint);
+        var xPartial = pointPartial(xPoint, xResult.metric);
+        var yPartial = pointPartial(yPoint, yResult.metric);
         points.push({
           start: xPoint.start,
           x: xPoint.value,
@@ -2764,13 +2825,15 @@
       });
       var tile = make("div", "chart-stat");
       tile.appendChild(make("div", "chart-stat-label", item.label));
-      var partial = partialPrefix(latest);
+      var partial = partialPrefix(latest, item.metric);
       var statValue = make(
         "div",
         "chart-stat-value" + (partial ? " chart-stat-partial" : ""),
         latest ? partial + fmtValue(latest.value, item.unit) : "—"
       );
-      if (partial) statValue.setAttribute("title", "Partial total");
+      if (partial) {
+        statValue.setAttribute("title", "Partial: some sessions have no recorded value");
+      }
       tile.appendChild(statValue);
       grid.appendChild(tile);
       parts.push(
@@ -2819,6 +2882,16 @@
     );
   }
 
+  function columnNameUnit(name) {
+    var raw = String(name === null || name === undefined ? "" : name).trim().toLowerCase();
+    if (!raw) return "";
+    var match = /_([a-z0-9]+)$/.exec(raw);
+    if (!match) return "";
+    return Object.prototype.hasOwnProperty.call(COLUMN_NAME_UNITS, match[1])
+      ? COLUMN_NAME_UNITS[match[1]]
+      : "";
+  }
+
   function humaniseColumnName(name) {
     var raw = String(name === null || name === undefined ? "" : name).trim();
     if (!raw) return "";
@@ -2826,7 +2899,15 @@
     if (Object.prototype.hasOwnProperty.call(COLUMN_LABEL_OVERRIDES, lower)) {
       return COLUMN_LABEL_OVERRIDES[lower];
     }
-    var text = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+    // Labels that already carry capitals (dFRC, FTP, Max HR) are intentional.
+    if (/[A-Z]/.test(raw)) return raw;
+    var base = raw;
+    if (columnNameUnit(raw)) {
+      var cut = raw.lastIndexOf("_");
+      if (cut > 0) base = raw.slice(0, cut);
+    }
+    var text = base.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!text) return raw;
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
@@ -2864,8 +2945,12 @@
   }
 
   function columnUnit(column) {
-    if (!column || column.unit === null || column.unit === undefined) return "";
-    return String(column.unit).trim();
+    if (!column) return "";
+    if (column.unit !== null && column.unit !== undefined) {
+      var unit = String(column.unit).trim();
+      if (unit) return unit;
+    }
+    return columnNameUnit(column.name);
   }
 
   function findColumnIndex(columns, name) {
@@ -3519,16 +3604,11 @@
   }
 
   function thinTicks(ticks, maxTicks) {
+    if (!Array.isArray(ticks)) return [];
     if (ticks.length <= maxTicks) return ticks;
-    var out = [ticks[0]];
-    var step = (ticks.length - 1) / (maxTicks - 1);
-    for (var i = 1; i < maxTicks - 1; i++) {
-      var index = Math.round(i * step);
-      if (out.indexOf(ticks[index]) === -1) out.push(ticks[index]);
-    }
-    var last = ticks[ticks.length - 1];
-    if (out.indexOf(last) === -1) out.push(last);
-    return out;
+    return categoryTickIndices(ticks.length, maxTicks).map(function (index) {
+      return ticks[index];
+    });
   }
 
   function dataAxis(group, view, model) {
@@ -3597,19 +3677,7 @@
       var count = xLayout.count;
       if (!count) return;
       var maxLabels = Math.max(2, Math.floor(plot.w / 60));
-      var step = Math.max(1, Math.ceil(count / maxLabels));
-      var indices = [];
-      for (var i = 0; i < count; i += step) indices.push(i);
-      var lastIndex = count - 1;
-      if (indices[indices.length - 1] !== lastIndex) {
-        if (
-          indices.length > 1 &&
-          lastIndex - indices[indices.length - 1] < Math.max(1, Math.ceil(step * 0.5))
-        ) {
-          indices.pop();
-        }
-        indices.push(lastIndex);
-      }
+      var indices = categoryTickIndices(count, maxLabels);
       var band = plot.w / count;
       indices.forEach(function (index) {
         var x = round2(plot.left + (index + 0.5) * band);
@@ -4727,14 +4795,15 @@
         results.length && results[0] && typeof results[0].bucket === "string"
           ? results[0].bucket
           : "day";
-      var notes = [];
+      var resultNotes = [];
       results.forEach(function (result) {
         if (Array.isArray(result.notes)) {
           result.notes.forEach(function (note) {
-            if (typeof note === "string") notes.push(note);
+            if (typeof note === "string") resultNotes.push(note);
           });
         }
       });
+      var notes = resultNotes.slice();
 
       var viableSeries = allSeries.filter(hasValues);
       var emptySeries = allSeries.filter(function (item) {
@@ -4778,11 +4847,6 @@
             summary: title + ". " + emptyMessage + (subtitleText ? " " + subtitleText + "." : ""),
           };
         } else {
-          if (emptyMessages.length) {
-            emptyMessages.forEach(function (message) {
-              notes.push(message);
-            });
-          }
           var currentDate = null;
           dates.forEach(function (date) {
             if (currentDate) return;
@@ -4792,38 +4856,36 @@
               }
             });
           });
-          if (currentDate) {
-            var progress = inProgressNote(
-              bucket,
-              currentDate,
-              viableSeries.length ? viableSeries[0].end : null
-            );
-            if (progress) notes.push(progress);
-          }
-          var distinctSeriesLabels = [];
+          var progressNote = currentDate
+            ? inProgressNote(
+                bucket,
+                currentDate,
+                viableSeries.length ? viableSeries[0].end : null
+              )
+            : "";
+          var hasPartial = false;
+          var seriesNotes = [];
           viableSeries.forEach(function (item) {
-            var label = item.originalLabel || item.label;
-            if (label && distinctSeriesLabels.indexOf(label) === -1) {
-              distinctSeriesLabels.push(label);
-            }
+            var progress = seriesProgressNote(item);
+            if (progress.partial) hasPartial = true;
+            if (progress.text) seriesNotes.push(progress.text);
           });
-          var partialNotes = [];
-          viableSeries.forEach(function (item) {
-            item.points.forEach(function (point) {
-              if (!pointPartial(point)) return;
-              partialNotes.push(
-                partialNoteText(item, point, distinctSeriesLabels.length > 1)
-              );
-            });
-          });
-          if (partialNotes.length) {
+          notes = [];
+          if (hasPartial) {
             notes.push(
-              "Values marked ≥ are partial: some planned sessions in the period have no value."
+              "Values marked ≥ are partial: some sessions in the period have no recorded value."
             );
-            partialNotes.forEach(function (note) {
-              notes.push(note);
-            });
           }
+          if (progressNote) notes.push(progressNote);
+          seriesNotes.forEach(function (note) {
+            notes.push(note);
+          });
+          emptyMessages.forEach(function (message) {
+            notes.push(message);
+          });
+          resultNotes.forEach(function (note) {
+            notes.push(note);
+          });
           var ctx = {
             title: title,
             view: view,

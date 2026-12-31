@@ -43,6 +43,7 @@ const COMMANDS: &[&str] = &[
     "artifact_list",
     "artifact_refresh",
     "artifact_compose_dashboard",
+    "artifact_compose_blockers",
     "artifact_set_athlete",
     "artifact_delete",
     "artifact_export",

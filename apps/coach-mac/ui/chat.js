@@ -19,7 +19,7 @@
   const CHAT_STARTERS = [
     "How did my athletes train last week?",
     "Build a 60-minute endurance ride",
-    "Chart my 20-minute power bests",
+    "Chart an athlete's 20-minute power bests",
     "Weekly review: planned vs done"
   ];
   const SPORT_LABELS = {

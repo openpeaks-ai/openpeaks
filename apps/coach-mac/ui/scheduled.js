@@ -1322,7 +1322,8 @@
       dayRow.appendChild(chip);
     }
     weeklyField.appendChild(dayRow);
-    weeklyField.appendChild(fieldErrorNode("task-weekdays", "task-weekdays-error"));
+    const weekdaysError = fieldErrorNode("task-weekdays", "task-weekdays-error");
+    if (weekdaysError) weeklyField.appendChild(weekdaysError);
 
     const monthlyInvalid = Boolean(st.formError) && st.formErrorField === "task-monthly-day";
     const monthlyDayInput = h("input", {
@@ -1376,7 +1377,8 @@
     });
     st.timeInput = timeInput;
     timeField.appendChild(timeInput);
-    timeField.appendChild(fieldErrorNode("task-time", "task-time-error"));
+    const timeError = fieldErrorNode("task-time", "task-time-error");
+    if (timeError) timeField.appendChild(timeError);
     scheduleGrid.appendChild(timeField);
 
     const tzInvalid = Boolean(st.formError) && st.formErrorField === "task-time-zone";
@@ -1406,7 +1408,8 @@
     st.tzInput = tzInput;
     tzField.appendChild(tzInput);
     tzField.appendChild(tzList);
-    tzField.appendChild(fieldErrorNode("task-time-zone", "task-time-zone-error"));
+    const tzError = fieldErrorNode("task-time-zone", "task-time-zone-error");
+    if (tzError) tzField.appendChild(tzError);
     scheduleGrid.appendChild(tzField);
 
     scheduleField.appendChild(scheduleGrid);
@@ -1642,7 +1645,7 @@
     ensureActionGroup();
     const root = $("scheduled-view");
     if (!root) return;
-    root.replaceChildren();
+    const frag = document.createDocumentFragment();
 
     if (st.status || st.error || st.projectsError) {
       const notes = h("div", { class: "view-notes" });
@@ -1653,23 +1656,25 @@
           h("p", { class: "error", text: `Projects could not be loaded: ${st.projectsError}` })
         );
       }
-      root.appendChild(notes);
+      frag.appendChild(notes);
     }
 
-    if (st.formOpen) root.appendChild(buildFormPanel());
+    if (st.formOpen) frag.appendChild(buildFormPanel());
 
     if (st.loading && !st.items) {
-      root.appendChild(
+      frag.appendChild(
         h("section", { class: "panel" }, h("p", { class: "muted empty-state", text: "Loading scheduled tasks…" }))
       );
+      root.replaceChildren(frag);
       return;
     }
     if (st.error && (!st.items || st.items.length === 0)) {
       const retry = h("button", { class: "btn small", type: "button", text: "Try again" });
       retry.addEventListener("click", () => void refresh());
-      root.appendChild(
+      frag.appendChild(
         h("section", { class: "panel" }, h("p", { class: "error", text: st.error }), retry)
       );
+      root.replaceChildren(frag);
       return;
     }
 
@@ -1688,7 +1693,8 @@
       }
       listPanel.appendChild(list);
     }
-    root.appendChild(listPanel);
+    frag.appendChild(listPanel);
+    root.replaceChildren(frag);
   }
 
   function render() {
