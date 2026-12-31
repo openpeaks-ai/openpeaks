@@ -276,6 +276,29 @@ pub(crate) async fn artifact_refresh(
 }
 
 #[tauri::command]
+pub(crate) async fn artifact_compose_dashboard(
+    title: String,
+    artifact_ids: Vec<String>,
+    athlete_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Artifact, CoreError> {
+    let engine = state.engine.clone();
+    engine
+        .compose_dashboard(&title, &artifact_ids, athlete_id)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn artifact_set_athlete(
+    id: String,
+    athlete_id: u64,
+    state: State<'_, AppState>,
+) -> Result<Artifact, CoreError> {
+    let engine = state.engine.clone();
+    engine.set_dashboard_athlete(&id, athlete_id).await
+}
+
+#[tauri::command]
 pub(crate) async fn artifact_delete(
     id: String,
     state: State<'_, AppState>,

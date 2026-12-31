@@ -1567,7 +1567,11 @@ fn frc_balance_recovers_asymptotically_without_exceeding_frc() {
     assert_close(&Cell::Number(values[1]), 16.0, 1e-9);
     let expected = 18.0 - 2.0 * (-(250.0 * 29.0 / 18_000.0_f64)).exp();
     assert_close(&Cell::Number(values[2]), expected, 1e-9);
-    assert!(values[2] < 18.0, "recovery must stay below FRC: {}", values[2]);
+    assert!(
+        values[2] < 18.0,
+        "recovery must stay below FRC: {}",
+        values[2]
+    );
     assert!(values[2] > values[1]);
 }
 

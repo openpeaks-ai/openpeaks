@@ -262,6 +262,7 @@
       if (typeof callback !== "function") return;
       var button = make("button", def.className, def.label);
       button.type = "button";
+      button.dataset.artifactAction = def.key;
       button.addEventListener("click", function (event) {
         event.preventDefault();
         callback(artifact);
@@ -349,7 +350,7 @@
       } else {
         body.appendChild(make("div", "artifact-empty", "This chart has not been resolved yet."));
       }
-    } else if (spec.kind === "dashboard") {
+    } else if (spec.kind === "dashboard" || spec.kind === "athlete_dashboard") {
       if (resolvedList.length) {
         var grid = make("div", "artifact-grid");
         resolvedList.forEach(function (resolved, index) {
@@ -376,6 +377,7 @@
 
   function exportable(artifact, container) {
     artifact = artifact && typeof artifact === "object" ? artifact : {};
+    var spec = artifact.spec && typeof artifact.spec === "object" ? artifact.spec : {};
     var title = artifact.title || "Untitled artifact";
     var bodyHtml = "";
     if (container) {
@@ -397,6 +399,14 @@
       bodyHtml = clone.innerHTML;
     }
     var metaParts = [];
+    if (
+      spec.kind === "athlete_dashboard" &&
+      spec.athlete &&
+      typeof spec.athlete.display_name === "string" &&
+      spec.athlete.display_name
+    ) {
+      metaParts.push(spec.athlete.display_name);
+    }
     if (artifact.version !== null && artifact.version !== undefined && artifact.version !== "") {
       metaParts.push("v" + artifact.version);
     }

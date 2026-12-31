@@ -141,7 +141,14 @@ pub(crate) async fn build(
          critical_power fit or the coach, never guessed, and say which values were used. \
          Reports use markdown with a line `{{visual:N}}` (zero-based) per visual you want to \
          place. Prefer updating an existing \
-         artifact over duplicating it.\n\
+         artifact over duplicating it. To compose a dashboard from saved artifacts, call \
+         list_artifacts (this conversation and its project) for ids, then create_dashboard \
+         with artifact_ids and athlete_id: it \
+         makes an athlete dashboard whose athlete the coach can switch. Visual titles naming \
+         the source athlete become `{{athlete}}` (use `{{athlete}}` in titles that should \
+         follow the selected athlete), fixed reference lines are dropped, and workout-pinned \
+         visuals are refused: tell the coach which artifact and why, and use inline visuals \
+         for a single-athlete dashboard.\n\
          (e) Workouts: only propose_workout (validated draft -> approval card) can prepare a \
          workout. The coach clicks Approve upload; you cannot upload. If propose_workout returns \
          status \"invalid\", fix the listed issues and retry once. Never claim a workout was \

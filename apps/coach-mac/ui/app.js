@@ -197,7 +197,10 @@ const state = {
     savedPath: "",
     opener: null,
     docked: false,
-    width: null
+    width: null,
+    epoch: 0,
+    refreshPending: false,
+    switchPending: false
   },
   search: {
     query: "",
@@ -755,6 +758,7 @@ function uiShortJson(value) {
 
 function uiKindLabel(kind) {
   if (!kind) return "—";
+  if (kind === "athlete_dashboard") return "Dashboard";
   return humanize(kind).replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
@@ -6817,7 +6821,7 @@ function notifyChatArtifactUpdated(artifact) {
   }
 }
 
-function noteArtifactUpdated(artifact) {
+function updateArtifactCollections(artifact) {
   if (!artifact || !artifact.id) return;
   if (Array.isArray(state.artifactsView.items)) {
     let found = false;
@@ -6830,12 +6834,17 @@ function noteArtifactUpdated(artifact) {
     });
     if (!found) state.artifactsView.items.unshift(artifact);
   }
+  notifyChatArtifactUpdated(artifact);
+  if (state.activeTab === "artifacts") renderArtifactsList();
+}
+
+function noteArtifactUpdated(artifact) {
+  if (!artifact || !artifact.id) return;
+  updateArtifactCollections(artifact);
   if (state.artifactPane.artifact && state.artifactPane.artifact.id === artifact.id) {
     state.artifactPane.artifact = artifact;
     if (!document.getElementById("artifact-pane").hidden) renderArtifactPane();
   }
-  if (state.activeTab === "artifacts") renderArtifactsList();
-  notifyChatArtifactUpdated(artifact);
 }
 
 function artifactPaneFallback(artifact) {
@@ -6867,6 +6876,48 @@ function applyArtifactPaneLayout() {
   if (backdrop) backdrop.classList.toggle("hidden", !open || docked);
 }
 
+function renderArtifactPaneAthlete(artifact, kind) {
+  const row = document.getElementById("artifact-pane-athlete");
+  const select = document.getElementById("artifact-pane-athlete-select");
+  if (!row || !select) return;
+  const show = kind === "athlete_dashboard";
+  row.hidden = !show;
+  if (!show) {
+    select.replaceChildren();
+    return;
+  }
+  const roster = state.tp && Array.isArray(state.tp.athletes) ? state.tp.athletes : [];
+  const stored = artifact && artifact.spec && artifact.spec.athlete ? artifact.spec.athlete : null;
+  const storedId = stored && stored.athlete_id != null ? String(stored.athlete_id) : "";
+  const options = [];
+  let found = false;
+  for (const athlete of roster) {
+    if (!athlete || athlete.id === undefined || athlete.id === null) continue;
+    const option = document.createElement("option");
+    option.value = String(athlete.id);
+    option.textContent = athlete.display_name || `Athlete ${athlete.id}`;
+    if (storedId && option.value === storedId) found = true;
+    options.push(option);
+  }
+  if (storedId && !found) {
+    const option = document.createElement("option");
+    option.value = storedId;
+    option.textContent = stored && stored.display_name ? stored.display_name : `Athlete ${storedId}`;
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  select.value = storedId;
+}
+
+function applyArtifactPaneControls() {
+  const pending = Boolean(state.artifactPane.refreshPending || state.artifactPane.switchPending);
+  const body = document.getElementById("artifact-pane-body");
+  const refreshBtn = body ? body.querySelector('[data-artifact-action="onRefresh"]') : null;
+  if (refreshBtn) refreshBtn.disabled = pending;
+  const select = document.getElementById("artifact-pane-athlete-select");
+  if (select) select.disabled = pending;
+}
+
 function renderArtifactPane() {
   const pane = document.getElementById("artifact-pane");
   const artifact = state.artifactPane.artifact;
@@ -6894,6 +6945,7 @@ function renderArtifactPane() {
   );
   setText("artifact-pane-error", state.artifactPane.error || "");
   setArtifactPaneBusy(state.artifactPane.busy);
+  renderArtifactPaneAthlete(artifact, kind);
 
   const body = document.getElementById("artifact-pane-body");
   if (!body) return;
@@ -6931,10 +6983,11 @@ function renderArtifactPane() {
       }
     }
   };
+  let rendered = false;
   if (window.OpenPeaksArtifacts && typeof window.OpenPeaksArtifacts.render === "function") {
     try {
       window.OpenPeaksArtifacts.render(body, artifact, callbacks);
-      return;
+      rendered = true;
     } catch (error) {
       state.artifactPane.error = "The artifact could not be displayed. Showing its raw data instead.";
       setText("artifact-pane-error", state.artifactPane.error);
@@ -6943,7 +6996,8 @@ function renderArtifactPane() {
   } else {
     body.replaceChildren();
   }
-  body.appendChild(artifactPaneFallback(artifact));
+  if (!rendered) body.appendChild(artifactPaneFallback(artifact));
+  applyArtifactPaneControls();
 }
 
 function openArtifactPane(artifact, options) {
@@ -6962,6 +7016,9 @@ function openArtifactPane(artifact, options) {
   state.artifactPane.error = "";
   state.artifactPane.savedPath = "";
   state.artifactPane.busy = false;
+  state.artifactPane.epoch += 1;
+  state.artifactPane.refreshPending = false;
+  state.artifactPane.switchPending = false;
   renderArtifactPane();
   if (!state.artifactPane.docked) {
     const closeBtn = document.getElementById("artifact-pane-close");
@@ -6980,8 +7037,13 @@ function closeArtifactPane(options) {
   state.artifactPane.busy = false;
   state.artifactPane.opener = null;
   state.artifactPane.docked = false;
+  state.artifactPane.epoch += 1;
+  state.artifactPane.refreshPending = false;
+  state.artifactPane.switchPending = false;
   const pane = document.getElementById("artifact-pane");
   if (pane) pane.hidden = true;
+  const athleteRow = document.getElementById("artifact-pane-athlete");
+  if (athleteRow) athleteRow.hidden = true;
   applyArtifactPaneLayout();
   if (restore) restorePaneFocus(opener);
 }
@@ -7006,40 +7068,122 @@ function focusArtifactsAfterDelete() {
 }
 
 async function refreshArtifactById(id) {
-  state.artifactPane.error = "";
+  const pane = state.artifactPane;
+  const paneEl = document.getElementById("artifact-pane");
+  const epoch = pane.epoch;
+  const showedAtStart = Boolean(pane.artifact && pane.artifact.id === id);
+  const isCurrent = () => pane.epoch === epoch && Boolean(pane.artifact) && pane.artifact.id === id;
+  if (showedAtStart) pane.error = "";
   state.artifactsView.error = "";
-  const paneShows = () => Boolean(state.artifactPane.artifact && state.artifactPane.artifact.id === id);
-  if (paneShows()) {
-    state.artifactPane.status = "Refreshing…";
-    state.artifactPane.savedPath = "";
+  if (showedAtStart) {
+    pane.refreshPending = true;
+    pane.status = "Refreshing…";
+    pane.savedPath = "";
     renderStatusWithPath("artifact-pane-status", "Refreshing…", "");
+    applyArtifactPaneControls();
   }
   try {
     const updated = await invokeCore("artifact_refresh", { id });
-    noteArtifactUpdated(updated);
-    if (state.artifactsView.items) {
-      state.artifactsView.items = state.artifactsView.items.map((item) =>
-        item && item.id === id ? updated : item
-      );
+    if (pane.epoch === epoch && showedAtStart) pane.refreshPending = false;
+    updateArtifactCollections(updated);
+    if (isCurrent()) {
+      pane.artifact = updated;
+      pane.status = "Updated just now";
+      pane.savedPath = "";
+      pane.error = "";
+      if (paneEl && !paneEl.hidden) renderArtifactPane();
+      else applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
     }
-    if (paneShows()) {
-      state.artifactPane.status = "Updated just now";
-      state.artifactPane.savedPath = "";
-      renderStatusWithPath("artifact-pane-status", "Updated just now", "");
-    }
-    if (state.activeTab === "artifacts") renderArtifactsList();
     return updated;
   } catch (error) {
     const text = formatError(error);
-    if (paneShows()) {
-      state.artifactPane.status = "";
+    if (pane.epoch === epoch && showedAtStart) pane.refreshPending = false;
+    if (isCurrent()) {
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = text;
       renderStatusWithPath("artifact-pane-status", "", "");
+      setText("artifact-pane-error", text);
+      applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
     }
-    state.artifactPane.error = text;
     state.artifactsView.error = text;
-    setText("artifact-pane-error", text);
     if (state.activeTab === "artifacts") renderArtifactsList();
     throw error;
+  }
+}
+
+async function switchArtifactAthlete(id, athleteId, athleteName) {
+  const pane = state.artifactPane;
+  const artifact = pane.artifact;
+  if (!artifact || artifact.id !== id) return null;
+  const epoch = pane.epoch;
+  const isCurrent = () => pane.epoch === epoch && Boolean(pane.artifact) && pane.artifact.id === id;
+  const name = athleteName || "athlete";
+  pane.switchPending = true;
+  pane.error = "";
+  pane.status = `Loading ${name}…`;
+  pane.savedPath = "";
+  renderStatusWithPath("artifact-pane-status", pane.status, "");
+  setText("artifact-pane-error", "");
+  applyArtifactPaneControls();
+  try {
+    const updated = await invokeCore("artifact_set_athlete", { id, athleteId });
+    if (pane.epoch === epoch) pane.switchPending = false;
+    updateArtifactCollections(updated);
+    if (isCurrent()) {
+      pane.artifact = updated;
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = "";
+      if (!document.getElementById("artifact-pane").hidden) renderArtifactPane();
+      else applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
+    }
+    return updated;
+  } catch (error) {
+    const text = formatError(error);
+    if (isCurrent()) {
+      pane.switchPending = false;
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = text;
+      renderStatusWithPath("artifact-pane-status", "", "");
+      setText("artifact-pane-error", text);
+      const select = document.getElementById("artifact-pane-athlete-select");
+      if (select) {
+        const stored = artifact.spec && artifact.spec.athlete ? artifact.spec.athlete.athlete_id : null;
+        select.value = stored !== null && stored !== undefined ? String(stored) : "";
+      }
+      applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      pane.switchPending = false;
+      applyArtifactPaneControls();
+    }
+    throw error;
+  }
+}
+
+async function onArtifactPaneAthleteChange() {
+  const select = document.getElementById("artifact-pane-athlete-select");
+  const artifact = state.artifactPane.artifact;
+  if (!select || !artifact) return;
+  if (state.artifactPane.switchPending || state.artifactPane.refreshPending) return;
+  const athleteId = Number(select.value);
+  if (!Number.isFinite(athleteId)) return;
+  const stored =
+    artifact.spec && artifact.spec.athlete ? artifact.spec.athlete.athlete_id : null;
+  if (stored !== null && stored !== undefined && String(stored) === String(athleteId)) return;
+  const option = select.options[select.selectedIndex];
+  const name = option ? option.textContent : `Athlete ${athleteId}`;
+  try {
+    await switchArtifactAthlete(artifact.id, athleteId, name);
+  } catch (error) {
+    // The error is shown in the pane and the select was restored.
   }
 }
 
@@ -7072,7 +7216,7 @@ function exportFormatsForArtifact(artifact) {
       { key: "csv", label: "CSV" }
     ];
   }
-  if (kind === "dashboard" || kind === "report") {
+  if (kind === "dashboard" || kind === "athlete_dashboard" || kind === "report") {
     return [
       { key: "html", label: "HTML (with charts)" },
       { key: "markdown", label: "Markdown" }
@@ -7297,6 +7441,359 @@ async function deleteArtifactById(id) {
   }
 }
 
+let composeDashboard = null;
+
+function composeRosterState() {
+  if (!state.tp || !state.tp.loaded) {
+    return { available: false, message: "Checking the TrainingPeaks roster…" };
+  }
+  if (state.tp.failed) {
+    return {
+      available: false,
+      message: state.tpError
+        ? `The TrainingPeaks roster is unavailable: ${state.tpError}`
+        : "The TrainingPeaks roster is unavailable. Retry from Settings."
+    };
+  }
+  if (!state.tp.signedIn) {
+    return { available: false, message: "Sign in to TrainingPeaks in Settings to choose an athlete." };
+  }
+  const roster = Array.isArray(state.tp.athletes) ? state.tp.athletes : [];
+  if (roster.length === 0) {
+    return { available: false, message: "No athletes were found on your TrainingPeaks account." };
+  }
+  return { available: true, roster };
+}
+
+function syncComposeDashboardControls(view) {
+  if (!view || !view.dialog) return;
+  const busy = Boolean(view.busy);
+  for (const control of view.dialog.querySelectorAll("input, select, button")) {
+    control.disabled = busy;
+  }
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  const athleteSelect = document.getElementById("artifact-compose-athlete");
+  const createBtn = document.getElementById("artifact-compose-create");
+  if (createBtn) {
+    const ready = Boolean(
+      titleInput &&
+        titleInput.value.trim() &&
+        athleteSelect &&
+        athleteSelect.value &&
+        view.selectedIds.size > 0
+    );
+    createBtn.disabled = busy || !ready;
+    createBtn.textContent = busy ? "Creating…" : "Create";
+  }
+  const progress = document.getElementById("artifact-compose-progress");
+  if (progress) progress.classList.toggle("hidden", !busy);
+  const progressBar = document.getElementById("artifact-compose-progress-bar");
+  if (progressBar) progressBar.classList.toggle("hidden", !busy);
+}
+
+function renderComposeDashboardDialog() {
+  const view = composeDashboard;
+  if (!view || !view.dialog) return;
+  const dialog = view.dialog;
+  const active = document.activeElement;
+  const focusId = active && dialog.contains(active) ? active.id : "";
+  const body = h("div", { class: "day-dialog-body artifact-compose-body" });
+  body.appendChild(h("h2", { id: "artifact-compose-heading", text: "New dashboard" }));
+
+  const titleInput = h("input", {
+    id: "artifact-compose-title-input",
+    type: "text",
+    value: view.title,
+    maxlength: 200,
+    autocomplete: "off"
+  });
+  titleInput.addEventListener("input", () => {
+    view.title = titleInput.value;
+    syncComposeDashboardControls(view);
+  });
+  body.appendChild(
+    h(
+      "label",
+      { class: "field", for: "artifact-compose-title-input" },
+      h("span", { class: "field-label", text: "Title" }),
+      titleInput
+    )
+  );
+
+  const artifactsSection = h("div", { class: "field-stack" });
+  artifactsSection.appendChild(h("span", { class: "field-label", text: "Artifacts" }));
+  const library = state.artifactsView;
+  const items = Array.isArray(library.items) ? library.items.filter(Boolean) : [];
+  if (Array.isArray(library.items)) {
+    const availableIds = new Set(items.map((item) => item.id));
+    for (const id of Array.from(view.selectedIds)) {
+      if (!availableIds.has(id)) view.selectedIds.delete(id);
+    }
+  }
+  if (!library.loaded && library.loading) {
+    artifactsSection.appendChild(h("p", { class: "muted", text: "Loading artifacts…" }));
+  } else if (library.error && items.length === 0) {
+    artifactsSection.appendChild(h("p", { class: "error", role: "alert", text: library.error }));
+  } else if (items.length === 0) {
+    artifactsSection.appendChild(
+      h("p", {
+        class: "muted",
+        text: "No artifacts yet. Ask the assistant to build a chart, dashboard or report first."
+      })
+    );
+  } else {
+    const list = h("div", {
+      id: "artifact-compose-artifacts",
+      class: "artifact-compose-list",
+      role: "group",
+      "aria-label": "Artifacts"
+    });
+    items.forEach((artifact, index) => {
+      const checkboxId = `artifact-compose-artifact-${index}`;
+      const checkbox = h("input", {
+        id: checkboxId,
+        type: "checkbox",
+        value: artifact.id
+      });
+      checkbox.checked = view.selectedIds.has(artifact.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) view.selectedIds.add(artifact.id);
+        else view.selectedIds.delete(artifact.id);
+        syncComposeDashboardControls(view);
+      });
+      list.appendChild(
+        h(
+          "label",
+          { class: "artifact-compose-item", for: checkboxId },
+          checkbox,
+          h("span", {
+            class: "artifact-compose-item-title",
+            text: artifact.title || "Untitled artifact"
+          }),
+          h("span", {
+            class: "artifact-compose-item-kind muted",
+            text: uiKindLabel(artifactKindOf(artifact))
+          })
+        )
+      );
+    });
+    artifactsSection.appendChild(list);
+  }
+  body.appendChild(artifactsSection);
+
+  const rosterState = composeRosterState();
+  const athleteSection = h("div", { class: "field-stack" });
+  athleteSection.appendChild(
+    rosterState.available
+      ? h("label", { class: "field-label", for: "artifact-compose-athlete", text: "Athlete" })
+      : h("span", { class: "field-label", text: "Athlete" })
+  );
+  if (!rosterState.available) {
+    view.athleteId = "";
+    athleteSection.appendChild(
+      h("p", {
+        id: "artifact-compose-athlete-unavailable",
+        class: "muted artifact-compose-note",
+        text: rosterState.message
+      })
+    );
+  } else {
+    const select = h("select", { id: "artifact-compose-athlete", "aria-label": "Athlete" });
+    select.appendChild(h("option", { value: "", text: "Select an athlete" }));
+    const valid = rosterState.roster.some(
+      (athlete) => athlete && athlete.id != null && String(athlete.id) === String(view.athleteId)
+    );
+    if (!valid) view.athleteId = "";
+    for (const athlete of rosterState.roster) {
+      if (!athlete || athlete.id === undefined || athlete.id === null) continue;
+      select.appendChild(
+        h("option", {
+          value: String(athlete.id),
+          text: athlete.display_name || `Athlete ${athlete.id}`
+        })
+      );
+    }
+    select.value = view.athleteId;
+    select.addEventListener("change", () => {
+      view.athleteId = select.value;
+      syncComposeDashboardControls(view);
+    });
+    athleteSection.appendChild(select);
+  }
+  body.appendChild(athleteSection);
+
+  body.appendChild(
+    h("p", {
+      class: "muted artifact-compose-note",
+      text: "Every chart is recalculated for the selected athlete. Fixed reference lines are left out because they may belong to one athlete."
+    })
+  );
+  body.appendChild(
+    h("p", {
+      id: "artifact-compose-error",
+      class: "error",
+      role: "alert",
+      text: view.error || ""
+    })
+  );
+  body.appendChild(
+    h("p", {
+      id: "artifact-compose-progress",
+      class: "muted artifact-compose-progress hidden",
+      role: "status",
+      text: "Creating dashboard…"
+    })
+  );
+  body.appendChild(
+    h("progress", {
+      id: "artifact-compose-progress-bar",
+      class: "artifact-compose-progress-bar hidden",
+      "aria-label": "Creating dashboard"
+    })
+  );
+
+  const actions = h("div", { class: "row compact artifact-compose-actions" });
+  const createBtn = h("button", {
+    id: "artifact-compose-create",
+    class: "btn primary",
+    type: "button",
+    text: "Create"
+  });
+  createBtn.addEventListener("click", () => {
+    void submitComposeDashboard();
+  });
+  const cancelBtn = h("button", {
+    id: "artifact-compose-cancel",
+    class: "btn",
+    type: "button",
+    text: "Cancel"
+  });
+  cancelBtn.addEventListener("click", () => closeComposeDashboardDialog());
+  actions.appendChild(createBtn);
+  actions.appendChild(cancelBtn);
+  body.appendChild(actions);
+
+  dialog.replaceChildren(body);
+  syncComposeDashboardControls(view);
+  if (focusId) {
+    const node = document.getElementById(focusId);
+    if (node && dialog.contains(node) && !node.disabled) node.focus();
+  }
+}
+
+function hideComposeDashboardDialog(view, restoreFocus) {
+  if (!view) return;
+  view.active = false;
+  if (view.dialog && view.dialog.open) view.dialog.close();
+  const app = document.getElementById("app");
+  if (app) app.inert = false;
+  if (composeDashboard === view) composeDashboard = null;
+  if (
+    restoreFocus &&
+    view.opener &&
+    typeof view.opener.focus === "function" &&
+    view.opener.isConnected &&
+    !view.opener.disabled
+  ) {
+    try {
+      view.opener.focus();
+    } catch (error) {
+      // The opener may be gone after a re-render.
+    }
+  }
+}
+
+function closeComposeDashboardDialog() {
+  const view = composeDashboard;
+  if (!view || view.busy) return;
+  hideComposeDashboardDialog(view, true);
+}
+
+function openComposeDashboardDialog(opener) {
+  const dialog = document.getElementById("artifact-compose-dialog");
+  if (!dialog || dialog.open) return;
+  composeDashboard = {
+    dialog,
+    active: true,
+    busy: false,
+    opener: opener || document.activeElement || null,
+    title: "Athlete dashboard",
+    selectedIds: new Set(),
+    athleteId: "",
+    error: ""
+  };
+  if (!state.artifactsView.loaded && !state.artifactsView.loading) {
+    void loadArtifacts();
+  }
+  renderComposeDashboardDialog();
+  dialog.show();
+  const app = document.getElementById("app");
+  if (app) app.inert = true;
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  if (titleInput) {
+    titleInput.focus();
+    if (typeof titleInput.select === "function") titleInput.select();
+  } else {
+    const first = dialog.querySelector("button:not(:disabled), input:not(:disabled), select:not(:disabled)");
+    if (first) first.focus();
+  }
+}
+
+function trapComposeDashboardTab(event, dialog) {
+  if (!dialog) return;
+  const controls = Array.from(
+    dialog.querySelectorAll(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]'
+    )
+  );
+  if (!controls.length) {
+    event.preventDefault();
+    return;
+  }
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !dialog.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function submitComposeDashboard() {
+  const view = composeDashboard;
+  if (!view || view.busy) return;
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  const athleteSelect = document.getElementById("artifact-compose-athlete");
+  const title = titleInput ? titleInput.value.trim() : "";
+  const athleteId = athleteSelect ? Number(athleteSelect.value) : NaN;
+  const artifactIds = Array.from(view.selectedIds);
+  if (!title || !artifactIds.length || !Number.isFinite(athleteId)) return;
+  view.busy = true;
+  view.error = "";
+  setText("artifact-compose-error", "");
+  syncComposeDashboardControls(view);
+  try {
+    const created = await invokeCore("artifact_compose_dashboard", {
+      title,
+      artifactIds,
+      athleteId
+    });
+    if (composeDashboard !== view) return;
+    hideComposeDashboardDialog(view, true);
+    noteArtifactUpdated(created);
+    openArtifactPane(created);
+  } catch (error) {
+    if (composeDashboard !== view) return;
+    view.busy = false;
+    view.error = formatError(error);
+    setText("artifact-compose-error", view.error);
+    syncComposeDashboardControls(view);
+  }
+}
+
 function renderArtifactsStatus() {
   const view = state.artifactsView;
   const text = view.loading && !view.items ? "Loading artifacts…" : view.status || "";
@@ -7419,6 +7916,9 @@ async function loadArtifacts() {
   } finally {
     view.loading = false;
     renderArtifactsList();
+    if (composeDashboard && composeDashboard.active && !composeDashboard.busy) {
+      renderComposeDashboardDialog();
+    }
   }
 }
 
@@ -8554,6 +9054,15 @@ async function installUpdate() {
 
 /** The dialogs' Escape and Tab; otherwise ⌘1–8 for tabs, ⌘N/⌘K and ⌘[ ⌘] for weeks. */
 function onShortcutKeydown(event) {
+  if (composeDashboard && composeDashboard.active) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!composeDashboard.busy) closeComposeDashboardDialog();
+    } else if (event.key === "Tab") {
+      trapComposeDashboardTab(event, composeDashboard.dialog);
+    }
+    return;
+  }
   if (exportFormatChooserActive()) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -8674,6 +9183,29 @@ function bindStaticControls() {
     state.artifactsView.error = "";
     void loadArtifacts();
   });
+  const newDashboardButton = document.getElementById("artifacts-new-dashboard");
+  if (newDashboardButton) {
+    newDashboardButton.addEventListener("click", () => {
+      openComposeDashboardDialog(newDashboardButton);
+    });
+  }
+  const composeDialog = document.getElementById("artifact-compose-dialog");
+  if (composeDialog) {
+    composeDialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeComposeDashboardDialog();
+    });
+  }
+  const composeBackdrop = document.getElementById("artifact-compose-backdrop");
+  if (composeBackdrop) {
+    composeBackdrop.addEventListener("click", () => closeComposeDashboardDialog());
+  }
+  const paneAthleteSelect = document.getElementById("artifact-pane-athlete-select");
+  if (paneAthleteSelect) {
+    paneAthleteSelect.addEventListener("change", () => {
+      void onArtifactPaneAthleteChange();
+    });
+  }
   document.getElementById("search-form").addEventListener("submit", runSearch);
   const searchInput = document.getElementById("search-input");
   if (searchInput) {

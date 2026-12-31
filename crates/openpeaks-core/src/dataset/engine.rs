@@ -377,7 +377,8 @@ fn aggregate(table: DataTable, by: &[String], specs: &[AggSpec]) -> Result<DataT
         let unit = if plan.func == AggFunc::Count {
             None
         } else {
-            plan.column.and_then(|index| table.columns[index].unit.clone())
+            plan.column
+                .and_then(|index| table.columns[index].unit.clone())
         };
         columns.push(Column {
             name: plan.output.clone(),
@@ -530,7 +531,9 @@ fn frc_balance(
         )));
     }
     if output.trim().is_empty() {
-        return Err(config_error("frc_balance output column name cannot be empty"));
+        return Err(config_error(
+            "frc_balance output column name cannot be empty",
+        ));
     }
     let power_index = column_index(&table, power)?;
     let time_index = column_index(&table, time)?;

@@ -5,6 +5,7 @@
 - A banner now tells you when a new version is available, with a button to restart and update. Settings shows a yellow dot until the update is installed, even if you dismiss the banner.
 - Every workout uploaded to TrainingPeaks, from chat or Workout Builder, now ends its notes with "Suggested by OpenPeaks" so the athlete knows where it came from. The approval card and the upload confirmation say so before you upload.
 - Settings now lists the models each signed-in AI provider offers, with a switch per model and a **Refresh models** button. Turned-off models disappear from the chat, Build workout and scheduled-task pickers; a chat or task that used one asks you to choose another before it runs again, while an existing scheduled task keeps its saved model until you pick a different one. The two models the app used before start turned on and new models start turned off.
+- Athlete dashboards: **New dashboard** in the Artifacts library, or the assistant's `create_dashboard` with `artifact_ids` and `athlete_id`, composes a dashboard from saved charts, dashboards and reports with one selectable athlete. Switching the athlete in the dashboard pane recalculates every chart for that athlete and stores the choice with the dashboard; a failed switch keeps the previous athlete and data. Source athlete names in chart titles become the selected athlete's name, fixed reference lines are dropped because they may belong to one athlete, and visuals tied to specific workouts or athletes are refused with the artifact named.
 
 ## 0.2.0 — 2026-12-29
 

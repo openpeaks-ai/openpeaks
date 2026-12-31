@@ -15,7 +15,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc, Weekday};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use crate::artifact::{ArtifactSpec, ResolvedVisual};
+use crate::artifact::{ArtifactSpec, ResolvedVisual, bound_visuals};
 use crate::error::CoreError;
 use crate::model::chat::{ChatRole, ContentBlock};
 use crate::model::{CatalogModel, ModelProvider};
@@ -803,13 +803,30 @@ impl Store {
         Ok(updated)
     }
 
-    /// Replaces the resolved data of the current version (dashboard refresh).
+    /// Replaces the resolved data of the current version.
     pub fn set_artifact_resolved(
         &self,
         id: &str,
         resolved: &[ResolvedVisual],
         now: DateTime<Utc>,
     ) -> Result<Artifact, CoreError> {
+        let base = self.get_artifact(id)?;
+        self.replace_artifact_data(&base, &base.spec, resolved, now)
+    }
+
+    /// Replaces the spec and resolved data of the current version together
+    /// (refresh, athlete switch). `base` is the artifact the data was computed
+    /// from: if its version or spec changed since, nothing is written, so data
+    /// never ends up under a spec it does not belong to.
+    pub fn replace_artifact_data(
+        &self,
+        base: &Artifact,
+        spec: &ArtifactSpec,
+        resolved: &[ResolvedVisual],
+        now: DateTime<Utc>,
+    ) -> Result<Artifact, CoreError> {
+        let id = base.id.as_str();
+        let spec_json = to_json(spec)?;
         let resolved_json = to_json(resolved)?;
         let now_ms = ms(now);
         let mut conn = self.lock()?;
@@ -818,18 +835,23 @@ impl Store {
             .map_err(map_db)?;
         let current =
             fetch_artifact(&tx, id)?.ok_or_else(|| CoreError::NotFound("artifact".into()))?;
+        if current.version != base.version || current.spec != base.spec {
+            return Err(CoreError::Conflict(
+                "the artifact changed while its data was loading".into(),
+            ));
+        }
         tx.execute(
             "UPDATE artifacts
-             SET resolved = ?1, resolved_at = ?2, updated_at = ?2
-             WHERE id = ?3",
-            params![resolved_json, now_ms, id],
+             SET spec = ?1, resolved = ?2, resolved_at = ?3, updated_at = ?3
+             WHERE id = ?4",
+            params![spec_json, resolved_json, now_ms, id],
         )
         .map_err(map_db)?;
         tx.execute(
             "UPDATE artifact_versions
-             SET resolved = ?1, resolved_at = ?2
-             WHERE artifact_id = ?3 AND version = ?4",
-            params![resolved_json, now_ms, id, current.version],
+             SET spec = ?1, resolved = ?2, resolved_at = ?3
+             WHERE artifact_id = ?4 AND version = ?5",
+            params![spec_json, resolved_json, now_ms, id, current.version],
         )
         .map_err(map_db)?;
         let updated =
@@ -1639,18 +1661,17 @@ impl Store {
                 let spec_json: String = row.get(3).map_err(map_db)?;
                 let updated_at: i64 = row.get(4).map_err(map_db)?;
                 let spec: ArtifactSpec = from_json(&spec_json)?;
-                let (kind, visuals, markdown) = match &spec {
-                    ArtifactSpec::Chart { visual } => {
-                        ("chart", std::slice::from_ref(visual.as_ref()), None)
+                let (kind, markdown) = match &spec {
+                    ArtifactSpec::Chart { .. } => ("chart", None),
+                    ArtifactSpec::Dashboard { .. } | ArtifactSpec::AthleteDashboard { .. } => {
+                        ("dashboard", None)
                     }
-                    ArtifactSpec::Dashboard { visuals } => ("dashboard", visuals.as_slice(), None),
-                    ArtifactSpec::Report { markdown, visuals } => {
-                        ("report", visuals.as_slice(), Some(markdown.as_str()))
-                    }
+                    ArtifactSpec::Report { markdown, .. } => ("report", Some(markdown.as_str())),
                 };
+                let visuals = bound_visuals(&spec);
                 let mut visual_titles = Vec::new();
                 let mut metrics: Vec<String> = Vec::new();
-                for visual in visuals {
+                for visual in visuals.iter() {
                     if !visual.title.trim().is_empty() {
                         visual_titles.push(visual.title.clone());
                     }
