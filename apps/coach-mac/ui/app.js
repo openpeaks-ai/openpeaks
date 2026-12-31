@@ -5317,13 +5317,15 @@ function renderUpload() {
   }
 }
 
-function resetBuilderForNewWorkout() {
+function resetBuilderForNewWorkout(options) {
+  const opts = options && typeof options === "object" ? options : {};
+  const keepPrompt = Boolean(opts.keepPrompt);
   if (state.analyzeTimer !== null) {
     clearTimeout(state.analyzeTimer);
     state.analyzeTimer = null;
   }
   state.analyzeSeq += 1;
-  state.prompt = "";
+  if (!keepPrompt) state.prompt = "";
   state.build.error = null;
   state.draftEpoch += 1;
   state.draft = null;
@@ -5338,9 +5340,9 @@ function resetBuilderForNewWorkout() {
   state.upload.receiptMeta = null;
   state.upload.error = null;
   state.upload.failureMeta = null;
-  state.athlete.startTime = "";
+  if (!keepPrompt) state.athlete.startTime = "";
   const promptInput = document.getElementById("prompt-input");
-  if (promptInput) promptInput.value = "";
+  if (promptInput && !keepPrompt) promptInput.value = "";
   renderAthlete();
   renderPromptState();
   renderEditor();
@@ -5362,7 +5364,7 @@ async function onDiscardDraft() {
   });
   if (!confirmed) return;
   if (!state.draft || draftDiscardBlocked()) return;
-  resetBuilderForNewWorkout();
+  resetBuilderForNewWorkout({ keepPrompt: true });
   const promptInput = document.getElementById("prompt-input");
   if (promptInput && typeof promptInput.focus === "function") promptInput.focus();
 }
@@ -9261,7 +9263,7 @@ function showUpdateHint(reason) {
 }
 
 function hasUnsavedDraft() {
-  return Boolean((state.draft && !state.upload.receipt) || state.prompt.trim().length > 0);
+  return Boolean(state.draft && !state.upload.receipt);
 }
 
 function openRestartDialog(opener) {
@@ -9323,7 +9325,7 @@ function onRestartToUpdate(opener) {
   }
   clearUpdateHint();
   renderUpdate();
-  if (hasUnsavedDraft()) {
+  if (hasUnsavedDraft() || state.prompt.trim().length > 0) {
     openRestartDialog(opener);
     return;
   }

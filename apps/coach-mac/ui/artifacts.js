@@ -73,6 +73,8 @@
     ".chart-notes{display:flex;flex-direction:column;gap:3px}",
     ".chart-note{font-size:11.5px;color:var(--muted);line-height:1.4}",
     ".chart-note::before{content:'\\2022 '}",
+    ".chart-note[hidden],.chart-notes-toggle{display:none}",
+    ".chart-toggle{appearance:none;font:inherit;font-size:11.5px;font-weight:550;color:var(--muted);background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);padding:3px 8px;cursor:pointer}",
     ".chart-data{overflow-x:auto;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);max-width:100%}",
     ".chart-data{max-height:none;max-width:100%;overflow-x:auto;overflow-y:visible}",
     ".chart-data[hidden]{display:none}",
@@ -393,6 +395,8 @@
       }
       var tables = clone.querySelectorAll(".chart-data[hidden], .chart-data-block[hidden]");
       for (var i = 0; i < tables.length; i++) tables[i].removeAttribute("hidden");
+      var noteRows = clone.querySelectorAll(".chart-note[hidden]");
+      for (var n = 0; n < noteRows.length; n++) noteRows[n].removeAttribute("hidden");
       // Buttons do nothing in the file; say where the remaining rows are.
       var more = clone.querySelectorAll(".chart-data-more");
       for (var m = 0; m < more.length; m++) {

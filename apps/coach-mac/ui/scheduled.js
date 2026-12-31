@@ -574,7 +574,7 @@
     const schedule = scheduleForDraft(st.draft);
     const timeZone = schedule.time_zone;
     if (onceWallClockInPast(st.draft)) {
-      setPreviewText(ONCE_PAST_MESSAGE);
+      setPreviewText("Next run: —");
       return;
     }
     setPreviewText("Next run: …");

@@ -109,6 +109,8 @@
   var missingMarkStyle =
     "fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:2 1.5;";
   var partialPatternSeq = 0;
+  var notesSeq = 0;
+  var COLLAPSED_NOTE_COUNT = 3;
   // Fixed metric palette for single-athlete multi-metric plots. Fitness, Fatigue,
   // Form and compliance always keep the same colour and line style.
   var METRIC_PALETTE = {
@@ -794,6 +796,7 @@
   function seriesProgressNote(series) {
     var clauses = [];
     var partial = false;
+    var missedAny = false;
     ((series && series.points) || []).forEach(function (point) {
       if (!point) return;
       var hasValue = isNum(point.value);
@@ -801,7 +804,10 @@
       var missed = pointMissedCount(point);
       if (!missing && !missed) return;
       var parts = [];
-      if (missed > 0) parts.push(missedSessionClause(missed));
+      if (missed > 0) {
+        parts.push(missedSessionClause(missed));
+        missedAny = true;
+      }
       if (missing > 0) {
         parts.push(missingValueClause(missing, series.metric));
         if (!metricIsCompliance(series.metric)) partial = true;
@@ -810,6 +816,7 @@
     });
     return {
       partial: partial,
+      missed: missedAny,
       text: clauses.length ? seriesNoteName(series) + " — " + clauses.join("; ") : "",
     };
   }
@@ -1394,19 +1401,36 @@
     });
     if (!unique.length) return;
     var box = make("div", "chart-notes");
-    var visible = unique.slice(0, 3);
-    visible.forEach(function (note) {
-      box.appendChild(make("div", "chart-note", note));
+    box.id = "chart-notes-" + ++notesSeq;
+    var rows = unique.map(function (note) {
+      var row = make("div", "chart-note", note);
+      box.appendChild(row);
+      return row;
     });
-    if (unique.length > visible.length) {
-      var rest = unique.slice(visible.length);
-      var more = make(
-        "div",
-        "chart-note chart-note-more",
-        "… and " + rest.length + " more"
-      );
-      more.setAttribute("title", rest.join(" "));
-      box.appendChild(more);
+    if (rows.length > COLLAPSED_NOTE_COUNT) {
+      var hiddenCount = rows.length - COLLAPSED_NOTE_COUNT;
+      var hiddenLabel =
+        "Show " + hiddenCount + (hiddenCount === 1 ? " more note" : " more notes");
+      var collapsed = rows.slice(COLLAPSED_NOTE_COUNT);
+      collapsed.forEach(function (row) {
+        row.hidden = true;
+      });
+      var toolbar = make("div", "chart-toolbar");
+      var toggle = make("button", "chart-toggle chart-notes-toggle", hiddenLabel);
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", box.id);
+      toggle.addEventListener("click", function () {
+        var expanded = toggle.getAttribute("aria-expanded") === "true";
+        var next = !expanded;
+        collapsed.forEach(function (row) {
+          row.hidden = !next;
+        });
+        toggle.setAttribute("aria-expanded", next ? "true" : "false");
+        toggle.textContent = next ? "Show fewer notes" : hiddenLabel;
+      });
+      toolbar.appendChild(toggle);
+      box.appendChild(toolbar);
     }
     fig.appendChild(box);
   }
@@ -4864,11 +4888,14 @@
               )
             : "";
           var hasPartial = false;
-          var seriesNotes = [];
+          var missedNotes = [];
+          var partialNotes = [];
           viableSeries.forEach(function (item) {
             var progress = seriesProgressNote(item);
             if (progress.partial) hasPartial = true;
-            if (progress.text) seriesNotes.push(progress.text);
+            if (!progress.text) return;
+            if (progress.missed) missedNotes.push(progress.text);
+            else partialNotes.push(progress.text);
           });
           notes = [];
           if (hasPartial) {
@@ -4876,10 +4903,13 @@
               "Values marked ≥ are partial: some sessions in the period have no recorded value."
             );
           }
-          if (progressNote) notes.push(progressNote);
-          seriesNotes.forEach(function (note) {
+          missedNotes.forEach(function (note) {
             notes.push(note);
           });
+          partialNotes.forEach(function (note) {
+            notes.push(note);
+          });
+          if (progressNote) notes.push(progressNote);
           emptyMessages.forEach(function (message) {
             notes.push(message);
           });
