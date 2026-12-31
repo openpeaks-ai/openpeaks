@@ -1487,3 +1487,331 @@ fn run_query_empty_input_returns_source_columns_with_note() {
         vec!["No completed workouts matched the selected athletes, range and filters."]
     );
 }
+
+fn trace_table(rows: &[(u64, Option<f64>, Option<f64>)]) -> DataTable {
+    DataTable::new(
+        vec![
+            Column {
+                name: "workout_id".to_string(),
+                label: "Workout ID".to_string(),
+                kind: ColumnKind::Number,
+                unit: None,
+            },
+            Column {
+                name: "t_s".to_string(),
+                label: "Time".to_string(),
+                kind: ColumnKind::Number,
+                unit: Some("s".to_string()),
+            },
+            Column {
+                name: "power_w".to_string(),
+                label: "Power".to_string(),
+                kind: ColumnKind::Number,
+                unit: Some("W".to_string()),
+            },
+        ],
+        rows.iter()
+            .map(|(workout_id, time, power)| {
+                vec![
+                    Cell::Number(*workout_id as f64),
+                    time.map_or(Cell::Null, Cell::Number),
+                    power.map_or(Cell::Null, Cell::Number),
+                ]
+            })
+            .collect(),
+    )
+}
+
+fn frc_balance_step(cp_w: f64, frc_kj: f64) -> Step {
+    Step::FrcBalance {
+        power: "power_w".to_string(),
+        time: "t_s".to_string(),
+        cp_w,
+        frc_kj,
+        output: "dfrc_kj".to_string(),
+    }
+}
+
+#[test]
+fn frc_balance_depletes_above_cp() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(250.0)),
+        (1, Some(10.0), Some(400.0)),
+        (1, Some(20.0), Some(300.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    assert_eq!(numbers(&result, "dfrc_kj"), vec![18.0, 16.5, 16.0]);
+    let column = result
+        .columns
+        .iter()
+        .find(|column| column.name == "dfrc_kj")
+        .unwrap();
+    assert_eq!(column.label, "dFRC");
+    assert_eq!(column.unit.as_deref(), Some("kJ"));
+    assert_eq!(
+        result.notes[0],
+        "dFRC is a differential W' balance model with CP 250 W and FRC 18 kJ; it is not WKO's own calculation."
+    );
+}
+
+#[test]
+fn frc_balance_recovers_asymptotically_without_exceeding_frc() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(450.0)),
+        (1, Some(10.0), Some(450.0)),
+        (1, Some(39.0), Some(0.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    let values = numbers(&result, "dfrc_kj");
+    assert_close(&Cell::Number(values[0]), 18.0, 1e-9);
+    assert_close(&Cell::Number(values[1]), 16.0, 1e-9);
+    let expected = 18.0 - 2.0 * (-(250.0 * 29.0 / 18_000.0_f64)).exp();
+    assert_close(&Cell::Number(values[2]), expected, 1e-9);
+    assert!(
+        values[2] < 18.0,
+        "recovery must stay below FRC: {}",
+        values[2]
+    );
+    assert!(values[2] > values[1]);
+}
+
+#[test]
+fn frc_balance_zero_w_recovers_while_null_power_holds_and_outputs_null() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(450.0)),
+        (1, Some(10.0), Some(450.0)),
+        (1, Some(20.0), None),
+        (1, Some(30.0), Some(0.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    assert_eq!(cell_at(&result, 2, "dfrc_kj"), Cell::Null);
+    assert_close(&cell_at(&result, 1, "dfrc_kj"), 16.0, 1e-9);
+    let expected = 18.0 - 2.0 * (-(250.0 * 10.0 / 18_000.0_f64)).exp();
+    assert_close(&cell_at(&result, 3, "dfrc_kj"), expected, 1e-9);
+}
+
+#[test]
+fn frc_balance_uneven_dt_uses_hand_computed_value() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(300.0)),
+        (1, Some(3.0), Some(400.0)),
+        (1, Some(10.0), Some(300.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    assert_eq!(numbers(&result, "dfrc_kj"), vec![18.0, 17.55, 17.2]);
+}
+
+#[test]
+fn frc_balance_holds_balance_over_long_recording_gap_and_adds_note() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(400.0)),
+        (1, Some(10.0), Some(400.0)),
+        (1, Some(50.0), Some(400.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    assert_eq!(numbers(&result, "dfrc_kj"), vec![18.0, 16.5, 16.5]);
+    assert_eq!(
+        result.notes,
+        vec![
+            "dFRC is a differential W' balance model with CP 250 W and FRC 18 kJ; it is not WKO's own calculation.".to_string(),
+            "Balance held over 1 recording gap(s) longer than 30 s.".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn frc_balance_resets_per_workout_and_preserves_row_order() {
+    let table = trace_table(&[
+        (1, Some(10.0), Some(400.0)),
+        (2, Some(0.0), Some(400.0)),
+        (1, Some(0.0), Some(400.0)),
+        (2, Some(10.0), Some(400.0)),
+    ]);
+    let result = execute_steps(table, &[frc_balance_step(250.0, 18.0)]).unwrap();
+    assert_eq!(numbers(&result, "workout_id"), vec![1.0, 2.0, 1.0, 2.0]);
+    assert_eq!(numbers(&result, "t_s"), vec![10.0, 0.0, 0.0, 10.0]);
+    assert_eq!(numbers(&result, "dfrc_kj"), vec![16.5, 18.0, 18.0, 16.5]);
+}
+
+#[test]
+fn frc_balance_keeps_negative_balance_and_adds_note() {
+    let table = trace_table(&[(1, Some(0.0), Some(400.0)), (1, Some(30.0), Some(600.0))]);
+    let result = execute_steps(table, &[frc_balance_step(200.0, 10.0)]).unwrap();
+    assert_eq!(numbers(&result, "dfrc_kj"), vec![10.0, -2.0]);
+    assert_eq!(
+        result.notes.last().map(String::as_str),
+        Some("dFRC falls below zero, so CP or FRC is probably set too low for this ride.")
+    );
+}
+
+#[test]
+fn frc_balance_rejects_invalid_parameters() {
+    for (cp_w, frc_kj) in [
+        (0.0, 18.0),
+        (-1.0, 18.0),
+        (f64::NAN, 18.0),
+        (f64::INFINITY, 18.0),
+        (250.0, 0.0),
+        (250.0, -2.0),
+        (250.0, f64::NAN),
+        (250.0, f64::INFINITY),
+    ] {
+        let message = config_message(execute_steps(
+            trace_table(&[(1, Some(0.0), Some(250.0))]),
+            &[frc_balance_step(cp_w, frc_kj)],
+        ));
+        assert!(
+            message.contains("cp_w") || message.contains("frc_kj"),
+            "{message}"
+        );
+    }
+    let empty_output = Step::FrcBalance {
+        power: "power_w".to_string(),
+        time: "t_s".to_string(),
+        cp_w: 250.0,
+        frc_kj: 18.0,
+        output: "  ".to_string(),
+    };
+    let message = config_message(execute_steps(
+        trace_table(&[(1, Some(0.0), Some(250.0))]),
+        &[empty_output],
+    ));
+    assert!(message.contains("output"), "{message}");
+    let unknown_column = Step::FrcBalance {
+        power: "nope".to_string(),
+        time: "t_s".to_string(),
+        cp_w: 250.0,
+        frc_kj: 18.0,
+        output: "dfrc_kj".to_string(),
+    };
+    let message = config_message(execute_steps(
+        trace_table(&[(1, Some(0.0), Some(250.0))]),
+        &[unknown_column],
+    ));
+    assert!(message.contains("unknown column `nope`"), "{message}");
+}
+
+#[test]
+fn frc_balance_step_serializes_from_contract_json() {
+    let raw = json!({
+        "type": "frc_balance",
+        "power": "power_w",
+        "time": "t_s",
+        "cp_w": 250,
+        "frc_kj": 18,
+        "output": "dfrc_kj"
+    });
+    let step: Step = serde_json::from_value(raw.clone()).unwrap();
+    assert_eq!(
+        step,
+        Step::FrcBalance {
+            power: "power_w".to_string(),
+            time: "t_s".to_string(),
+            cp_w: 250.0,
+            frc_kj: 18.0,
+            output: "dfrc_kj".to_string(),
+        }
+    );
+    let encoded = serde_json::to_value(&step).unwrap();
+    assert_eq!(encoded["type"], json!("frc_balance"));
+    assert_eq!(encoded["cp_w"], json!(250.0));
+    assert_eq!(encoded["frc_kj"], json!(18.0));
+    let back: Step = serde_json::from_value(encoded).unwrap();
+    assert_eq!(back, step);
+}
+
+#[test]
+fn frc_balance_then_aggregate_preserves_units_and_count_has_none() {
+    let table = trace_table(&[
+        (1, Some(0.0), Some(300.0)),
+        (1, Some(5.0), Some(350.0)),
+        (1, Some(10.0), Some(300.0)),
+    ]);
+    let steps = vec![
+        frc_balance_step(250.0, 18.0),
+        Step::Derive {
+            name: "time_s".to_string(),
+            expr: "floor(t_s / 5) * 5".to_string(),
+            label: None,
+            unit: Some("s".to_string()),
+        },
+        Step::Aggregate {
+            by: vec!["time_s".to_string()],
+            values: vec![
+                AggSpec {
+                    func: AggFunc::Mean,
+                    column: Some("power_w".to_string()),
+                    output: Some("Power".to_string()),
+                },
+                AggSpec {
+                    func: AggFunc::Mean,
+                    column: Some("dfrc_kj".to_string()),
+                    output: Some("dFRC".to_string()),
+                },
+                AggSpec {
+                    func: AggFunc::Count,
+                    column: None,
+                    output: Some("n".to_string()),
+                },
+            ],
+        },
+    ];
+    let result = execute_steps(table, &steps).unwrap();
+    let unit = |name: &str| {
+        result
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap()
+            .unit
+            .clone()
+    };
+    assert_eq!(unit("time_s").as_deref(), Some("s"));
+    assert_eq!(unit("Power").as_deref(), Some("W"));
+    assert_eq!(unit("dFRC").as_deref(), Some("kJ"));
+    assert_eq!(unit("n"), None);
+}
+
+#[test]
+fn rolling_and_fit_preserve_units() {
+    let table = trace_table(&[
+        (1, Some(1.0), Some(200.0)),
+        (1, Some(11.0), Some(300.0)),
+        (1, Some(21.0), Some(400.0)),
+    ]);
+    let steps = vec![
+        Step::Rolling {
+            column: "power_w".to_string(),
+            window: 2,
+            func: AggFunc::Mean,
+            output: "roll_w".to_string(),
+        },
+        Step::Rolling {
+            column: "power_w".to_string(),
+            window: 2,
+            func: AggFunc::Count,
+            output: "roll_n".to_string(),
+        },
+        Step::Fit {
+            kind: FitKind::Linear,
+            x: "t_s".to_string(),
+            y: "power_w".to_string(),
+            output: "fit_w".to_string(),
+            x_min: None,
+            x_max: None,
+        },
+    ];
+    let result = execute_steps(table, &steps).unwrap();
+    let unit = |name: &str| {
+        result
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap()
+            .unit
+            .clone()
+    };
+    assert_eq!(unit("roll_w").as_deref(), Some("W"));
+    assert_eq!(unit("roll_n"), None);
+    assert_eq!(unit("fit_w").as_deref(), Some("W"));
+}

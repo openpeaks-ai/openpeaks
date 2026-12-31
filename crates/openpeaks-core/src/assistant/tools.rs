@@ -527,6 +527,20 @@ fn step_schema() -> Value {
             {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "Differential W' balance (dFRC) from power and time samples. Must run before aggregate or limit; cp_w and frc_kj come from a critical_power fit or the coach.",
+                "required": ["type", "power", "time", "cp_w", "frc_kj", "output"],
+                "properties": {
+                    "type": {"const": "frc_balance"},
+                    "power": {"type": "string"},
+                    "time": {"type": "string"},
+                    "cp_w": {"type": "number", "exclusiveMinimum": 0},
+                    "frc_kj": {"type": "number", "exclusiveMinimum": 0},
+                    "output": {"type": "string"}
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
                 "required": ["type", "column", "window", "func", "output"],
                 "properties": {
                     "type": {"const": "rolling"},
@@ -612,13 +626,14 @@ fn encoding_schema() -> Value {
         "required": ["x", "y"],
         "properties": {
             "x": {"type": "string", "description": "Column for the x axis (number, date or category)."},
-            "y": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Numeric columns to plot."},
+            "y": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Numeric columns to plot. Columns with different units share one plot, each unit on its own axis."},
             "series": {"type": ["string", "null"], "description": "Column whose distinct values split into separate series (e.g. athlete, channel, discipline)."},
             "x_scale": {"type": "string", "enum": ["linear", "log"], "default": "linear"},
             "y_scale": {"type": "string", "enum": ["linear", "log"], "default": "linear"},
             "reverse_y": {"type": "boolean", "default": false},
             "reference_lines": {
                 "type": "array",
+                "description": "y lines use the axis of the first y column.",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
@@ -1474,9 +1489,10 @@ pub(crate) async fn execute(
                 "hints": [
                     "Critical power curve: source \"peaks\", steps [{filter channel eq \"power\"}, {fit kind \"critical_power\", x \"interval_s\", y \"value\", output \"fit_w\"}]; view scatter; encoding x \"interval_s\", y [\"value\", \"fit_w\"], x_scale log, series \"athlete\" (or omit series for one athlete); reference_lines [{axis: \"y\", value: CP from fitted, label: \"CP\"}]. The tool result carries the fitted CP and W'. Do not put fitted numbers into the encoding.",
                     "Heart rate vs power: source \"samples\" (optionally one workout via workout_ids), x \"power_w\", y [\"heart_rate_bpm\"], view scatter.",
-                    "Workout trace: source \"samples\", x \"t_s\", y [\"power_w\", \"heart_rate_bpm\"], view line.",
+                    "Workout trace: source \"samples\", x \"t_s\", y [\"power_w\", \"heart_rate_bpm\"], view line; units may be mixed, each unit gets its own axis.",
+                    "dFRC and power in one plot: first get CP and W' for the athlete with query_data (peaks, critical_power fit) unless the coach gives CP/FRC; then source \"samples\" with one workout_id, steps [{frc_balance power \"power_w\", time \"t_s\", cp_w, frc_kj, output \"dfrc_kj\"}, {derive name \"time_s\", expr \"floor(t_s / 5) * 5\", unit \"s\"}, {aggregate by [\"time_s\"], values [{mean power_w output \"Power\"}, {mean dfrc_kj output \"dFRC\"}]}]; view line; encoding x \"time_s\", y [\"Power\", \"dFRC\"]. Results are capped at 5000 rows, so widen the 5 s bins for very long rides.",
                     "Time in zones: source \"zones\", steps [{aggregate by [\"channel\", \"zone\"], values [{func \"sum\", column \"seconds\"}]}]; view bar; encoding x \"zone\", y [\"seconds_sum\"].",
-                    "Every spec holds queries only; never write numeric values from a result into a visual."
+                    "Every spec holds queries only; never write numeric values from a result into a visual, except frc_balance cp_w and frc_kj (from a critical_power fit or the coach); reference lines stay as they are."
                 ]
             }))
         }

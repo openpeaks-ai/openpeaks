@@ -270,10 +270,19 @@
   stroke-width: 1;
 }
 
+.chart-axis-series {
+  stroke: var(--series-color);
+  stroke-width: 2;
+}
+
 .chart-axis-text {
   fill: var(--muted);
   font-family: inherit;
   font-size: 12px;
+}
+
+.chart-axis-title {
+  font-weight: 600;
 }
 
 .chart-ref-line {

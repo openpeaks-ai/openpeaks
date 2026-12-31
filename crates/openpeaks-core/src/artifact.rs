@@ -174,6 +174,13 @@ fn athlete_template(
         if pinned || !data.workout_ids.is_empty() {
             return refuse("it is tied to specific workouts or athletes");
         }
+        if data
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::FrcBalance { .. }))
+        {
+            return refuse("its dFRC uses one athlete's CP and FRC");
+        }
     }
     if visual.view == VisualKind::Scatter
         && visual.queries.len() == 2
@@ -1438,6 +1445,19 @@ mod tests {
         let error = athlete_dashboard(vec![pinned_filter], selected(1, "Ana Prado"), &roster())
             .unwrap_err();
         assert!(error.to_string().contains("specific workouts"), "{error}");
+
+        let dfrc = data_visual(
+            vec![Step::FrcBalance {
+                power: "power_w".to_string(),
+                time: "t_s".to_string(),
+                cp_w: 280.0,
+                frc_kj: 20.0,
+                output: "dfrc_kj".to_string(),
+            }],
+            Vec::new(),
+        );
+        let error = athlete_dashboard(vec![dfrc], selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(error.to_string().contains("CP and FRC"), "{error}");
     }
 
     #[test]

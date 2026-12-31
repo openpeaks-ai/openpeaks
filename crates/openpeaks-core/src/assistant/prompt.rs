@@ -131,12 +131,16 @@ pub(crate) async fn build(
          heart_rate_bpm, cadence_rpm, speed_mps, elevation_m, distance_m...). Call \
          describe_data first for the exact column names, then build data visuals with `data` \
          (source, athlete_ids, range, optional disciplines/workout_ids/max_workouts and steps: \
-         filter, derive, aggregate, rolling, histogram, fit, sort, limit) and `encoding` (x, y, \
-         optional series, x_scale/y_scale linear|log, reverse_y, reference_lines). E.g. a \
-         critical power curve is a scatter of chartable peaks with a critical_power fit; do not \
-         refuse a chart of workout data before checking describe_data - then name the missing \
-         source or field. Units: use one unit per plot. Reports use markdown with a line \
-         `{{visual:N}}` (zero-based) per visual you want to place. Prefer updating an existing \
+         filter, derive, aggregate, rolling, histogram, fit, frc_balance, sort, limit) and \
+         `encoding` (x, y, optional series, x_scale/y_scale linear|log, reverse_y, \
+         reference_lines). E.g. a critical power curve is a scatter of chartable peaks with a \
+         critical_power fit; do not refuse a chart of workout data before checking describe_data \
+         - then name the missing source or field. Different units belong in one plot when the \
+         coach wants to compare them, each unit gets its own axis, e.g. power and dFRC for a \
+         ride. dFRC needs the frc_balance step with the athlete's CP and FRC from a \
+         critical_power fit or the coach, never guessed, and say which values were used. \
+         Reports use markdown with a line `{{visual:N}}` (zero-based) per visual you want to \
+         place. Prefer updating an existing \
          artifact over duplicating it. To compose a dashboard from saved artifacts, call \
          list_artifacts (this conversation and its project) for ids, then create_dashboard \
          with artifact_ids and athlete_id: it \
