@@ -1,8 +1,13 @@
 //! Resolves a data-driven `Visual` from an already-built `DataInput`.
 
+use std::collections::HashSet;
+
 use chrono::NaiveDate;
 
-use super::{Coverage, DataInput, config_error, run_query};
+use super::engine::agg_func_name;
+use super::{
+    AggFunc, Column, ColumnKind, Coverage, DataInput, DataQuery, Step, config_error, run_query,
+};
 use crate::artifact::{ResolvedVisual, Visual};
 use crate::error::CoreError;
 
@@ -105,7 +110,114 @@ fn resolve_inner(
             column_names(&table)
         )));
     }
+    validate_step_columns(&table, query, encoding)?;
     Ok(table)
+}
+
+/// Names of columns created or replaced by the query's steps, and of the
+/// aggregate count outputs (the only numeric step outputs allowed no unit).
+fn step_columns(query: &DataQuery) -> (HashSet<String>, HashSet<String>) {
+    let mut created = HashSet::new();
+    let mut counts = HashSet::new();
+    for step in &query.steps {
+        match step {
+            Step::Derive { name, .. } => {
+                created.insert(name.clone());
+            }
+            Step::Aggregate { values, .. } => {
+                for spec in values {
+                    let output = match &spec.output {
+                        Some(name) => name.clone(),
+                        None => match (&spec.column, spec.func) {
+                            (Some(name), func) => format!("{name}_{}", agg_func_name(func)),
+                            (None, _) => "count".to_string(),
+                        },
+                    };
+                    if spec.func == AggFunc::Count {
+                        counts.insert(output.clone());
+                    }
+                    created.insert(output);
+                }
+            }
+            Step::Rolling { output, .. }
+            | Step::FrcBalance { output, .. }
+            | Step::Fit { output, .. } => {
+                created.insert(output.clone());
+            }
+            Step::Histogram { .. } => {
+                created.insert("bin".to_string());
+                created.insert("count".to_string());
+                counts.insert("count".to_string());
+            }
+            Step::Filter { .. } | Step::Sort { .. } | Step::Limit { .. } => {}
+        }
+    }
+    (created, counts)
+}
+
+fn validate_step_columns(
+    table: &super::DataTable,
+    query: &DataQuery,
+    encoding: &super::Encoding,
+) -> Result<(), CoreError> {
+    let (created, counts) = step_columns(query);
+    if created.is_empty() {
+        return Ok(());
+    }
+    let column = |name: &str| table.columns.iter().find(|column| column.name == name);
+    let mut checked: HashSet<&str> = HashSet::new();
+    let mut columns: Vec<&Column> = Vec::new();
+    for name in std::iter::once(encoding.x.as_str()).chain(encoding.y.iter().map(String::as_str)) {
+        if created.contains(name)
+            && checked.insert(name)
+            && let Some(column) = column(name)
+        {
+            columns.push(column);
+        }
+    }
+    if let Some(series) = &encoding.series
+        && created.contains(series)
+        && checked.insert(series)
+        && let Some(column) = column(series)
+        && column.kind == ColumnKind::Number
+    {
+        columns.push(column);
+    }
+    for column in columns {
+        validate_step_column(column, counts.contains(&column.name))?;
+    }
+    Ok(())
+}
+
+fn validate_step_column(column: &Column, count_output: bool) -> Result<(), CoreError> {
+    let label = column.label.trim();
+    let readable_label = !label.is_empty() && label != column.name;
+    let has_unit = column
+        .unit
+        .as_deref()
+        .is_some_and(|unit| !unit.trim().is_empty());
+    let needs_unit = column.kind == ColumnKind::Number && !count_output;
+    if readable_label && (!needs_unit || has_unit) {
+        return Ok(());
+    }
+    let problem = match (readable_label, needs_unit && !has_unit) {
+        (false, true) => "no readable label or unit",
+        (false, false) => "no readable label",
+        (true, true) => "no unit",
+        (true, false) => unreachable!("validated above"),
+    };
+    let fix = match (readable_label, needs_unit && !has_unit) {
+        (false, true) => {
+            "add a label like \"Best 20 min\" and a unit like \"W\" to that derive/aggregate step"
+        }
+        (false, false) => "add a label like \"Best 20 min\" to that derive/aggregate step",
+        (true, true) => "add a unit like \"W\" to that derive/aggregate step",
+        (true, false) => unreachable!("validated above"),
+    };
+    Err(config_error(format!(
+        "column \"{}\" comes from a step with {problem}; {fix}",
+        column.name
+    )))
 }
 
 pub fn column_names(table: &super::DataTable) -> String {

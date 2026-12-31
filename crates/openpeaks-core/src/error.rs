@@ -20,6 +20,12 @@ pub enum CoreError {
     #[error("invalid configuration: {0}")]
     Config(String),
 
+    /// The coach's input is not valid for what they asked (a one-off task in the
+    /// past, a visual that can't follow another athlete). Shown to the coach
+    /// as-is; never an app setup problem.
+    #[error("{0}")]
+    Input(String),
+
     /// The stored TrainingPeaks cookie no longer exchanges for a Bearer.
     #[error("TrainingPeaks sign-in expired")]
     CredentialExpired,

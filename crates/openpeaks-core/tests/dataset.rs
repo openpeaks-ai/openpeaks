@@ -1,11 +1,12 @@
 use chrono::NaiveDate;
 use openpeaks_core::CoreError;
 use openpeaks_core::analytics::DateRange;
+use openpeaks_core::artifact::{Visual, VisualKind};
 use openpeaks_core::dataset::{
     AggFunc, AggSpec, Cell, Column, ColumnKind, DataInput, DataQuery, DataSource, DataTable,
-    FilterOp, FitKind, LapRecord, MAX_OUTPUT_ROWS, PeakRecord, SampleRecord, Step, WorkoutRecord,
-    ZoneRecord, build_laps, build_peaks, build_samples, build_workouts, build_zones, execute_steps,
-    run_query,
+    Encoding, FilterOp, FitKind, LapRecord, MAX_OUTPUT_ROWS, PeakRecord, SampleRecord, Scale, Step,
+    WorkoutRecord, ZoneRecord, build_laps, build_peaks, build_samples, build_workouts, build_zones,
+    execute_steps, resolve_data_visual, run_query,
 };
 use openpeaks_core::trainingpeaks::Discipline;
 use serde_json::{Value, json};
@@ -92,6 +93,8 @@ fn agg(func: AggFunc, column: Option<&str>) -> AggSpec {
         func,
         column: column.map(str::to_string),
         output: None,
+        label: None,
+        unit: None,
     }
 }
 
@@ -751,6 +754,8 @@ fn aggregate_computes_each_function_in_first_seen_group_order() {
             func: AggFunc::Sum,
             column: Some("v".to_string()),
             output: Some("total".into()),
+            label: None,
+            unit: None,
         },
     ];
     let table = execute_steps(
@@ -869,18 +874,24 @@ fn rolling_uses_previous_rows_including_current_and_skips_nulls() {
                 window: 3,
                 func: AggFunc::Mean,
                 output: "roll_mean".into(),
+                label: None,
+                unit: None,
             },
             Step::Rolling {
                 column: "v".into(),
                 window: 2,
                 func: AggFunc::Sum,
                 output: "roll_sum".into(),
+                label: None,
+                unit: None,
             },
             Step::Rolling {
                 column: "v".into(),
                 window: 3,
                 func: AggFunc::Count,
                 output: "roll_count".into(),
+                label: None,
+                unit: None,
             },
         ],
     )
@@ -899,6 +910,8 @@ fn rolling_uses_previous_rows_including_current_and_skips_nulls() {
             window: 0,
             func: AggFunc::Mean,
             output: "x".into(),
+            label: None,
+            unit: None,
         }],
     ));
     assert!(message.contains("window"), "{message}");
@@ -975,6 +988,8 @@ fn linear_fit_reports_parameters_r_squared_predictions_and_note() {
             x: "x".into(),
             y: "y".into(),
             output: "fit".into(),
+            label: None,
+            unit: None,
             x_min: None,
             x_max: None,
         }],
@@ -1011,6 +1026,8 @@ fn linear_fit_reports_parameters_r_squared_predictions_and_note() {
             x: "x".into(),
             y: "y".into(),
             output: "fit".into(),
+            label: None,
+            unit: None,
             x_min: Some(2.0),
             x_max: Some(4.0),
         }],
@@ -1040,6 +1057,8 @@ fn linear_fit_r_squared_matches_least_squares_definition() {
             x: "x".into(),
             y: "y".into(),
             output: "fit".into(),
+            label: None,
+            unit: None,
             x_min: None,
             x_max: None,
         }],
@@ -1080,6 +1099,8 @@ fn critical_power_fit_recovers_cp_and_w_prime() {
             x: "t".into(),
             y: "p".into(),
             output: "model".into(),
+            label: None,
+            unit: None,
             x_min: None,
             x_max: None,
         }],
@@ -1125,6 +1146,8 @@ fn fit_errors_are_reported_with_kind_domain_and_count() {
                 x: "x".into(),
                 y: "y".into(),
                 output: "fit".into(),
+                label: None,
+                unit: None,
                 x_min: None,
                 x_max: None,
             }],
@@ -1742,16 +1765,22 @@ fn frc_balance_then_aggregate_preserves_units_and_count_has_none() {
                     func: AggFunc::Mean,
                     column: Some("power_w".to_string()),
                     output: Some("Power".to_string()),
+                    label: None,
+                    unit: None,
                 },
                 AggSpec {
                     func: AggFunc::Mean,
                     column: Some("dfrc_kj".to_string()),
                     output: Some("dFRC".to_string()),
+                    label: None,
+                    unit: None,
                 },
                 AggSpec {
                     func: AggFunc::Count,
                     column: None,
                     output: Some("n".to_string()),
+                    label: None,
+                    unit: None,
                 },
             ],
         },
@@ -1785,18 +1814,24 @@ fn rolling_and_fit_preserve_units() {
             window: 2,
             func: AggFunc::Mean,
             output: "roll_w".to_string(),
+            label: None,
+            unit: None,
         },
         Step::Rolling {
             column: "power_w".to_string(),
             window: 2,
             func: AggFunc::Count,
             output: "roll_n".to_string(),
+            label: None,
+            unit: None,
         },
         Step::Fit {
             kind: FitKind::Linear,
             x: "t_s".to_string(),
             y: "power_w".to_string(),
             output: "fit_w".to_string(),
+            label: None,
+            unit: None,
             x_min: None,
             x_max: None,
         },
@@ -1814,4 +1849,251 @@ fn rolling_and_fit_preserve_units() {
     assert_eq!(unit("roll_w").as_deref(), Some("W"));
     assert_eq!(unit("roll_n"), None);
     assert_eq!(unit("fit_w").as_deref(), Some("W"));
+}
+
+fn chart_visual(steps: Vec<Step>, x: &str, y: Vec<&str>) -> Visual {
+    Visual {
+        title: "Workout chart".to_string(),
+        view: VisualKind::Line,
+        queries: Vec::new(),
+        data: Some(DataQuery {
+            source: DataSource::Workouts,
+            athlete_ids: vec![1],
+            range: DateRange::Fixed {
+                start: day("2026-01-01"),
+                end: day("2026-01-31"),
+            },
+            workout_ids: Vec::new(),
+            disciplines: Vec::new(),
+            max_workouts: None,
+            steps,
+        }),
+        encoding: Some(Encoding {
+            x: x.to_string(),
+            y: y.into_iter().map(str::to_string).collect(),
+            series: None,
+            x_scale: Scale::Linear,
+            y_scale: Scale::Linear,
+            reverse_y: false,
+            reference_lines: Vec::new(),
+        }),
+    }
+}
+
+#[test]
+fn chart_rejects_step_created_columns_without_readable_label_or_unit() {
+    let input = workout_input();
+    let today = day("2026-01-15");
+
+    let derived = chart_visual(
+        vec![derive("best_20min_w", "tss * 2")],
+        "day",
+        vec!["best_20min_w"],
+    );
+    let error = resolve_data_visual(&derived, &input, today, None)
+        .error
+        .expect("derived column without label or unit must fail");
+    assert!(error.contains("best_20min_w"), "{error}");
+    assert!(error.contains("no readable label or unit"), "{error}");
+    assert!(error.contains("add a label"), "{error}");
+
+    let labeled_without_unit = chart_visual(
+        vec![
+            Step::Derive {
+                name: "best_20min_w".to_string(),
+                expr: "tss * 2".to_string(),
+                label: Some("Best 20 min".to_string()),
+                unit: None,
+            },
+            Step::Derive {
+                name: "same_as_name".to_string(),
+                expr: "tss".to_string(),
+                label: Some("same_as_name".to_string()),
+                unit: Some("TSS".to_string()),
+            },
+        ],
+        "day",
+        vec!["best_20min_w"],
+    );
+    let error = resolve_data_visual(&labeled_without_unit, &input, today, None)
+        .error
+        .expect("numeric derived column needs a unit");
+    assert!(error.contains("best_20min_w"), "{error}");
+    assert!(error.contains("no unit"), "{error}");
+
+    let label_equals_name = chart_visual(
+        vec![Step::Derive {
+            name: "same_as_name".to_string(),
+            expr: "tss".to_string(),
+            label: Some("same_as_name".to_string()),
+            unit: Some("TSS".to_string()),
+        }],
+        "day",
+        vec!["same_as_name"],
+    );
+    let error = resolve_data_visual(&label_equals_name, &input, today, None)
+        .error
+        .expect("label equal to the column name is not readable");
+    assert!(error.contains("same_as_name"), "{error}");
+    assert!(error.contains("no readable label"), "{error}");
+
+    let aggregate_missing_label = chart_visual(
+        vec![Step::Aggregate {
+            by: vec!["discipline".to_string()],
+            values: vec![AggSpec {
+                func: AggFunc::Mean,
+                column: Some("tss".to_string()),
+                output: Some("mean_tss".to_string()),
+                label: None,
+                unit: Some("TSS".to_string()),
+            }],
+        }],
+        "discipline",
+        vec!["mean_tss"],
+    );
+    let error = resolve_data_visual(&aggregate_missing_label, &input, today, None)
+        .error
+        .expect("aggregate without label must fail");
+    assert!(error.contains("mean_tss"), "{error}");
+    assert!(error.contains("no readable label"), "{error}");
+
+    let count_missing_label = chart_visual(
+        vec![Step::Aggregate {
+            by: vec!["discipline".to_string()],
+            values: vec![AggSpec {
+                func: AggFunc::Count,
+                column: None,
+                output: Some("n".to_string()),
+                label: None,
+                unit: None,
+            }],
+        }],
+        "discipline",
+        vec!["n"],
+    );
+    let error = resolve_data_visual(&count_missing_label, &input, today, None)
+        .error
+        .expect("count still needs a label");
+    assert!(error.contains("n"), "{error}");
+    assert!(error.contains("no readable label"), "{error}");
+    assert!(!error.contains("or unit"), "{error}");
+}
+
+#[test]
+fn chart_accepts_aggregate_with_label_and_unit_and_count_without_unit() {
+    let input = workout_input();
+    let today = day("2026-01-15");
+    let visual = chart_visual(
+        vec![Step::Aggregate {
+            by: vec!["discipline".to_string()],
+            values: vec![
+                AggSpec {
+                    func: AggFunc::Mean,
+                    column: Some("tss".to_string()),
+                    output: Some("mean_tss".to_string()),
+                    label: Some("Mean TSS".to_string()),
+                    unit: Some("TSS".to_string()),
+                },
+                AggSpec {
+                    func: AggFunc::Count,
+                    column: None,
+                    output: Some("sessions".to_string()),
+                    label: Some("Sessions".to_string()),
+                    unit: None,
+                },
+            ],
+        }],
+        "discipline",
+        vec!["mean_tss", "sessions"],
+    );
+    let resolved = resolve_data_visual(&visual, &input, today, None);
+    assert_eq!(resolved.error, None);
+    let table = resolved.table.expect("data table");
+    let column = |name: &str| {
+        table
+            .columns
+            .iter()
+            .find(|column| column.name == name)
+            .unwrap()
+    };
+    assert_eq!(column("mean_tss").label, "Mean TSS");
+    assert_eq!(column("mean_tss").unit.as_deref(), Some("TSS"));
+    assert_eq!(column("sessions").label, "Sessions");
+    assert_eq!(column("sessions").unit, None);
+
+    let fit_input = DataInput {
+        workouts: DataTable::new(
+            vec![
+                Column {
+                    name: "day".to_string(),
+                    label: "Day".to_string(),
+                    kind: ColumnKind::Date,
+                    unit: None,
+                },
+                Column {
+                    name: "athlete_id".to_string(),
+                    label: "Athlete ID".to_string(),
+                    kind: ColumnKind::Number,
+                    unit: None,
+                },
+                Column {
+                    name: "duration_s".to_string(),
+                    label: "Duration".to_string(),
+                    kind: ColumnKind::Number,
+                    unit: Some("s".to_string()),
+                },
+                Column {
+                    name: "power_w".to_string(),
+                    label: "Power".to_string(),
+                    kind: ColumnKind::Number,
+                    unit: Some("W".to_string()),
+                },
+            ],
+            vec![
+                vec![
+                    Cell::Text("2026-01-05".into()),
+                    Cell::Number(1.0),
+                    Cell::Number(3600.0),
+                    Cell::Number(180.0),
+                ],
+                vec![
+                    Cell::Text("2026-01-06".into()),
+                    Cell::Number(1.0),
+                    Cell::Number(5400.0),
+                    Cell::Number(220.0),
+                ],
+                vec![
+                    Cell::Text("2026-01-07".into()),
+                    Cell::Number(1.0),
+                    Cell::Number(7200.0),
+                    Cell::Number(260.0),
+                ],
+            ],
+        ),
+        ..DataInput::empty()
+    };
+    let fit_visual = chart_visual(
+        vec![Step::Fit {
+            kind: FitKind::Linear,
+            x: "duration_s".to_string(),
+            y: "power_w".to_string(),
+            output: "fit_w".to_string(),
+            label: Some("Fitted power".to_string()),
+            unit: Some("W".to_string()),
+            x_min: None,
+            x_max: None,
+        }],
+        "duration_s",
+        vec!["fit_w"],
+    );
+    let resolved = resolve_data_visual(&fit_visual, &fit_input, today, None);
+    assert_eq!(resolved.error, None);
+    let table = resolved.table.expect("fit data table");
+    let fit = table
+        .columns
+        .iter()
+        .find(|column| column.name == "fit_w")
+        .unwrap();
+    assert_eq!(fit.label, "Fitted power");
+    assert_eq!(fit.unit.as_deref(), Some("W"));
 }

@@ -72,6 +72,82 @@ const PANE_MIN_WIDTH = 440;
 const PANE_MAX_WIDTH = 560;
 const PANE_DEFAULT_WIDTH = 480;
 
+const timeFormatCache = new Map();
+
+function cachedTimeFormat(key, options) {
+  if (timeFormatCache.has(key)) return timeFormatCache.get(key);
+  let formatter = null;
+  try {
+    formatter = new Intl.DateTimeFormat(undefined, options);
+  } catch (error) {
+    formatter = null;
+  }
+  timeFormatCache.set(key, formatter);
+  return formatter;
+}
+
+function toTimeDate(value) {
+  if (value instanceof Date) return value;
+  if (typeof value === "number") return new Date(value);
+  if (typeof value === "string" && value) return new Date(value);
+  return null;
+}
+
+function timeFormatterUnavailable(date, options) {
+  try {
+    return date.toLocaleTimeString(undefined, options);
+  } catch (error) {
+    return date.toLocaleString();
+  }
+}
+
+function wallClockDate(hour, minute) {
+  const h = Number(hour);
+  const m = Number(minute);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  const date = new Date(2000, 0, 1, Math.trunc(h), Math.trunc(m));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+window.OpenPeaksTime = {
+  formatTime(value) {
+    const date = toTimeDate(value);
+    if (!date || Number.isNaN(date.getTime())) {
+      return typeof value === "string" && value ? value : "—";
+    }
+    const options = { hour: "numeric", minute: "2-digit" };
+    const formatter = cachedTimeFormat("time", options);
+    return formatter ? formatter.format(date) : timeFormatterUnavailable(date, options);
+  },
+  formatClock(hour, minute) {
+    const date = wallClockDate(hour, minute);
+    if (!date) return "—";
+    const options = { hour: "numeric", minute: "2-digit" };
+    const formatter = cachedTimeFormat("time", options);
+    return formatter ? formatter.format(date) : timeFormatterUnavailable(date, options);
+  },
+  formatDateTime(value) {
+    if (value === null || value === undefined || value === "") return "—";
+    const date = toTimeDate(value);
+    if (!date || Number.isNaN(date.getTime())) return String(value);
+    const options = {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit"
+    };
+    const formatter = cachedTimeFormat("datetime", options);
+    if (formatter) return formatter.format(date);
+    try {
+      return date.toLocaleString(undefined, options);
+    } catch (error) {
+      return date.toLocaleString();
+    }
+  }
+};
+
 const state = {
   activeTab: "chat",
   sidebarCollapsed: false,
@@ -187,6 +263,7 @@ const state = {
     error: "",
     status: "",
     savedPath: "",
+    menuId: null,
     pendingId: null
   },
   artifactPane: {
@@ -558,6 +635,11 @@ function formatError(error) {
         ? `OpenPeaks is not set up correctly: ${text}.`
         : "OpenPeaks is not set up correctly. Check the app setup and restart OpenPeaks.";
     }
+    case "input": {
+      const text = stripTrailingPunctuation(formatPrimitive(detail));
+      if (!text) return "That action can’t be done right now.";
+      return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+    }
     case "storage": {
       const text = stripTrailingPunctuation(formatPrimitive(detail));
       return text
@@ -697,20 +779,7 @@ function formatError(error) {
 }
 
 function uiFormatDateTime(value) {
-  if (!value) return "—";
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit"
-    }).format(date);
-  } catch (error) {
-    return date.toLocaleString();
-  }
+  return window.OpenPeaksTime.formatDateTime(value);
 }
 
 function uiFormatDateOnly(day) {
@@ -2702,6 +2771,13 @@ function renderProviderModels(provider, info) {
   }
   group.appendChild(list);
   block.appendChild(group);
+  block.appendChild(
+    h("p", {
+      class: "hint model-models-helper",
+      id: `model-${info.rowId}-models-helper`,
+      text: "Checked models appear in the chat, Workout Builder and scheduled-task pickers."
+    })
+  );
   const anyEnabled = options.some((option) => option && option.enabled);
   block.appendChild(
     h("p", {
@@ -2738,7 +2814,7 @@ function renderModel() {
     pendingEl.textContent = "";
   }
   const modelActions = document.getElementById("model-actions");
-  if (modelActions) modelActions.classList.toggle("hidden", !loaded || checkFailed);
+  if (modelActions) modelActions.classList.toggle("hidden", !pending);
   const retryBtn = document.getElementById("model-retry");
   if (retryBtn) {
     retryBtn.classList.toggle("hidden", !(loaded && checkFailed));
@@ -2805,6 +2881,9 @@ function renderModel() {
       }
     }
     row.appendChild(left);
+    const rowActions = h("div", { class: "row compact account-actions" });
+    const signInBtn = document.getElementById(`model-${info.rowId}-sign-in`);
+    if (signInBtn) rowActions.appendChild(signInBtn);
     if (signedIn) {
       const signOutBtn = h("button", {
         type: "button",
@@ -2817,8 +2896,9 @@ function renderModel() {
       signOutBtn.addEventListener("click", () => {
         onModelSignOut(provider);
       });
-      row.appendChild(signOutBtn);
+      rowActions.appendChild(signOutBtn);
     }
+    if (rowActions.childElementCount) row.appendChild(rowActions);
     const entry = h("div", { class: "account-entry" });
     entry.appendChild(row);
     if (signedIn && loaded && !checkFailed) {
@@ -4768,9 +4848,7 @@ function formatSummaryTime(time) {
   if (!time) return "Not set";
   const match = /^(\d{2}):(\d{2})$/.exec(time);
   if (!match) return time;
-  const date = new Date(2000, 0, 1, Number(match[1]), Number(match[2]));
-  if (Number.isNaN(date.getTime())) return time;
-  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  return window.OpenPeaksTime.formatClock(Number(match[1]), Number(match[2]));
 }
 
 function summaryList(meta) {
@@ -5519,7 +5597,7 @@ function formatWeekDuration(seconds) {
 }
 
 /** Time and TSS are separate items so a narrow card wraps between them. */
-function renderDaySide(label, measures) {
+function renderDaySide(label, measures, missed) {
   const parts = [];
   if (measures && measures.duration_seconds != null) {
     parts.push(formatWeekDuration(measures.duration_seconds));
@@ -5529,8 +5607,15 @@ function renderDaySide(label, measures) {
   }
   return h(
     "span",
-    { class: "day-session-side" },
-    h("span", { class: "day-session-side-label", text: label }),
+    { class: `day-session-side${missed ? " missed" : ""}` },
+    h(
+      "span",
+      { class: "day-session-side-label" },
+      missed
+        ? h("span", { class: "day-session-missed-mark", "aria-hidden": "true", text: "!" })
+        : null,
+      h("span", { text: label })
+    ),
     h(
       "span",
       { class: "day-session-values" },
@@ -5541,12 +5626,29 @@ function renderDaySide(label, measures) {
   );
 }
 
-/** The sides a day card shows: the builder strip (`compact`) shows done, else planned. */
-function daySides(session, compact) {
+/**
+ * The sides a day card shows: the builder strip (`compact`) shows done, else
+ * planned. A planned session before the athlete's today with nothing done is
+ * Missed; a completed session with no plan is Unplanned.
+ */
+function daySides(session, compact, today) {
   if (session.discipline === "day_off") return [];
   const sides = [];
-  if (session.planned && !(compact && session.completed)) sides.push(["Planned", session.planned]);
-  if (session.completed) sides.push(["Done", session.completed]);
+  const hasPlanned = Boolean(session.planned);
+  const hasCompleted = Boolean(session.completed);
+  const missed = Boolean(
+    hasPlanned && !hasCompleted && today && session.day && session.day < today
+  );
+  if (hasPlanned && !(compact && hasCompleted)) {
+    sides.push({ label: missed ? "Missed" : "Planned", measures: session.planned, missed });
+  }
+  if (hasCompleted) {
+    sides.push({
+      label: hasPlanned ? "Done" : "Unplanned",
+      measures: session.completed,
+      missed: false
+    });
+  }
   return sides;
 }
 
@@ -5560,11 +5662,12 @@ function spokenDuration(seconds) {
   return parts.join(" ");
 }
 
-function sessionSpokenLabel(session, compact) {
+function sessionSpokenLabel(session, compact, today) {
   const parts = [disciplineLabel(session.discipline)];
   if (session.title && session.title !== parts[0]) parts.push(session.title);
-  for (const [label, measures] of daySides(session, compact)) {
-    parts.push(label.toLowerCase());
+  for (const side of daySides(session, compact, today)) {
+    const measures = side.measures;
+    parts.push(side.label.toLowerCase());
     if (measures.duration_seconds != null) parts.push(spokenDuration(measures.duration_seconds));
     if (measures.tss != null) parts.push(`${Math.round(measures.tss)} TSS`);
   }
@@ -5572,7 +5675,7 @@ function sessionSpokenLabel(session, compact) {
 }
 
 /** A button, so its content is all phrasing elements. */
-function renderDaySession(session, compact) {
+function renderDaySession(session, compact, today) {
   const label = disciplineLabel(session.discipline);
   const title = session.title;
   const button = h("button", {
@@ -5580,7 +5683,7 @@ function renderDaySession(session, compact) {
     type: "button",
     tabindex: "-1",
     "aria-haspopup": "dialog",
-    "aria-label": sessionSpokenLabel(session, compact),
+    "aria-label": sessionSpokenLabel(session, compact, today),
     dataset: { workout: session.workout_id }
   });
   if (session.discipline === "day_off") {
@@ -5596,8 +5699,8 @@ function renderDaySession(session, compact) {
     head.appendChild(h("span", { class: "day-session-title", title, text: title }));
   }
   button.appendChild(head);
-  for (const [side, measures] of daySides(session, compact)) {
-    button.appendChild(renderDaySide(side, measures));
+  for (const side of daySides(session, compact, today)) {
+    button.appendChild(renderDaySide(side.label, side.measures, side.missed));
   }
   return button;
 }
@@ -5673,7 +5776,7 @@ function renderDayGrid(days, sessions, options) {
       card.appendChild(h("p", { class: "day-empty muted", text: "No sessions" }));
     }
     for (const session of daySessions) {
-      const node = renderDaySession(session, opts.compact);
+      const node = renderDaySession(session, opts.compact, opts.today);
       node.addEventListener("click", () => opts.openDay(day, session.workout_id));
       card.appendChild(node);
     }
@@ -5830,6 +5933,10 @@ function completedEcoText(view, session) {
 
 function renderDialogSession(view, session) {
   const label = disciplineLabel(session.discipline);
+  const today = state.athlete.today || "";
+  const past = Boolean(today && view.day && view.day < today);
+  const plannedLabel = past && session.planned && !session.completed ? "Missed" : "Planned";
+  const completedLabel = session.planned ? "Done" : "Unplanned";
   const node = h(
     "article",
     { class: "day-dialog-session", tabindex: "-1", dataset: { workout: session.workout_id } },
@@ -5870,7 +5977,11 @@ function renderDialogSession(view, session) {
         h(
           "tr",
           null,
-          h("th", { scope: "col" }, h("span", { class: "sr-only", text: "Planned or done" })),
+          h(
+            "th",
+            { scope: "col" },
+            h("span", { class: "sr-only", text: "Planned, missed, done or unplanned" })
+          ),
           ["Time", "Distance", "TSS", "ECO (est.)"].map((text) => h("th", { scope: "col", text }))
         )
       ),
@@ -5878,10 +5989,10 @@ function renderDialogSession(view, session) {
         "tbody",
         null,
         session.planned
-          ? row("Planned", session.planned, roundedOrDash(session.planned.eco))
+          ? row(plannedLabel, session.planned, roundedOrDash(session.planned.eco))
           : null,
         session.completed
-          ? row("Done", session.completed, completedEcoText(view, session))
+          ? row(completedLabel, session.completed, completedEcoText(view, session))
           : null
       )
     )
@@ -5898,9 +6009,12 @@ function renderDayDialog() {
   if (list !== null) view.sessions = sessionsOn(list, view.day);
   const reason = targetLockReason();
   const canUse = view.source === "calendar" || view.day !== state.athlete.date;
+  const today = state.athlete.today || "";
+  const pastDay = Boolean(today && view.day && view.day < today);
   const signature = JSON.stringify([
     reason,
     canUse,
+    today,
     view.sessions,
     view.sessions.map((session) => (session.completed ? completedEcoText(view, session) : ""))
   ]);
@@ -5923,7 +6037,7 @@ function renderDayDialog() {
   if (canUse) {
     const primary = h("button", {
       id: "day-dialog-primary",
-      class: "btn primary",
+      class: pastDay ? "btn" : "btn primary",
       type: "button",
       "aria-disabled": reason ? "true" : null,
       text: view.source === "calendar" ? "Build workout for this day" : "Use this day"
@@ -6301,15 +6415,35 @@ function renderCalendarTable(summary) {
   container.replaceChildren(h("div", { class: "calendar-table-wrap" }, table));
 }
 
-function upcomingPlannedCount(sessions, today) {
-  if (!today || !Array.isArray(sessions)) return 0;
-  let count = 0;
+/** One line over the totals: planned sessions done, missed and unplanned for the week. */
+function weeklySessionSummary(sessions, today) {
+  if (!Array.isArray(sessions)) return "";
+  const current = today || "";
+  let planned = 0;
+  let done = 0;
+  let missed = 0;
+  let unplanned = 0;
   for (const session of sessions) {
     if (!session || session.discipline === "day_off") continue;
-    if (session.day < today) continue;
-    if (session.planned && !session.completed) count += 1;
+    const hasPlan = Boolean(session.planned);
+    const hasDone = Boolean(session.completed);
+    if (hasPlan) {
+      planned += 1;
+      if (hasDone) done += 1;
+      else if (current && session.day && session.day < current) missed += 1;
+    } else if (hasDone) {
+      unplanned += 1;
+    }
   }
-  return count;
+  const parts = [];
+  if (planned > 0) {
+    parts.push(
+      `${done} of ${planned} planned ${plural(planned, "session", "sessions")} done`
+    );
+  }
+  if (missed > 0) parts.push(`${missed} missed`);
+  if (unplanned > 0) parts.push(`${unplanned} unplanned`);
+  return parts.join(" · ");
 }
 
 function renderCalendarDays(show, weekStart) {
@@ -6410,14 +6544,9 @@ function renderCalendar() {
   const content = document.getElementById("calendar-content");
   if (content) content.classList.toggle("hidden", !showContent);
   renderCalendarTable(showContent ? state.calendar.summary : null);
-  const upcoming = showContent
-    ? upcomingPlannedCount(state.calendar.sessions, state.athlete.today)
-    : 0;
   setText(
-    "calendar-upcoming",
-    upcoming > 0
-      ? `${upcoming} planned ${plural(upcoming, "session is", "sessions are")} still to come.`
-      : ""
+    "calendar-summary",
+    showContent ? weeklySessionSummary(state.calendar.sessions, state.athlete.today) : ""
   );
   renderCalendarDays(showContent, weekStart);
   renderDayDialog();
@@ -7465,11 +7594,35 @@ function composeRosterState() {
   return { available: true, roster };
 }
 
+function composeBlockerReason(view, id) {
+  if (!view || !view.blockers || id === null || id === undefined) return null;
+  const key = String(id);
+  if (!Object.prototype.hasOwnProperty.call(view.blockers, key)) return null;
+  const raw = view.blockers[key];
+  return typeof raw === "string" ? raw.trim() : String(raw == null ? "" : raw).trim();
+}
+
+async function loadComposeBlockers(view) {
+  let blockers = {};
+  try {
+    const result = await invokeCore("artifact_compose_blockers");
+    if (result && typeof result === "object" && !Array.isArray(result)) blockers = result;
+  } catch (error) {
+    blockers = {};
+  }
+  if (composeDashboard !== view || !view.active) return;
+  view.blockers = blockers;
+  for (const id of Array.from(view.selectedIds)) {
+    if (composeBlockerReason(view, id) !== null) view.selectedIds.delete(id);
+  }
+  renderComposeDashboardDialog();
+}
+
 function syncComposeDashboardControls(view) {
   if (!view || !view.dialog) return;
   const busy = Boolean(view.busy);
   for (const control of view.dialog.querySelectorAll("input, select, button")) {
-    control.disabled = busy;
+    control.disabled = busy || control.dataset.blocked === "true";
   }
   const titleInput = document.getElementById("artifact-compose-title-input");
   const athleteSelect = document.getElementById("artifact-compose-athlete");
@@ -7522,12 +7675,20 @@ function renderComposeDashboardDialog() {
 
   const artifactsSection = h("div", { class: "field-stack" });
   artifactsSection.appendChild(h("span", { class: "field-label", text: "Artifacts" }));
+  artifactsSection.appendChild(
+    h("p", {
+      class: "muted artifact-compose-note artifact-compose-limit",
+      text: "Choose 1 to 6 charts."
+    })
+  );
   const library = state.artifactsView;
   const items = Array.isArray(library.items) ? library.items.filter(Boolean) : [];
   if (Array.isArray(library.items)) {
     const availableIds = new Set(items.map((item) => item.id));
     for (const id of Array.from(view.selectedIds)) {
-      if (!availableIds.has(id)) view.selectedIds.delete(id);
+      if (!availableIds.has(id) || composeBlockerReason(view, id) !== null) {
+        view.selectedIds.delete(id);
+      }
     }
   }
   if (!library.loaded && library.loading) {
@@ -7550,22 +7711,28 @@ function renderComposeDashboardDialog() {
     });
     items.forEach((artifact, index) => {
       const checkboxId = `artifact-compose-artifact-${index}`;
+      const blockedReason = composeBlockerReason(view, artifact.id);
+      const blocked = blockedReason !== null;
+      if (blocked) view.selectedIds.delete(artifact.id);
       const checkbox = h("input", {
         id: checkboxId,
         type: "checkbox",
-        value: artifact.id
+        value: artifact.id,
+        disabled: blocked,
+        dataset: { blocked: blocked ? "true" : "false" }
       });
-      checkbox.checked = view.selectedIds.has(artifact.id);
+      checkbox.checked = !blocked && view.selectedIds.has(artifact.id);
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) view.selectedIds.add(artifact.id);
         else view.selectedIds.delete(artifact.id);
         syncComposeDashboardControls(view);
       });
-      list.appendChild(
+      const body = h(
+        "span",
+        { class: "artifact-compose-item-body" },
         h(
-          "label",
-          { class: "artifact-compose-item", for: checkboxId },
-          checkbox,
+          "span",
+          { class: "artifact-compose-item-line" },
           h("span", {
             class: "artifact-compose-item-title",
             text: artifact.title || "Untitled artifact"
@@ -7574,6 +7741,25 @@ function renderComposeDashboardDialog() {
             class: "artifact-compose-item-kind muted",
             text: uiKindLabel(artifactKindOf(artifact))
           })
+        )
+      );
+      if (blocked) {
+        body.appendChild(
+          h("span", {
+            class: "artifact-compose-item-reason",
+            text: blockedReason ? `Not available — ${blockedReason}` : "Not available"
+          })
+        );
+      }
+      list.appendChild(
+        h(
+          "label",
+          {
+            class: `artifact-compose-item${blocked ? " unavailable" : ""}`,
+            for: checkboxId
+          },
+          checkbox,
+          body
         )
       );
     });
@@ -7719,12 +7905,14 @@ function openComposeDashboardDialog(opener) {
     opener: opener || document.activeElement || null,
     title: "Athlete dashboard",
     selectedIds: new Set(),
+    blockers: {},
     athleteId: "",
     error: ""
   };
   if (!state.artifactsView.loaded && !state.artifactsView.loading) {
     void loadArtifacts();
   }
+  void loadComposeBlockers(composeDashboard);
   renderComposeDashboardDialog();
   dialog.show();
   const app = document.getElementById("app");
@@ -7802,12 +7990,52 @@ function renderArtifactsStatus() {
   setText("artifacts-error", view.error || "");
 }
 
+function artifactRowMenuButton(id) {
+  const list = document.getElementById("artifacts-list");
+  if (!list) return null;
+  for (const row of list.querySelectorAll(".artifact-row")) {
+    if (row.dataset.artifactId === String(id)) {
+      return row.querySelector(".artifact-row-menu-btn");
+    }
+  }
+  return null;
+}
+
+function focusArtifactMenu(id) {
+  const list = document.getElementById("artifacts-list");
+  if (!list) return;
+  for (const row of list.querySelectorAll(".artifact-row")) {
+    if (row.dataset.artifactId === String(id)) {
+      const first = row.querySelector(".artifact-row-menu-item");
+      if (first) first.focus();
+      return;
+    }
+  }
+}
+
+function closeArtifactMenu(id, restoreFocus) {
+  const closed = state.artifactsView.menuId;
+  state.artifactsView.menuId = null;
+  renderArtifactsList();
+  const target = id !== null && id !== undefined ? id : closed;
+  if (restoreFocus && target !== null && target !== undefined) {
+    return artifactRowMenuButton(target);
+  }
+  return null;
+}
+
 function renderArtifactsList() {
   const view = state.artifactsView;
   renderArtifactsStatus();
   const container = document.getElementById("artifacts-list");
   if (!container) return;
   container.replaceChildren();
+  const hasMenuTarget =
+    Array.isArray(view.items) &&
+    view.items.some(
+      (item) => item && view.menuId != null && String(item.id) === String(view.menuId)
+    );
+  if (!hasMenuTarget) view.menuId = null;
   if (view.loading && !view.items) {
     container.appendChild(h("p", { class: "muted empty-state", text: "Loading artifacts…" }));
     return;
@@ -7835,50 +8063,98 @@ function renderArtifactsList() {
   }
   for (const artifact of view.items) {
     if (!artifact) continue;
+    const title = artifact.title || "Untitled artifact";
     const kind = artifactKindOf(artifact);
     const projectName = artifact.project_id ? artifactProjectName(artifact.project_id) : "";
     const metaParts = [uiKindLabel(kind), `v${artifact.version != null ? artifact.version : "—"}`];
     if (artifact.project_id) metaParts.push(projectName || "Project");
     if (artifact.updated_at) metaParts.push(`Updated ${uiFormatDateTime(artifact.updated_at)}`);
-    const openBtn = h("button", { class: "btn small", type: "button", text: "Open" });
-    openBtn.addEventListener("click", () => openArtifactPane(artifact));
-    const refreshBtn = h("button", { class: "btn small", type: "button", text: "Refresh" });
-    refreshBtn.addEventListener("click", async () => {
-      refreshBtn.disabled = true;
-      try {
-        await refreshArtifactById(artifact.id);
-      } catch (error) {
-        // Error is shown in the view.
-      } finally {
-        refreshBtn.disabled = false;
+
+    const titleBtn = h("button", {
+      class: "artifact-row-title-btn",
+      type: "button",
+      text: title
+    });
+    titleBtn.addEventListener("click", () => openArtifactPane(artifact));
+
+    const menuOpen =
+      view.menuId !== null && view.menuId !== undefined && String(view.menuId) === String(artifact.id);
+    const menuBtn = h(
+      "button",
+      {
+        class: "icon-btn artifact-row-menu-btn",
+        type: "button",
+        "aria-label": `Actions for ${title}`,
+        title: "Actions",
+        "aria-haspopup": "menu",
+        "aria-expanded": menuOpen ? "true" : "false"
+      },
+      h("span", { class: "artifact-row-menu-glyph", "aria-hidden": "true", text: "⋯" })
+    );
+    menuBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const opening = !menuOpen;
+      view.menuId = opening ? artifact.id : null;
+      renderArtifactsList();
+      if (opening) {
+        focusArtifactMenu(artifact.id);
+      } else {
+        const trigger = artifactRowMenuButton(artifact.id);
+        if (trigger) trigger.focus();
       }
     });
-    const exportBtn = h("button", { class: "btn small", type: "button", text: "Export" });
-    exportBtn.addEventListener("click", async () => {
-      exportBtn.disabled = true;
-      try {
-        await exportArtifactById(artifact.id, { opener: exportBtn });
-      } catch (error) {
-        // Error is shown in the view.
-      } finally {
-        exportBtn.disabled = false;
-        if (!exportFormatChooserActive()) {
-          const active = document.activeElement;
-          if (!active || active === document.body) exportBtn.focus();
+
+    const actions = h("div", { class: "artifact-row-actions" }, menuBtn);
+    if (menuOpen) {
+      const menu = h("div", {
+        class: "artifact-row-menu",
+        role: "menu",
+        "aria-label": `Actions for ${title}`
+      });
+      const addMenuItem = (label, danger, run) => {
+        const itemBtn = h("button", {
+          class: `artifact-row-menu-item${danger ? " danger" : ""}`,
+          type: "button",
+          role: "menuitem",
+          text: label
+        });
+        itemBtn.addEventListener("click", async () => {
+          const trigger = closeArtifactMenu(artifact.id, true);
+          if (trigger) trigger.focus();
+          try {
+            await run(trigger);
+          } catch (error) {
+            // Error is shown in the view.
+          }
+        });
+        menu.appendChild(itemBtn);
+      };
+      addMenuItem("Refresh", false, () => refreshArtifactById(artifact.id));
+      addMenuItem("Export", false, (trigger) =>
+        exportArtifactById(artifact.id, { opener: trigger || menuBtn })
+      );
+      addMenuItem("Delete", true, () => deleteArtifactById(artifact.id));
+      menu.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          const trigger = closeArtifactMenu(artifact.id, true);
+          if (trigger) trigger.focus();
+        } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const buttons = Array.from(menu.querySelectorAll(".artifact-row-menu-item"));
+          if (!buttons.length) return;
+          const current = buttons.indexOf(document.activeElement);
+          const next =
+            event.key === "ArrowDown"
+              ? (current + 1) % buttons.length
+              : (current - 1 + buttons.length) % buttons.length;
+          buttons[next].focus();
         }
-      }
-    });
-    const deleteBtn = h("button", { class: "btn small", type: "button", text: "Delete" });
-    deleteBtn.addEventListener("click", async () => {
-      deleteBtn.disabled = true;
-      try {
-        await deleteArtifactById(artifact.id);
-      } catch (error) {
-        // Error is shown in the view.
-      } finally {
-        deleteBtn.disabled = false;
-      }
-    });
+      });
+      actions.appendChild(menu);
+    }
+
     container.appendChild(
       h(
         "article",
@@ -7886,10 +8162,10 @@ function renderArtifactsList() {
         h(
           "div",
           { class: "artifact-row-main" },
-          h("h3", { class: "artifact-row-title", text: artifact.title || "Untitled artifact" }),
+          h("h3", { class: "artifact-row-title" }, titleBtn),
           h("p", { class: "muted artifact-row-meta", text: metaParts.join(" · ") })
         ),
-        h("div", { class: "row compact artifact-row-actions" }, openBtn, refreshBtn, exportBtn, deleteBtn)
+        actions
       )
     );
   }
@@ -9189,6 +9465,22 @@ function bindStaticControls() {
       openComposeDashboardDialog(newDashboardButton);
     });
   }
+  document.addEventListener("click", (event) => {
+    if (state.artifactsView.menuId == null) return;
+    const target = event.target;
+    if (target && typeof target.closest === "function" && target.closest(".artifact-row-actions")) {
+      return;
+    }
+    state.artifactsView.menuId = null;
+    renderArtifactsList();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || state.artifactsView.menuId == null) return;
+    event.preventDefault();
+    const id = state.artifactsView.menuId;
+    const trigger = closeArtifactMenu(id, true);
+    if (trigger) trigger.focus();
+  });
   const composeDialog = document.getElementById("artifact-compose-dialog");
   if (composeDialog) {
     composeDialog.addEventListener("cancel", (event) => {

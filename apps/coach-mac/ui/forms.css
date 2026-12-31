@@ -31,3 +31,36 @@ body:has(#scheduled-tab:not([hidden])) .scheduled-actions {
 .task-form-panel .hint {
   margin: 0;
 }
+
+.task-form-panel .field-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* One consistent control height so date/time pickers match selects and text inputs. */
+.task-form-panel .task-control {
+  box-sizing: border-box;
+  height: 32px;
+  line-height: 1.2;
+}
+
+/* Days chips own a full-width row instead of wrapping 3/3/1 in a narrow grid cell. */
+.task-form-panel .schedule-grid > .weekday-field {
+  grid-column: 1 / -1;
+}
+
+.task-form-panel .weekday-row {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+
+.task-form-panel .weekday-row .chip {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: center;
+}
+
+.task-card-meta {
+  margin: 2px 0 0;
+  font-size: 12px;
+}

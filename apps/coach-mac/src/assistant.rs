@@ -1,6 +1,7 @@
 //! Tauri commands for the chat-first assistant surface: conversations, chat
 //! runs, projects, artifacts, scheduled tasks, approvals, search and links.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -289,6 +290,19 @@ pub(crate) async fn artifact_compose_dashboard(
 }
 
 #[tauri::command]
+pub(crate) async fn artifact_compose_blockers(
+    state: State<'_, AppState>,
+) -> Result<HashMap<String, String>, CoreError> {
+    let mut blockers = HashMap::new();
+    for artifact in state.store.list_artifacts(None)? {
+        if let Some(reason) = artifact::compose_blocker(&artifact.spec) {
+            blockers.insert(artifact.id, reason);
+        }
+    }
+    Ok(blockers)
+}
+
+#[tauri::command]
 pub(crate) async fn artifact_set_athlete(
     id: String,
     athlete_id: u64,
@@ -341,8 +355,9 @@ pub(crate) async fn reveal_path(path: String, app: AppHandle) -> Result<(), Core
 
 #[tauri::command]
 pub(crate) async fn schedule_preview(schedule: Schedule) -> Result<Option<String>, CoreError> {
-    openpeaks_core::schedule::validate(&schedule)?;
-    Ok(openpeaks_core::schedule::next_after(&schedule, Utc::now())
+    let now = Utc::now();
+    openpeaks_core::schedule::validate_at(&schedule, now)?;
+    Ok(openpeaks_core::schedule::next_after(&schedule, now)
         .map(|next| next.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))
 }
 

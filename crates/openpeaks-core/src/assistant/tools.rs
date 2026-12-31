@@ -266,7 +266,7 @@ pub(crate) fn specs(scheduled: bool) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "create_chart".into(),
-            description: "Create a chart artifact from one declarative visual: either queries (calendar metric queries) or data + encoding (any workout data). Specs hold queries, never numbers or markup.".into(),
+            description: "Create a chart artifact from one declarative visual: either queries (calendar metric queries) or data + encoding (any workout data). Specs hold queries, never numbers or markup. Columns created by steps that a chart encodes need a readable label and, when numeric, a unit.".into(),
             input_schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -498,13 +498,14 @@ fn step_schema() -> Value {
                     "type": {"const": "derive"},
                     "name": {"type": "string"},
                     "expr": {"type": "string", "description": "Expression over columns, e.g. \"power_w / heart_rate_bpm\" or \"if(duration_s > 3600, 1, 0)\"; functions: abs, sqrt, ln, log10, exp, round, floor, ceil, min, max, clamp, if, coalesce, isnull"},
-                    "label": {"type": ["string", "null"]},
-                    "unit": {"type": ["string", "null"]}
+                    "label": {"type": ["string", "null"], "description": "Readable label for a chart or export; required and must differ from `name` when the column is encoded in a chart."},
+                    "unit": {"type": ["string", "null"], "description": "Unit for a numeric column; required when the column is encoded in a chart."}
                 }
             },
             {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "Group rows and aggregate columns. Aggregated columns used in a chart need a readable `label` (different from the output name) and a `unit` unless the function is count.",
                 "required": ["type", "by", "values"],
                 "properties": {
                     "type": {"const": "aggregate"},
@@ -518,7 +519,9 @@ fn step_schema() -> Value {
                             "properties": {
                                 "func": {"type": "string", "enum": ["count", "sum", "mean", "min", "max", "median", "p90", "p95", "p99", "first", "last"]},
                                 "column": {"type": ["string", "null"]},
-                                "output": {"type": ["string", "null"]}
+                                "output": {"type": ["string", "null"], "description": "Output column name; defaults to \"<column>_<func>\" or \"count\"."},
+                                "label": {"type": ["string", "null"], "description": "Readable label for a chart or export (e.g. \"Power\"); required and must differ from the output name when the column is encoded in a chart."},
+                                "unit": {"type": ["string", "null"], "description": "Unit of the aggregated values (e.g. \"W\"); defaults to the source column's unit, none for count."}
                             }
                         }
                     }
@@ -547,7 +550,9 @@ fn step_schema() -> Value {
                     "column": {"type": "string"},
                     "window": {"type": "integer", "minimum": 1},
                     "func": {"type": "string", "enum": ["mean", "sum", "min", "max", "median"]},
-                    "output": {"type": "string"}
+                    "output": {"type": "string"},
+                    "label": {"type": ["string", "null"], "description": "Readable label for a chart or export; required and must differ from `output` when the column is encoded in a chart."},
+                    "unit": {"type": ["string", "null"], "description": "Unit of the rolled values; defaults to the source column's unit."}
                 }
             },
             {
@@ -571,6 +576,8 @@ fn step_schema() -> Value {
                     "x": {"type": "string"},
                     "y": {"type": "string"},
                     "output": {"type": "string", "description": "New column holding the fitted value at each row's x"},
+                    "label": {"type": ["string", "null"], "description": "Readable label for a chart or export; required and must differ from `output` when the column is encoded in a chart."},
+                    "unit": {"type": ["string", "null"], "description": "Unit of the fitted values; defaults to the y column's unit (set it when the source column has no unit, e.g. peaks value by channel)."},
                     "x_min": {"type": ["number", "null"]},
                     "x_max": {"type": ["number", "null"]}
                 }
@@ -614,7 +621,7 @@ fn data_query_schema() -> Value {
             "workout_ids": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Restrict to these workouts (needed for per-workout traces)."},
             "disciplines": disciplines_schema(),
             "max_workouts": {"type": "integer", "minimum": 1, "maximum": MAX_WORKOUTS, "description": "Maximum completed workouts covered (default 200); larger scopes are an error, never a silent cut."},
-            "steps": {"type": "array", "items": step_schema()}
+            "steps": {"type": "array", "items": step_schema(), "description": "Pipeline steps. Columns created by derive, aggregate, rolling or fit steps that are encoded in a chart need a readable label (different from the column name) and, when numeric, a unit; aggregate count outputs need no unit but still need a label."}
         }
     })
 }
@@ -671,7 +678,7 @@ fn visual_schema() -> Value {
             },
             "encoding": {
                 "oneOf": [encoding_schema(), {"type": "null"}],
-                "description": "How to draw a data visual."
+                "description": "How to draw a data visual. Encoded columns created by steps must carry a readable label (different from the column name) and, when numeric, a unit."
             }
         }
     })
@@ -1487,11 +1494,11 @@ pub(crate) async fn execute(
                 "sources": sources,
                 "athletes": athletes,
                 "hints": [
-                    "Critical power curve: source \"peaks\", steps [{filter channel eq \"power\"}, {fit kind \"critical_power\", x \"interval_s\", y \"value\", output \"fit_w\"}]; view scatter; encoding x \"interval_s\", y [\"value\", \"fit_w\"], x_scale log, series \"athlete\" (or omit series for one athlete); reference_lines [{axis: \"y\", value: CP from fitted, label: \"CP\"}]. The tool result carries the fitted CP and W'. Do not put fitted numbers into the encoding.",
+                    "Critical power curve: source \"peaks\", steps [{filter channel eq \"power\"}, {fit kind \"critical_power\", x \"interval_s\", y \"value\", output \"fit_w\", label \"Fitted power\", unit \"W\"}]; view scatter; encoding x \"interval_s\", y [\"value\", \"fit_w\"], x_scale log, series \"athlete\" (or omit series for one athlete); reference_lines [{axis: \"y\", value: CP from fitted, label: \"CP\"}]. The tool result carries the fitted CP and W'. Do not put fitted numbers into the encoding.",
                     "Heart rate vs power: source \"samples\" (optionally one workout via workout_ids), x \"power_w\", y [\"heart_rate_bpm\"], view scatter.",
                     "Workout trace: source \"samples\", x \"t_s\", y [\"power_w\", \"heart_rate_bpm\"], view line; units may be mixed, each unit gets its own axis.",
-                    "dFRC and power in one plot: first get CP and W' for the athlete with query_data (peaks, critical_power fit) unless the coach gives CP/FRC; then source \"samples\" with one workout_id, steps [{frc_balance power \"power_w\", time \"t_s\", cp_w, frc_kj, output \"dfrc_kj\"}, {derive name \"time_s\", expr \"floor(t_s / 5) * 5\", unit \"s\"}, {aggregate by [\"time_s\"], values [{mean power_w output \"Power\"}, {mean dfrc_kj output \"dFRC\"}]}]; view line; encoding x \"time_s\", y [\"Power\", \"dFRC\"]. Results are capped at 5000 rows, so widen the 5 s bins for very long rides.",
-                    "Time in zones: source \"zones\", steps [{aggregate by [\"channel\", \"zone\"], values [{func \"sum\", column \"seconds\"}]}]; view bar; encoding x \"zone\", y [\"seconds_sum\"].",
+                    "dFRC and power in one plot: first get CP and W' for the athlete with query_data (peaks, critical_power fit) unless the coach gives CP/FRC; then source \"samples\" with one workout_id, steps [{frc_balance power \"power_w\", time \"t_s\", cp_w, frc_kj, output \"dfrc_kj\"}, {derive name \"time_s\", expr \"floor(t_s / 5) * 5\", label \"Time\", unit \"s\"}, {aggregate by [\"time_s\"], values [{mean power_w output \"mean_power\", label \"Power\"}, {mean dfrc_kj output \"mean_dfrc\", label \"dFRC\"}]}]; view line; encoding x \"time_s\", y [\"mean_power\", \"mean_dfrc\"]. Results are capped at 5000 rows, so widen the 5 s bins for very long rides.",
+                    "Time in zones: source \"zones\", steps [{aggregate by [\"channel\", \"zone\"], values [{func \"sum\", column \"seconds\", output \"seconds\", label \"Duration\"}]}]; view bar; encoding x \"zone\", y [\"seconds\"].",
                     "Every spec holds queries only; never write numeric values from a result into a visual, except frc_balance cp_w and frc_kj (from a critical_power fit or the coach); reference lines stay as they are."
                 ]
             }))

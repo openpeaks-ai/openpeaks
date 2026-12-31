@@ -133,7 +133,17 @@ fn apply_step(table: DataTable, step: &Step) -> Result<DataTable, CoreError> {
             window,
             func,
             output,
-        } => rolling(table, column, *window, *func, output),
+            label,
+            unit,
+        } => rolling(
+            table,
+            column,
+            *window,
+            *func,
+            output,
+            label.as_deref(),
+            unit.as_deref(),
+        ),
         Step::FrcBalance {
             power,
             time,
@@ -151,9 +161,21 @@ fn apply_step(table: DataTable, step: &Step) -> Result<DataTable, CoreError> {
             x,
             y,
             output,
+            label,
+            unit,
             x_min,
             x_max,
-        } => fit_step(table, *kind, x, y, output, *x_min, *x_max),
+        } => fit_step(
+            table,
+            *kind,
+            x,
+            y,
+            output,
+            label.as_deref(),
+            unit.as_deref(),
+            *x_min,
+            *x_max,
+        ),
         Step::Sort { column, descending } => sort_table(table, column, *descending),
         Step::Limit { rows } => {
             let mut table = table;
@@ -292,9 +314,11 @@ struct AggPlan {
     func: AggFunc,
     column: Option<usize>,
     output: String,
+    label: String,
+    unit: Option<String>,
 }
 
-fn agg_func_name(func: AggFunc) -> &'static str {
+pub(crate) fn agg_func_name(func: AggFunc) -> &'static str {
     match func {
         AggFunc::Count => "count",
         AggFunc::Sum => "sum",
@@ -345,11 +369,31 @@ fn aggregate(table: DataTable, by: &[String], specs: &[AggSpec]) -> Result<DataT
                 "aggregate output `{output}` duplicates another column"
             )));
         }
+        let label = spec
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| output.clone());
+        let unit = spec
+            .unit
+            .clone()
+            .filter(|unit| !unit.trim().is_empty())
+            .or_else(|| {
+                if spec.func == AggFunc::Count {
+                    None
+                } else {
+                    column.and_then(|index| table.columns[index].unit.clone())
+                }
+            });
         seen.push(output.clone());
         plans.push(AggPlan {
             func: spec.func,
             column,
             output,
+            label,
+            unit,
         });
     }
 
@@ -374,17 +418,11 @@ fn aggregate(table: DataTable, by: &[String], specs: &[AggSpec]) -> Result<DataT
         .map(|&index| table.columns[index].clone())
         .collect();
     for plan in &plans {
-        let unit = if plan.func == AggFunc::Count {
-            None
-        } else {
-            plan.column
-                .and_then(|index| table.columns[index].unit.clone())
-        };
         columns.push(Column {
             name: plan.output.clone(),
-            label: plan.output.clone(),
+            label: plan.label.clone(),
             kind: ColumnKind::Number,
-            unit,
+            unit: plan.unit.clone(),
         });
     }
     let mut rows = Vec::with_capacity(groups.len());
@@ -642,6 +680,8 @@ fn rolling(
     window: u32,
     func: AggFunc,
     output: &str,
+    label: Option<&str>,
+    unit: Option<&str>,
 ) -> Result<DataTable, CoreError> {
     let index = column_index(&table, column)?;
     if window == 0 {
@@ -670,14 +710,24 @@ fn rolling(
         };
         values.push(cell);
     }
-    let unit = if func == AggFunc::Count {
-        None
-    } else {
-        table.columns[index].unit.clone()
-    };
+    let unit = unit
+        .map(str::trim)
+        .filter(|unit| !unit.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if func == AggFunc::Count {
+                None
+            } else {
+                table.columns[index].unit.clone()
+            }
+        });
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(output);
     let column = Column {
         name: output.to_string(),
-        label: output.to_string(),
+        label: label.to_string(),
         kind: ColumnKind::Number,
         unit,
     };
@@ -721,13 +771,17 @@ fn histogram(
     let columns = vec![
         Column {
             name: "bin".to_string(),
-            label: label.unwrap_or(column).to_string(),
+            label: label
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(column)
+                .to_string(),
             kind: ColumnKind::Number,
-            unit: None,
+            unit: table.columns[index].unit.clone(),
         },
         Column {
             name: "count".to_string(),
-            label: "count".to_string(),
+            label: "Count".to_string(),
             kind: ColumnKind::Number,
             unit: None,
         },
@@ -786,6 +840,8 @@ fn fit_step(
     x_name: &str,
     y_name: &str,
     output: &str,
+    label: Option<&str>,
+    unit: Option<&str>,
     x_min: Option<f64>,
     x_max: Option<f64>,
 ) -> Result<DataTable, CoreError> {
@@ -858,11 +914,20 @@ fn fit_step(
         };
         predictions.push(prediction);
     }
+    let label = label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .unwrap_or(output);
+    let unit = unit
+        .map(str::trim)
+        .filter(|unit| !unit.is_empty())
+        .map(str::to_string)
+        .or_else(|| table.columns[y_index].unit.clone());
     let column = Column {
         name: output.to_string(),
-        label: output.to_string(),
+        label: label.to_string(),
         kind: ColumnKind::Number,
-        unit: table.columns[y_index].unit.clone(),
+        unit,
     };
     put_column(&mut table, column, predictions);
     let note = match kind {

@@ -94,8 +94,8 @@
       </section>
       <div class="page-head">
         <h1 id="page-title" class="page-title" data-tauri-drag-region>Chat</h1>
-        <button id="artifacts-new-dashboard" class="btn small" type="button">New dashboard</button>
         <button id="artifacts-refresh" class="btn small" type="button">Refresh</button>
+        <button id="artifacts-new-dashboard" class="btn primary small" type="button">New dashboard</button>
       </div>
       <section id="chat-tab" class="tab-panel chat-tab" role="tabpanel" aria-labelledby="tab-chat">
         <div class="chat-shell">
@@ -322,7 +322,7 @@
             <div class="section-head">
               <h2 id="calendar-table-heading">By discipline</h2>
             </div>
-            <p id="calendar-upcoming" class="muted"></p>
+            <p id="calendar-summary" class="muted"></p>
             <div id="calendar-table"></div>
             <p id="calendar-eco-note" class="note">ECO is an estimated load: minutes × zone score × sport factor (run 1, swim 0.75, bike 0.5). The athlete’s zones are matched to ECO zones by position, lowest to highest. ≥ marks a total that leaves out sessions with no data, and “1 of 5” counts the sessions included; — means no value is available.</p>
           </section>
@@ -357,8 +357,8 @@
             <button id="model-retry" class="btn small hidden" type="button">Try again</button>
           </div>
           <div class="row" id="model-actions">
-            <button id="model-anthropic-sign-in" class="btn primary" type="button">Continue with Claude</button>
-            <button id="model-codex-sign-in" class="btn primary" type="button">Continue with ChatGPT</button>
+            <button id="model-anthropic-sign-in" class="btn small primary" type="button">Continue with Claude</button>
+            <button id="model-codex-sign-in" class="btn small primary" type="button">Continue with ChatGPT</button>
             <button id="model-cancel-sign-in" class="btn warn hidden" type="button">Cancel sign-in</button>
           </div>
           <p id="model-pending" class="muted hidden" role="status"></p>

@@ -190,6 +190,8 @@ pub struct SearchHit {
     pub id: String,
     pub title: String,
     pub snippet: String,
+    #[serde(default)]
+    pub context: String,
     pub project_id: Option<String>,
     pub updated_at: DateTime<Utc>,
 }

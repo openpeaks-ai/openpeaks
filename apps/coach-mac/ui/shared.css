@@ -24,14 +24,21 @@
 
 .btn.danger {
   color: #fff;
-  background: var(--danger);
-  border-color: var(--danger);
+  background: var(--danger-solid);
+  border-color: var(--danger-solid);
 }
 
 .btn.danger:hover:not(:disabled),
 .btn.danger:focus-visible {
-  background: color-mix(in srgb, var(--danger) 85%, #000);
-  border-color: color-mix(in srgb, var(--danger) 85%, #000);
+  background: color-mix(in srgb, var(--danger-solid) 85%, #000);
+  border-color: color-mix(in srgb, var(--danger-solid) 85%, #000);
+}
+
+.btn.danger:disabled {
+  opacity: 1;
+  color: var(--text);
+  background: var(--danger-bg);
+  border-color: color-mix(in srgb, var(--danger-solid) 45%, transparent);
 }
 
 /* ---------- Athlete picker ---------- */

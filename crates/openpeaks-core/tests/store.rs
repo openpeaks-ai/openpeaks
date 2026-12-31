@@ -902,18 +902,35 @@ fn task_crud_validation_next_run_and_listing() {
         .expect("disabled task");
     assert_eq!(disabled.next_run_at, None);
 
-    // Past one-off never resolves again.
-    let past_once = store
-        .create_task(
+    // A past one-off is rejected instead of being saved enabled with no next run.
+    let past_once = TaskInput {
+        title: "Past".to_owned(),
+        schedule: once(day(2025, 12, 31), 9, 0),
+        ..input.clone()
+    };
+    let err = store
+        .create_task(&past_once, now)
+        .expect_err("past one-off rejected on create");
+    assert!(matches!(err, CoreError::Input(_)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "That time has already passed. Pick a future date and time."
+    );
+    assert!(matches!(
+        store.update_task(&created.id, &past_once, now),
+        Err(CoreError::Input(_))
+    ));
+    // The same instant as `now` is not in the future.
+    assert!(matches!(
+        store.create_task(
             &TaskInput {
-                title: "Past".to_owned(),
-                schedule: once(day(2025, 12, 31), 9, 0),
+                schedule: once(day(2026, 1, 1), 8, 0),
                 ..input.clone()
             },
-            now,
-        )
-        .expect("past one-off");
-    assert_eq!(past_once.next_run_at, None);
+            now
+        ),
+        Err(CoreError::Input(_))
+    ));
 
     let future_once = store
         .create_task(
@@ -926,6 +943,40 @@ fn task_crud_validation_next_run_and_listing() {
         )
         .expect("future one-off");
     assert_eq!(future_once.next_run_at, Some(at("2026-01-02T07:00:00Z")));
+    // Updating to a future one-off is accepted; recurring schedules are unaffected.
+    let updated_future = store
+        .update_task(
+            &created.id,
+            &TaskInput {
+                schedule: once(day(2026, 1, 3), 8, 0),
+                ..input.clone()
+            },
+            now,
+        )
+        .expect("update to future one-off");
+    assert_eq!(updated_future.next_run_at, Some(at("2026-01-03T08:00:00Z")));
+    let restored = store
+        .update_task(&created.id, &input, now)
+        .expect("restore daily schedule");
+    assert_eq!(restored.next_run_at, Some(at("2026-01-01T09:00:00Z")));
+    let weekly = store
+        .create_task(
+            &TaskInput {
+                title: "Weekly".to_owned(),
+                schedule: schedule(
+                    Recurrence::Weekly {
+                        days: vec![chrono::Weekday::Mon],
+                    },
+                    7,
+                    0,
+                ),
+                ..input.clone()
+            },
+            now,
+        )
+        .expect("weekly task");
+    assert_eq!(weekly.next_run_at, Some(at("2026-01-05T07:00:00Z")));
+    store.delete_task(&weekly.id).expect("delete weekly");
 
     let earlier_daily = store
         .create_task(
@@ -968,7 +1019,7 @@ fn task_crud_validation_next_run_and_listing() {
             .iter()
             .map(|t| t.input.title.as_str())
             .collect::<Vec<_>>(),
-        vec!["Beta", "Zeta", "Future", "Alpha", "Past"]
+        vec!["Beta", "Zeta", "Future", "Alpha"]
     );
 
     let later = at("2026-01-01T10:00:00Z");
@@ -1589,7 +1640,14 @@ fn search_matches_fields_escapes_wildcards_and_orders_hits() {
         conversation_hit.project_id.as_deref(),
         Some(project.id.as_str())
     );
-    assert!(conversation_hit.snippet.contains("Marathon"));
+    assert!(
+        conversation_hit
+            .snippet
+            .to_ascii_lowercase()
+            .contains("marathon")
+    );
+    assert_ne!(conversation_hit.snippet, conversation_hit.title);
+    assert_eq!(conversation_hit.context, "Marathon block");
     // The conversation appears once even though both its title and message match.
     assert_eq!(
         hits.iter()
@@ -1603,12 +1661,22 @@ fn search_matches_fields_escapes_wildcards_and_orders_hits() {
         .expect("project hit");
     assert_eq!(project_hit.title, "Marathon block");
     assert_eq!(project_hit.project_id.as_deref(), Some(project.id.as_str()));
+    // The title was the only match, so no snippet repeats it.
+    assert_eq!(project_hit.snippet, "");
+    assert_eq!(project_hit.context, "");
+    let artifact_hit = hits
+        .iter()
+        .find(|h| h.kind == SearchKind::Artifact)
+        .expect("artifact hit");
+    assert_eq!(artifact_hit.context, "Chart");
+    assert_ne!(artifact_hit.snippet, artifact_hit.title);
     let task_hit = hits
         .iter()
         .find(|h| h.kind == SearchKind::Task)
         .expect("task hit");
     assert_eq!(task_hit.project_id.as_deref(), Some(project.id.as_str()));
-    assert_eq!(task_hit.snippet, "Weekly marathon review");
+    assert_eq!(task_hit.snippet, "Ask about marathon");
+    assert_eq!(task_hit.context, "daily at 09:00 UTC");
 
     // Tool-call arguments/names are not message text.
     let tool_only = store.search("c1", 10).expect("search tool");
@@ -2595,7 +2663,8 @@ fn search_finds_athlete_dashboard_by_bound_visual_title_without_placeholder() {
         .iter()
         .find(|hit| hit.kind == SearchKind::Artifact && hit.id == artifact.id)
         .expect("hit by title");
-    assert!(hit.snippet.to_ascii_lowercase().contains("season"));
+    assert_eq!(hit.snippet, "");
+    assert_eq!(hit.context, "Dashboard · Ada");
 
     let by_visual = store.search("threshold", 20).expect("search visual title");
     let hit = by_visual

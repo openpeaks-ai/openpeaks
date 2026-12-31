@@ -879,6 +879,7 @@ pub fn run() {
             assistant::artifact_list,
             assistant::artifact_refresh,
             assistant::artifact_compose_dashboard,
+            assistant::artifact_compose_blockers,
             assistant::artifact_set_athlete,
             assistant::artifact_delete,
             assistant::artifact_export,

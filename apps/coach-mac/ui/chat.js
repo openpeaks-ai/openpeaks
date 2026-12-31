@@ -16,6 +16,23 @@
     "query_metrics"
   ];
   const TARGETLESS_DEFAULT_WARNING = "Default easy range, set at upload";
+  const CHAT_STARTERS = [
+    "How did my athletes train last week?",
+    "Build a 60-minute endurance ride",
+    "Chart my 20-minute power bests",
+    "Weekly review: planned vs done"
+  ];
+  const SPORT_LABELS = {
+    bike: "Bike",
+    run: "Run",
+    swim: "Swim",
+    mtb: "MTB",
+    rowing: "Rowing",
+    walk: "Walk",
+    x_train: "Cross training",
+    xc_ski: "XC ski",
+    other: "Other"
+  };
   let toolRowsSeq = 0;
 
   const st = {
@@ -360,6 +377,38 @@
     return `${Math.abs(diff)} days ago`;
   }
 
+  function formatClockTime(value) {
+    if (!value) return "";
+    const match = /^(\d{1,2}):(\d{2})(?::\d{2})?/.exec(String(value).trim());
+    if (!match) return String(value);
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute) || hour > 23 || minute > 59) {
+      return String(value);
+    }
+    if (window.OpenPeaksTime && typeof window.OpenPeaksTime.formatClock === "function") {
+      try {
+        return window.OpenPeaksTime.formatClock(hour, minute);
+      } catch (error) {
+        // Fall through to the local formatter.
+      }
+    }
+    try {
+      return new Date(2000, 0, 1, hour, minute).toLocaleTimeString(undefined, {
+        hour: "numeric",
+        minute: "2-digit"
+      });
+    } catch (error) {
+      return `${hour}:${String(minute).padStart(2, "0")}`;
+    }
+  }
+
+  function sportLabel(sport) {
+    const key = String(sport || "").toLowerCase();
+    if (SPORT_LABELS[key]) return SPORT_LABELS[key];
+    return capitalizeText(humanize(sport || ""));
+  }
+
   function queryRangeText(range) {
     if (!range || typeof range !== "object") return "";
     if (range.type === "fixed") return dateRangeText(range.start, range.end);
@@ -403,6 +452,46 @@
     return parts.filter(Boolean).join(" · ");
   }
 
+  function queryDataSourcePhrase(query) {
+    const source = query && typeof query === "object" ? query.source : "";
+    if (source === "samples") {
+      const disciplines = Array.isArray(query.disciplines) ? query.disciplines : [];
+      if (disciplines.length === 1) {
+        const noun =
+          {
+            bike: "ride",
+            mtb: "ride",
+            run: "run",
+            swim: "swim",
+            rowing: "row",
+            walk: "walk",
+            xc_ski: "ski"
+          }[disciplines[0]] || "";
+        if (noun) return `${noun} samples`;
+      }
+      return "workout samples";
+    }
+    if (source === "peaks") return "workout peaks";
+    if (source === "zones") return "time in zones";
+    if (source === "laps") return "lap data";
+    if (source === "workouts") return "workout records";
+    return "workout data";
+  }
+
+  function describeDataDoneText(input) {
+    const names = athleteNamesFromIds(input.athlete_ids);
+    const range = queryRangeText(input.range);
+    const detail = [names, range].filter(Boolean).join(" · ");
+    return `Checked available workout data${detail ? ` · ${detail}` : ""}`;
+  }
+
+  function queryDataDoneText(input) {
+    const query = input && typeof input === "object" ? input.query || {} : {};
+    const names = athleteNamesFromIds(query.athlete_ids);
+    const base = `Read ${queryDataSourcePhrase(query)}`;
+    return names ? `${base} · ${names}` : base;
+  }
+
   function rosterToolNames(call) {
     const content = call && call.result && typeof call.result.content === "string" ? call.result.content : "";
     if (!content) return [];
@@ -440,6 +529,8 @@
     const input = call.input && typeof call.input === "object" && !Array.isArray(call.input) ? call.input : {};
     if (name === "list_athletes") return rosterToolSummary(call).text;
     if (name === "get_athlete_zones") return `Read ${athleteName(input.athlete_id)}'s zones`;
+    if (name === "get_athlete_context") return `Read ${athleteName(input.athlete_id)}'s settings`;
+    if (name === "get_athlete") return `Read ${athleteName(input.athlete_id)}'s profile`;
     if (name === "get_workouts") {
       const range = dateRangeText(input.start, input.end);
       return `Read ${athleteName(input.athlete_id)}'s calendar${range ? ` · ${range}` : ""}`;
@@ -448,6 +539,8 @@
       return `Read workout${input.workout_id != null ? ` #${input.workout_id}` : ""} for ${athleteName(input.athlete_id)}`;
     }
     if (name === "query_metrics") return queryMetricsText(input);
+    if (name === "describe_data") return describeDataDoneText(input);
+    if (name === "query_data") return queryDataDoneText(input);
     if (name === "create_chart") return `Created chart${input.title ? ` · ${input.title}` : ""}`;
     if (name === "create_dashboard") return `Created dashboard${input.title ? ` · ${input.title}` : ""}`;
     if (name === "create_report") return `Created report${input.title ? ` · ${input.title}` : ""}`;
@@ -472,6 +565,7 @@
   function toolFailureReason(call) {
     const content = call && call.result && typeof call.result.content === "string" ? call.result.content : "";
     const text = content.replace(/\s+/g, " ").trim();
+    const name = call && call.name ? String(call.name) : "";
     if (
       /\b401\b|unauthori[sz]ed|sign[- ]?in (?:has )?expired|expired (?:sign[- ]?in|token|session)|session expired|token (?:has )?expired|sign in again|credential.*expired|not signed in/i.test(
         text
@@ -480,13 +574,48 @@
       return "sign-in expired";
     }
     if (
-      /\b403\b|forbidden|not allowed|not permitted|access denied|no access|permission denied|missing (?:scope|permission)/i.test(
+      /\b403\b|forbidden|not allowed|not permitted|access denied|\bno access\b|permission denied|missing (?:scope|permission)/i.test(
         text
       )
     ) {
       return "no access";
     }
-    return "could not be read, try Refresh";
+    if (/\b429\b|rate[- ]?limit/i.test(text)) return "TrainingPeaks is rate limiting requests";
+    const http = /returned HTTP (\d{3})/i.exec(text);
+    if (http) {
+      const status = Number(http[1]);
+      if (status === 404) return "TrainingPeaks couldn't find it";
+      if (status >= 500) return "TrainingPeaks is having trouble right now";
+      return "TrainingPeaks rejected the request";
+    }
+    if (/network failure|timed out|timeout/i.test(text)) {
+      return /timed out|timeout/i.test(text)
+        ? "TrainingPeaks didn't respond in time"
+        : "could not reach TrainingPeaks";
+    }
+    if (/unexpected response from|invalid json/i.test(text)) {
+      return "TrainingPeaks returned an unexpected response";
+    }
+    if (/not found|is not in the TrainingPeaks roster|does not belong to this conversation/i.test(text)) {
+      return "not found";
+    }
+    if (/not available during a scheduled run/i.test(text)) {
+      return "not available in a scheduled task";
+    }
+    if (/No athlete data available|No accessible athletes|No completed workouts matched/i.test(text)) {
+      return "no athlete data could be read";
+    }
+    if (
+      /invalid configuration|invalid arguments|\bmust (?:be|contain|have)\b|\brequires (?:at least|1 to)\b|give either visuals|athlete_id is required|at most \d+ are allowed|is not attached to this conversation|cannot be empty|must be positive|must be finite|expression ended|missing closing|unterminated|unknown (?:column|function|source|tool)/i.test(
+        text
+      )
+    ) {
+      if (/^(?:create_chart|create_dashboard)$/.test(name)) return "invalid chart query";
+      if (/^(?:create_report|update_artifact)$/.test(name)) return "invalid report or chart request";
+      if (/^(?:query_data|describe_data|query_metrics)$/.test(name)) return "invalid query";
+      return "invalid request";
+    }
+    return "something went wrong";
   }
 
   function toolFailureText(call) {
@@ -494,7 +623,7 @@
     const name = item.name || "tool";
     const input = item.input && typeof item.input === "object" && !Array.isArray(item.input) ? item.input : {};
     const content = item.result && typeof item.result.content === "string" ? item.result.content : "";
-    if (/cancelled by the coach/i.test(content)) return "Stopped";
+    if (/cancelled by the coach|^\s*stopped after \d+ of \d+/i.test(content)) return "Stopped";
     const reason = toolFailureReason(item);
     const withReason = (base) => `${base}: ${reason}`;
     if (name === "get_athlete_zones") {
@@ -502,6 +631,8 @@
       if (reason === "no access") return `TrainingPeaks doesn't allow access to ${who}'s settings`;
       return withReason(`Could not read ${who}'s settings`);
     }
+    if (name === "get_athlete_context") return withReason(`Could not read ${athleteName(input.athlete_id)}'s settings`);
+    if (name === "get_athlete") return withReason(`Could not read ${athleteName(input.athlete_id)}'s profile`);
     if (name === "list_athletes") return withReason("Could not read the TrainingPeaks roster");
     if (name === "get_workouts") return withReason(`Could not read ${athleteName(input.athlete_id)}'s calendar`);
     if (name === "get_workout") {
@@ -516,6 +647,16 @@
         `Could not compute ${metricPhrase(query.metric)}${names ? ` for ${names}` : ""}`
       );
     }
+    if (name === "describe_data") return withReason("Could not check available workout data");
+    if (name === "query_data") {
+      const query = input.query && typeof input.query === "object" ? input.query : {};
+      const names = athleteNamesFromIds(query.athlete_ids);
+      return withReason(
+        `Could not read ${queryDataSourcePhrase(query)}${names ? ` for ${names}` : ""}`
+      );
+    }
+    if (name === "list_artifacts") return withReason("Could not list artifacts");
+    if (name === "list_tasks") return withReason("Could not list scheduled tasks");
     if (name === "create_chart") return withReason("Could not create the chart");
     if (name === "create_dashboard") return withReason("Could not create the dashboard");
     if (name === "create_report") return withReason("Could not create the report");
@@ -806,8 +947,40 @@
     const value = text == null ? "" : String(text);
     return value
       .replace(/\s+%/g, "%")
-      .replace(/%\s+([A-Za-z][A-Za-z0-9]*(?: [A-Za-z][A-Za-z0-9]*)*)/g, (match, unit) => `% ${unit.toLowerCase()}`)
+      .replace(/%\s*(ftp|max\s+hr|threshold\s+hr|threshold\s+pace)\b/gi, (match, unit) => {
+        const key = unit.toLowerCase().replace(/\s+/g, " ");
+        if (key === "ftp") return "% FTP";
+        if (key === "max hr") return "% Max HR";
+        if (key === "threshold hr") return "% Threshold HR";
+        return "% Threshold pace";
+      })
+      .replace(/%\s+([A-Za-z][A-Za-z0-9]*(?: [A-Za-z][A-Za-z0-9]*)*)/g, (match, unit) => `% ${unit}`)
+      .replace(/\bWatts \(absolute\)/g, "W")
       .trim();
+  }
+
+  function athleteFtpWatts(athleteId) {
+    if (athleteId === undefined || athleteId === null) return null;
+    const entry = st.athleteContext.get(String(athleteId));
+    if (!entry || entry.status !== "ok") return null;
+    const ftp = Number(entry.ftpWatts);
+    return Number.isFinite(ftp) && ftp > 0 ? ftp : null;
+  }
+
+  function withApprovalFtpWatts(text, athleteId) {
+    const clean = normalizeCardTargetText(text);
+    const ftp = athleteFtpWatts(athleteId);
+    if (!ftp) return clean;
+    const match = /^(\d+(?:\.\d+)?)(?:\s*[–-]\s*(\d+(?:\.\d+)?))?\s*%\s*FTP\b/.exec(clean);
+    if (!match) return clean;
+    const low = Math.round((Number(match[1]) * ftp) / 100);
+    const high = Math.round((Number(match[2] != null ? match[2] : match[1]) * ftp) / 100);
+    if (!Number.isFinite(low) || !Number.isFinite(high)) return clean;
+    const watts = low === high ? `${low} W` : `${low}–${high} W`;
+    const rest = clean.slice(match[0].length);
+    if (!rest) return `${match[0]} · ${watts}`;
+    if (/^\s*(?:\(|·)/.test(rest)) return `${match[0]} · ${watts}${rest}`;
+    return `${clean} · ${watts}`;
   }
 
   function isTargetlessRestStep(step) {
@@ -888,13 +1061,12 @@
     for (const card of document.querySelectorAll(".approval-card")) {
       if (card.dataset.approvalId !== approvalId) continue;
       for (const row of card.querySelectorAll(".approval-step-row")) {
-        if (row.dataset.targetless !== "1") continue;
         const blockIndex = Number(row.dataset.blockIndex);
         const stepIndex = Number(row.dataset.stepIndex);
         const isRepeat = row.dataset.isRepeat === "1";
         const step = draftStepAt(draft, blockIndex, stepIndex, isRepeat);
         if (!step) continue;
-        const info = targetlessDefaultDisplay(approval, step, { blockIndex, stepIndex, isRepeat });
+        const info = approvalStepTargetInfo(step, draft, { approval, blockIndex, stepIndex, isRepeat });
         const span = row.querySelector(".approval-step-target");
         if (!span) continue;
         if (span.textContent !== info.text) span.textContent = info.text;
@@ -932,6 +1104,22 @@
     );
   }
 
+  function approvalStepTargetInfo(step, draft, context) {
+    const ctx = context || {};
+    const approval = ctx.approval || null;
+    const athleteId = approval && approval.proposal ? approval.proposal.athlete_id : null;
+    const hasTarget = Boolean(step && step.target && typeof step.target === "object");
+    if (!hasTarget && isRestLikeStep(step)) {
+      const info = targetlessDefaultDisplay(approval, step, ctx);
+      return { text: withApprovalFtpWatts(info.text, athleteId), warning: info.warning };
+    }
+    if (hasTarget || isRestLikeStep(step)) {
+      const raw = typeof timelineTargetText === "function" ? timelineTargetText(step, draft) : "None";
+      return { text: withApprovalFtpWatts(raw, athleteId), warning: false };
+    }
+    return { text: "No target", warning: true };
+  }
+
   function approvalStepRow(step, draft, context) {
     const ctx = context || {};
     const hasTarget = Boolean(step && step.target && typeof step.target === "object");
@@ -952,21 +1140,9 @@
       sep();
       row.appendChild(h("span", { class: "approval-step-length", text: lengthText }));
     }
-    let targetText;
-    let warning = false;
-    if (hasTarget || isRestLikeStep(step)) {
-      if (targetlessRest) {
-        const info = targetlessDefaultDisplay(ctx.approval, step, ctx);
-        targetText = info.text;
-        warning = info.warning;
-      } else {
-        const raw = typeof timelineTargetText === "function" ? timelineTargetText(step, draft) : "None";
-        targetText = normalizeCardTargetText(raw);
-      }
-    } else {
-      targetText = "No target";
-      warning = true;
-    }
+    const targetInfo = approvalStepTargetInfo(step, draft, ctx);
+    const targetText = targetInfo.text;
+    const warning = targetInfo.warning;
     sep();
     row.appendChild(
       h("span", {
@@ -1025,7 +1201,10 @@
     if (dayText && dayText !== "—") parts.push(dayText);
     const relative = relativeDayText(proposal.day);
     if (relative) parts.push(relative);
-    if (proposal.start_time) parts.push(proposal.start_time);
+    if (proposal.start_time) {
+      const startTime = formatClockTime(proposal.start_time);
+      if (startTime) parts.push(startTime);
+    }
     if (proposal.athlete_id !== undefined && proposal.athlete_id !== null) {
       const context = st.athleteContext.get(String(proposal.athlete_id));
       if (context && context.status === "ok" && context.timeZone) parts.push(context.timeZone);
@@ -1049,14 +1228,24 @@
     const existing = st.athleteContext.get(key);
     if (existing && existing.status === "error") st.athleteContext.delete(key);
     else if (existing) return existing.promise || Promise.resolve(existing);
-    const entry = { status: "loading", timeZone: "", zones: [], promise: null };
+    const entry = { status: "loading", timeZone: "", zones: [], ftpWatts: null, promise: null };
     st.athleteContext.set(key, entry);
     entry.promise = invokeCore("athlete_context", { athleteId: Number(athleteId) }).then(
       (data) => {
         entry.status = "ok";
         entry.timeZone = data && typeof data.time_zone === "string" ? data.time_zone : "";
         entry.zones = data && Array.isArray(data.zones) ? data.zones : [];
+        entry.ftpWatts =
+          data && typeof data.ftp_watts === "number" && Number.isFinite(data.ftp_watts) && data.ftp_watts > 0
+            ? data.ftp_watts
+            : null;
         refreshApprovalMetas();
+        for (const approval of st.approvals) {
+          if (!approval || !approval.proposal) continue;
+          if (Number(approval.proposal.athlete_id) === Number(athleteId)) {
+            refreshApprovalTargetsDom(approval.id);
+          }
+        }
         return entry;
       },
       (error) => {
@@ -1077,8 +1266,9 @@
     const title =
       session && session.title && String(session.title).trim()
         ? String(session.title).trim()
-        : humanize(session && session.discipline ? session.discipline : "Session");
-    if (session && session.start_time) return `${session.start_time} ${title}`;
+        : sportLabel(session && session.discipline ? session.discipline : "Session");
+    const startTime = session && session.start_time ? formatClockTime(session.start_time) : "";
+    if (startTime) return `${startTime} ${title}`;
     return title;
   }
 
@@ -1435,7 +1625,7 @@
     const total = draftTotalSeconds(draft);
     const summaryLine = h("p", { class: "approval-summary-line" });
     summaryLine.appendChild(h("span", { class: "badge badge-muted", text: formatDuration(total) }));
-    if (draft.sport) summaryLine.appendChild(h("span", { class: "muted", text: humanize(draft.sport) }));
+    if (draft.sport) summaryLine.appendChild(h("span", { class: "muted", text: sportLabel(draft.sport) }));
     card.appendChild(summaryLine);
 
     card.appendChild(approvalStepSummary(draft, approval));
@@ -1451,8 +1641,9 @@
 
     if (status === "uploaded" || status === "builder_uploaded") {
       const receipt = approval.receipt || {};
+      const receiptTime = receipt.start_time ? formatClockTime(receipt.start_time) : "";
       const receiptText = receipt.workout_id
-        ? `Uploaded as workout #${receipt.workout_id} — ${receipt.title || title} on ${formatProposalDay(receipt.day || proposal.day)}${receipt.start_time ? ` at ${receipt.start_time}` : ""}.`
+        ? `Uploaded as workout #${receipt.workout_id} — ${receipt.title || title} on ${formatProposalDay(receipt.day || proposal.day)}${receiptTime ? ` at ${receiptTime}` : ""}.`
         : status === "builder_uploaded"
           ? "Uploaded from Workout Builder."
           : "Uploaded to TrainingPeaks.";
@@ -2067,6 +2258,19 @@
             text: "Ask about an athlete, get a chart or report, or draft a workout. Uploads only happen after you approve them."
           })
         );
+        const starters = h("div", {
+          class: "chip-row chat-starters",
+          role: "group",
+          "aria-label": "Starter prompts"
+        });
+        for (const prompt of CHAT_STARTERS) {
+          const starter = h("button", { class: "chip", type: "button", text: prompt });
+          starter.addEventListener("click", () => applyStarterPrompt(prompt));
+          starters.appendChild(starter);
+        }
+        const draftInput = $("chat-input");
+        if (draftInput && draftInput.value.trim()) starters.classList.add("hidden");
+        empty.appendChild(starters);
         if (st.projectContextId) {
           const project = st.projects.find((item) => item && item.id === st.projectContextId);
           empty.appendChild(
@@ -2133,7 +2337,8 @@
       if (!approval || renderedApprovals.has(approval.id)) continue;
       appendStandaloneApproval(approval);
     }
-    if (stick) container.scrollTop = container.scrollHeight;
+    if (stick) pinChatToBottom(container);
+    else container.dataset.pinBottom = "0";
     if (opts.focusApprovalId) {
       const card = container.querySelector(`[data-approval-id="${cssEscape(opts.focusApprovalId)}"]`);
       const btn = card && card.querySelector("button");
@@ -2143,6 +2348,62 @@
 
   function nearBottom(container) {
     return container.scrollHeight - container.scrollTop - container.clientHeight < 140;
+  }
+
+  function scrollChatToBottom(container) {
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
+    container._lastPinnedTop = container.scrollTop;
+  }
+
+  function pinChatToBottom(container) {
+    if (!container) return;
+    container.dataset.pinBottom = "1";
+    const apply = () => {
+      if (container.dataset.pinBottom !== "1") return;
+      scrollChatToBottom(container);
+    };
+    apply();
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => {
+        apply();
+        window.requestAnimationFrame(apply);
+      });
+    }
+    window.setTimeout(apply, 80);
+  }
+
+  function releaseChatPinOnScroll(container) {
+    if (!container || container.dataset.pinBottom !== "1") return;
+    const last = Number(container._lastPinnedTop);
+    if (Number.isFinite(last) && container.scrollTop < last - 4) {
+      container.dataset.pinBottom = "0";
+    }
+  }
+
+  function repinChatIfPinned() {
+    const container = $("chat-messages");
+    if (container && container.dataset.pinBottom === "1") pinChatToBottom(container);
+  }
+
+  function installChatScrollPin() {
+    const container = $("chat-messages");
+    if (!container) return;
+    container.addEventListener("scroll", () => releaseChatPinOnScroll(container), {
+      passive: true
+    });
+    const release = () => {
+      container.dataset.pinBottom = "0";
+    };
+    container.addEventListener("wheel", release, { passive: true });
+    container.addEventListener("touchstart", release, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(() => {
+        if (container.dataset.pinBottom !== "1") return;
+        scrollChatToBottom(container);
+      });
+      observer.observe(container);
+    }
   }
 
   function cssEscape(value) {
@@ -2172,7 +2433,7 @@
     }
     textWrap.replaceChildren();
     appendMarkdown(textWrap, st.live && st.live.text ? st.live.text : "");
-    if (nearBottom(container)) container.scrollTop = container.scrollHeight;
+    if (nearBottom(container)) scrollChatToBottom(container);
   }
 
   function updateLiveStepDom() {
@@ -2195,7 +2456,7 @@
         : [];
     const text = currentToolStep(tools);
     if (current.textContent !== text) current.textContent = text;
-    if (nearBottom(container)) container.scrollTop = container.scrollHeight;
+    if (nearBottom(container)) scrollChatToBottom(container);
   }
 
   /* ---------- Header, composer, sidebar ---------- */
@@ -2897,9 +3158,12 @@
       }
       return;
     }
+    const chatActive = state.activeTab === "chat";
     for (const conversation of sorted) {
       if (!conversation || !conversation.id) continue;
-      list.appendChild(buildSidebarRow(conversation, conversation.id === st.conversationId));
+      list.appendChild(
+        buildSidebarRow(conversation, chatActive && conversation.id === st.conversationId)
+      );
     }
     positionRowMenu();
   }
@@ -3126,7 +3390,10 @@
     renderSidebar();
     renderHeader();
     renderComposer();
-    if (detail && st.conversationId === id) restoreChatArtifact(id);
+    if (detail && st.conversationId === id) {
+      restoreChatArtifact(id);
+      repinChatIfPinned();
+    }
   }
 
   function newChat(projectId) {
@@ -3168,6 +3435,31 @@
     if (input && state.activeTab === "chat") input.focus();
   }
 
+  function updateStartersVisibility() {
+    const container = $("chat-messages");
+    if (!container) return;
+    const starters = container.querySelector(".chat-starters");
+    if (!starters) return;
+    const input = $("chat-input");
+    starters.classList.toggle("hidden", Boolean(input && input.value.trim()));
+  }
+
+  function applyStarterPrompt(text) {
+    const input = $("chat-input");
+    if (!input || !text) return;
+    input.value = text;
+    autoGrowInput();
+    persistDraft();
+    renderSendState();
+    updateStartersVisibility();
+    input.focus();
+    try {
+      input.setSelectionRange(text.length, text.length);
+    } catch (error) {
+      // Caret placement is a convenience.
+    }
+  }
+
   /* ---------- Composer and sending ---------- */
 
   function autoGrowInput() {
@@ -3187,6 +3479,7 @@
       autoGrowInput();
     }
     renderSendState();
+    updateStartersVisibility();
   }
 
   function appendInputText(text) {
@@ -3203,6 +3496,7 @@
     input.focus();
     input.setSelectionRange(next.length, next.length);
     renderSendState();
+    updateStartersVisibility();
   }
 
   function addMessageIfNew(message) {
@@ -4090,6 +4384,7 @@
         autoGrowInput();
         persistDraft();
         renderSendState();
+        updateStartersVisibility();
       });
       input.addEventListener("keydown", (event) => {
         if (event.key !== "Enter") return;
@@ -4141,12 +4436,25 @@
     if (micBtn) micBtn.addEventListener("click", () => void onMicClick());
     const micCancel = $("chat-mic-cancel");
     if (micCancel) micCancel.addEventListener("click", () => void cancelChatDictation());
+    installChatScrollPin();
+  }
+
+  function watchActiveTab() {
+    const chatTab = $("tab-chat");
+    if (!chatTab || typeof MutationObserver !== "function") return;
+    try {
+      const observer = new MutationObserver(() => renderSidebar());
+      observer.observe(chatTab, { attributes: true, attributeFilter: ["aria-selected"] });
+    } catch (error) {
+      // Without the observer the sidebar still updates on the next chat render.
+    }
   }
 
   function init() {
     if (st.initialized) return;
     st.initialized = true;
     bindDom();
+    watchActiveTab();
     installEventListener();
     const key = newChatKey(null);
     restoreSelection(key);

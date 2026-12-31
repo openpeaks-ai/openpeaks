@@ -7,10 +7,10 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 
 use crate::analytics::{
-    AthleteSessions, Metric, MetricPoint, MetricQuery, MetricResult, MetricUnit,
+    AthleteSessions, Bucket, Metric, MetricPoint, MetricQuery, MetricResult, MetricUnit,
 };
 use crate::dataset::{DataQuery, DataTable, Encoding, FilterOp, Step};
 use crate::error::CoreError;
@@ -142,29 +142,29 @@ pub fn athlete_dashboard(
     roster: &[Athlete],
 ) -> Result<ArtifactSpec, CoreError> {
     if !(1..=MAX_DASHBOARD_VISUALS).contains(&visuals.len()) {
-        return Err(CoreError::Config(format!(
+        return Err(CoreError::Input(format!(
             "a dashboard holds 1 to {MAX_DASHBOARD_VISUALS} charts, got {}",
             visuals.len()
         )));
     }
     let visuals = visuals
         .into_iter()
-        .map(|visual| athlete_template(visual, &athlete, roster))
+        .map(|visual| athlete_template(visual, roster))
         .collect::<Result<_, _>>()?;
     Ok(ArtifactSpec::AthleteDashboard { athlete, visuals })
 }
 
-fn athlete_template(
-    mut visual: Visual,
-    athlete: &ProjectAthlete,
-    roster: &[Athlete],
-) -> Result<Visual, CoreError> {
-    let refuse = |reason: &str| {
-        Err(CoreError::Config(format!(
-            "\"{}\" can't follow the selected athlete: {reason}",
-            visual.title
-        )))
-    };
+/// First reason any visual of `spec` can never follow a selected athlete.
+pub fn compose_blocker(spec: &ArtifactSpec) -> Option<String> {
+    visuals(spec)
+        .iter()
+        .find_map(visual_blocker)
+        .map(str::to_string)
+}
+
+/// Reasons that hold regardless of which athlete is selected. The
+/// roster-dependent checks live in `athlete_template`.
+fn visual_blocker(visual: &Visual) -> Option<&'static str> {
     if let Some(data) = &visual.data {
         let pinned = data.steps.iter().any(|step| {
             matches!(step, Step::Filter { column, op, .. }
@@ -172,21 +172,42 @@ fn athlete_template(
                     && !matches!(op, FilterOp::IsNull | FilterOp::NotNull))
         });
         if pinned || !data.workout_ids.is_empty() {
-            return refuse("it is tied to specific workouts or athletes");
+            return Some("it is tied to specific workouts or athletes");
         }
         if data
             .steps
             .iter()
             .any(|step| matches!(step, Step::FrcBalance { .. }))
         {
-            return refuse("its dFRC uses one athlete's CP and FRC");
+            return Some("its dFRC uses one athlete's CP and FRC");
         }
     }
     if visual.view == VisualKind::Scatter
         && visual.queries.len() == 2
-        && bind_visual(&visual, athlete).queries.len() == 1
+        && queries_collapse_without_athletes(&visual.queries[0], &visual.queries[1])
     {
-        return refuse("it compares two athletes");
+        return Some("it compares two athletes");
+    }
+    None
+}
+
+fn queries_collapse_without_athletes(first: &MetricQuery, second: &MetricQuery) -> bool {
+    let mut first = first.clone();
+    let mut second = second.clone();
+    first.athlete_ids.clear();
+    second.athlete_ids.clear();
+    first == second
+}
+
+fn athlete_template(mut visual: Visual, roster: &[Athlete]) -> Result<Visual, CoreError> {
+    let refuse = |reason: &str| {
+        Err(CoreError::Input(format!(
+            "\"{}\" can't follow the selected athlete: {reason}",
+            visual.title
+        )))
+    };
+    if let Some(reason) = visual_blocker(&visual) {
+        return refuse(reason);
     }
 
     let queried = visual
@@ -454,6 +475,10 @@ fn row_start(columns: &[Column<'_>], row: usize) -> Option<NaiveDate> {
         .find_map(|column| column.point(row).map(|point| point.start))
 }
 
+fn partial_total(point: &MetricPoint) -> Option<bool> {
+    point.value.map(|_| point.missing > 0)
+}
+
 fn markdown_table(results: &[MetricResult]) -> String {
     let columns = columns(results);
     let mut header = vec!["Start".to_string()];
@@ -468,16 +493,78 @@ fn markdown_table(results: &[MetricResult]) -> String {
         };
         let mut cells = vec![start.format("%Y-%m-%d").to_string()];
         for column in &columns {
-            let text = column
-                .point(row)
-                .and_then(|point| point.value)
-                .map(|value| format_value(value, column.result.unit))
-                .unwrap_or_else(|| "—".to_string());
+            let text = match column.point(row) {
+                Some(point) => match point.value {
+                    Some(value) => {
+                        let text = format_value(value, column.result.unit);
+                        if partial_total(point) == Some(true) {
+                            format!("≥ {text}")
+                        } else {
+                            text
+                        }
+                    }
+                    None => "—".to_string(),
+                },
+                None => "—".to_string(),
+            };
             cells.push(text);
         }
         lines.push(format!("| {} |", cells.join(" | ")));
     }
-    lines.join("\n")
+    let mut out = lines.join("\n");
+    if let Some(note) = partial_note(results) {
+        out.push_str("\n\n");
+        out.push_str(&note);
+    }
+    out
+}
+
+/// `Dec 14 week`, `Dec 14`, `Dec 2025` or `total`, for the partial-total note.
+fn period_label(bucket: Bucket, start: NaiveDate) -> String {
+    match bucket {
+        Bucket::Day => format!("{} {}", start.format("%b"), start.day()),
+        Bucket::Week => {
+            let offset = i64::from(start.weekday().num_days_from_monday());
+            let monday = start - chrono::Duration::days(offset);
+            format!("{} {} week", monday.format("%b"), monday.day())
+        }
+        Bucket::Month => start.format("%b %Y").to_string(),
+        Bucket::Total => "total".to_string(),
+    }
+}
+
+/// Footnote naming every period whose total was drawn from partial data, or
+/// `None` when no exported point has a value with missing sessions.
+fn partial_note(results: &[MetricResult]) -> Option<String> {
+    let mut periods: Vec<(String, u32)> = Vec::new();
+    for result in results {
+        for series in &result.series {
+            for point in &series.points {
+                if !partial_total(point).unwrap_or(false) {
+                    continue;
+                }
+                let period = period_label(result.bucket, point.start);
+                match periods.iter_mut().find(|(existing, _)| *existing == period) {
+                    Some(entry) => entry.1 = entry.1.max(point.missing),
+                    None => periods.push((period, point.missing)),
+                }
+            }
+        }
+    }
+    if periods.is_empty() {
+        return None;
+    }
+    let details: Vec<String> = periods
+        .iter()
+        .map(|(period, missing)| {
+            let sessions = if *missing == 1 { "session" } else { "sessions" };
+            format!("{period}: {missing} {sessions}")
+        })
+        .collect();
+    Some(format!(
+        "≥ marks totals where some sessions had no data ({}).",
+        details.join(", ")
+    ))
 }
 
 /// Number for CSV and Markdown data tables. Whole numbers stay exact, so ids
@@ -663,11 +750,20 @@ fn csv_document(results: &[MetricResult]) -> String {
         };
         let mut cells = vec![start.format("%Y-%m-%d").to_string()];
         for column in &columns {
-            let value = column
-                .point(row)
-                .and_then(|point| point.value)
-                .map(|value| format!("{value:.1}"))
-                .unwrap_or_default();
+            let value = match column.point(row) {
+                Some(point) => match point.value {
+                    Some(value) => {
+                        let text = format!("{value:.1}");
+                        if partial_total(point) == Some(true) {
+                            format!("≥ {text}")
+                        } else {
+                            text
+                        }
+                    }
+                    None => String::new(),
+                },
+                None => String::new(),
+            };
             cells.push(value);
         }
         lines.push(
@@ -677,6 +773,9 @@ fn csv_document(results: &[MetricResult]) -> String {
                 .collect::<Vec<_>>()
                 .join(","),
         );
+    }
+    if let Some(note) = partial_note(results) {
+        lines.push(csv_cell(&note));
     }
     let mut out = lines.join("\n");
     out.push('\n');
@@ -1538,5 +1637,199 @@ mod tests {
         );
         assert!(!markdown.contains("{{athlete}}"), "{markdown}");
         assert!(!markdown.contains("Ana Prado"), "{markdown}");
+    }
+
+    #[test]
+    fn compose_blocker_names_the_first_blocked_visual_and_refusals_are_input_errors() {
+        let plain = visual(VisualKind::Line, vec![query(Metric::CompletedTss, vec![1])]);
+        assert_eq!(
+            compose_blocker(&ArtifactSpec::Chart {
+                visual: Box::new(plain.clone())
+            }),
+            None
+        );
+
+        let pinned = ArtifactSpec::Chart {
+            visual: Box::new(data_visual(Vec::new(), vec![42])),
+        };
+        assert_eq!(
+            compose_blocker(&pinned).as_deref(),
+            Some("it is tied to specific workouts or athletes")
+        );
+
+        let dfrc = ArtifactSpec::Chart {
+            visual: Box::new(data_visual(
+                vec![Step::FrcBalance {
+                    power: "power_w".to_string(),
+                    time: "t_s".to_string(),
+                    cp_w: 280.0,
+                    frc_kj: 20.0,
+                    output: "dfrc_kj".to_string(),
+                }],
+                Vec::new(),
+            )),
+        };
+        assert_eq!(
+            compose_blocker(&dfrc).as_deref(),
+            Some("its dFRC uses one athlete's CP and FRC")
+        );
+
+        let compare = ArtifactSpec::Chart {
+            visual: Box::new(visual(
+                VisualKind::Scatter,
+                vec![
+                    query(Metric::CompletedTss, vec![1]),
+                    query(Metric::CompletedTss, vec![2]),
+                ],
+            )),
+        };
+        assert_eq!(
+            compose_blocker(&compare).as_deref(),
+            Some("it compares two athletes")
+        );
+
+        let dashboard = ArtifactSpec::Dashboard {
+            visuals: vec![
+                plain,
+                data_visual(
+                    vec![Step::FrcBalance {
+                        power: "power_w".to_string(),
+                        time: "t_s".to_string(),
+                        cp_w: 280.0,
+                        frc_kj: 20.0,
+                        output: "dfrc_kj".to_string(),
+                    }],
+                    Vec::new(),
+                ),
+            ],
+        };
+        assert_eq!(
+            compose_blocker(&dashboard).as_deref(),
+            Some("its dFRC uses one athlete's CP and FRC")
+        );
+
+        let error = athlete_dashboard(
+            vec![data_visual(Vec::new(), vec![42])],
+            selected(1, "Ana Prado"),
+            &roster(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, CoreError::Input(_)), "{error:?}");
+        let error = athlete_dashboard(Vec::new(), selected(1, "Ana Prado"), &roster()).unwrap_err();
+        assert!(matches!(error, CoreError::Input(_)), "{error:?}");
+    }
+
+    #[test]
+    fn partial_totals_export_with_at_least_mark_and_period_note() {
+        let weekly = MetricResult {
+            metric: Metric::CompletedTss,
+            unit: MetricUnit::Tss,
+            bucket: Bucket::Week,
+            start: day(2026, 12, 14),
+            end: day(2026, 12, 27),
+            today: None,
+            series: vec![MetricSeries {
+                key: "1".to_string(),
+                label: "Ana Prado".to_string(),
+                points: vec![
+                    MetricPoint {
+                        start: day(2026, 12, 14),
+                        value: Some(142.0),
+                        sessions: 3,
+                        missing: 2,
+                    },
+                    MetricPoint {
+                        start: day(2026, 12, 21),
+                        value: Some(100.0),
+                        sessions: 4,
+                        missing: 0,
+                    },
+                ],
+            }],
+            notes: Vec::new(),
+        };
+        let resolved = vec![ResolvedVisual {
+            title: "Weekly TSS".to_string(),
+            view: VisualKind::Bar,
+            results: vec![weekly],
+            table: None,
+            encoding: None,
+            error: None,
+        }];
+
+        let chart = artifact(
+            "Weekly TSS",
+            ArtifactSpec::Chart {
+                visual: Box::new(visual(VisualKind::Bar, Vec::new())),
+            },
+            resolved.clone(),
+        );
+        let (_, csv) = export_text(&chart);
+        let note = "≥ marks totals where some sessions had no data (Dec 14 week: 2 sessions).";
+        assert!(csv.contains("2026-12-14,≥ 142.0\n"), "{csv}");
+        assert!(csv.contains("2026-12-21,100.0\n"), "{csv}");
+        assert!(csv.contains(note), "{csv}");
+
+        let dashboard = artifact(
+            "Load",
+            ArtifactSpec::Dashboard {
+                visuals: Vec::new(),
+            },
+            resolved,
+        );
+        let (_, markdown) = export_text(&dashboard);
+        assert!(markdown.contains("| 2026-12-14 | ≥ 142.0 |"), "{markdown}");
+        assert!(markdown.contains("| 2026-12-21 | 100.0 |"), "{markdown}");
+        assert!(markdown.contains(note), "{markdown}");
+
+        let stat_result = MetricResult {
+            metric: Metric::CompletedTss,
+            unit: MetricUnit::Tss,
+            bucket: Bucket::Day,
+            start: day(2026, 12, 14),
+            end: day(2026, 12, 14),
+            today: None,
+            series: vec![MetricSeries {
+                key: "1".to_string(),
+                label: "Ana Prado".to_string(),
+                points: vec![MetricPoint {
+                    start: day(2026, 12, 14),
+                    value: Some(42.0),
+                    sessions: 1,
+                    missing: 1,
+                }],
+            }],
+            notes: Vec::new(),
+        };
+        let stat = artifact(
+            "Today",
+            ArtifactSpec::Chart {
+                visual: Box::new(visual(VisualKind::Stat, Vec::new())),
+            },
+            vec![ResolvedVisual {
+                title: "Today".to_string(),
+                view: VisualKind::Stat,
+                results: vec![stat_result],
+                table: None,
+                encoding: None,
+                error: None,
+            }],
+        );
+        let (_, stat_markdown) = export_text(&artifact(
+            "Today",
+            ArtifactSpec::Dashboard {
+                visuals: Vec::new(),
+            },
+            stat.resolved.clone(),
+        ));
+        assert!(stat_markdown.contains("≥ 42.0"), "{stat_markdown}");
+        assert!(
+            stat_markdown
+                .contains("≥ marks totals where some sessions had no data (Dec 14: 1 session)."),
+            "{stat_markdown}"
+        );
+        let (_, stat_csv) = export_text(&stat);
+        assert!(stat_csv.contains("≥ 42.0"), "{stat_csv}");
+        assert!(stat_csv.contains("(Dec 14: 1 session)"), "{stat_csv}");
     }
 }

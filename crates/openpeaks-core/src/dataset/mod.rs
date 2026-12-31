@@ -304,6 +304,13 @@ pub struct AggSpec {
     /// Output column name; defaults to "<column>_<func>" or "count".
     #[serde(default)]
     pub output: Option<String>,
+    /// Readable label shown in charts and exports; defaults to the output name.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Unit of the aggregated values; defaults to the source column's unit
+    /// (none for `count`).
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +351,10 @@ pub enum Step {
         window: u32,
         func: AggFunc,
         output: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        unit: Option<String>,
     },
     /// Differential W' balance from power and time samples: depletes above CP and
     /// recovers exponentially at or below CP. `output` is in kJ.
@@ -370,6 +381,10 @@ pub enum Step {
         x: String,
         y: String,
         output: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        unit: Option<String>,
         #[serde(default)]
         x_min: Option<f64>,
         #[serde(default)]
