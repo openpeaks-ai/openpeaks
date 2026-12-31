@@ -388,6 +388,23 @@
   font-size: 12px;
 }
 
+.chart-missing-dot {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.2;
+  stroke-dasharray: 2 1.5;
+}
+
+.chart-partial-overlay {
+  pointer-events: none;
+}
+
+.chart-partial-stripe {
+  stroke: var(--text);
+  stroke-width: 2;
+  stroke-opacity: 0.45;
+}
+
 .chart-hover-line {
   stroke: var(--muted);
   stroke-width: 1;
@@ -499,6 +516,12 @@
 
 .chart-swatch-meaning {
   background: var(--muted);
+}
+
+.chart-swatch-missing {
+  background: transparent;
+  border: 1.5px dashed var(--muted);
+  border-radius: 50%;
 }
 
 .chart-swatch-meaning.chart-swatch-planned {
@@ -735,6 +758,11 @@
   font-weight: 650;
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
+}
+
+.chart-stat-partial {
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
 }
 
 /* ---------- Artifacts ---------- */

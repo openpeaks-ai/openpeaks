@@ -986,7 +986,7 @@ impl Store {
 
     /// Validates the schedule and computes `next_run_at` from `now`.
     pub fn create_task(&self, input: &TaskInput, now: DateTime<Utc>) -> Result<Task, CoreError> {
-        crate::schedule::validate(&input.schedule)?;
+        crate::schedule::validate_at(&input.schedule, now)?;
         let next_run_at = next_run_for(input, now);
         let id = new_id();
         let schedule_json = to_json(&input.schedule)?;
@@ -1037,7 +1037,7 @@ impl Store {
         input: &TaskInput,
         now: DateTime<Utc>,
     ) -> Result<Task, CoreError> {
-        crate::schedule::validate(&input.schedule)?;
+        crate::schedule::validate_at(&input.schedule, now)?;
         let next_run_at = next_run_for(input, now);
         let schedule_json = to_json(&input.schedule)?;
         let athlete_ids_json = to_json(&input.athlete_ids)?;
@@ -1550,10 +1550,10 @@ impl Store {
                 let name: String = row.get(1).map_err(map_db)?;
                 let instructions: String = row.get(2).map_err(map_db)?;
                 let updated_at: i64 = row.get(3).map_err(map_db)?;
-                let snippet = if contains_ignore_case(&name, &needle) {
-                    excerpt(&name, query)
-                } else {
+                let snippet = if contains_ignore_case(&instructions, &needle) {
                     excerpt(&instructions, query)
+                } else {
+                    String::new()
                 };
                 if seen.insert((0, id.clone())) {
                     hits.push(SearchHit {
@@ -1561,6 +1561,7 @@ impl Store {
                         id: id.clone(),
                         title: name,
                         snippet,
+                        context: String::new(),
                         project_id: Some(id),
                         updated_at: dt_from_ms(updated_at)?,
                     });
@@ -1573,9 +1574,10 @@ impl Store {
             let candidates = {
                 let mut stmt = conn
                     .prepare(
-                        "SELECT id, project_id, title, updated_at
-                         FROM conversations
-                         ORDER BY updated_at DESC, rowid DESC",
+                        "SELECT c.id, c.project_id, c.title, c.updated_at, p.name
+                         FROM conversations c
+                         LEFT JOIN projects p ON p.id = c.project_id
+                         ORDER BY c.updated_at DESC, c.rowid DESC",
                     )
                     .map_err(map_db)?;
                 let mut rows = stmt.query([]).map_err(map_db)?;
@@ -1585,24 +1587,13 @@ impl Store {
                     let project_id: Option<String> = row.get(1).map_err(map_db)?;
                     let title: String = row.get(2).map_err(map_db)?;
                     let updated_at: i64 = row.get(3).map_err(map_db)?;
-                    candidates.push((id, project_id, title, updated_at));
+                    let project_name: Option<String> = row.get(4).map_err(map_db)?;
+                    candidates.push((id, project_id, title, updated_at, project_name));
                 }
                 candidates
             };
-            for (id, project_id, title, updated_at) in candidates {
-                if contains_ignore_case(&title, &needle) {
-                    if seen.insert((1, id.clone())) {
-                        hits.push(SearchHit {
-                            kind: SearchKind::Conversation,
-                            id: id.clone(),
-                            title: title.clone(),
-                            snippet: excerpt(&title, query),
-                            project_id,
-                            updated_at: dt_from_ms(updated_at)?,
-                        });
-                    }
-                    continue;
-                }
+            for (id, project_id, title, updated_at, project_name) in candidates {
+                let title_matched = contains_ignore_case(&title, &needle);
                 let mut matching_text: Option<String> = None;
                 {
                     let mut msg_stmt = conn
@@ -1629,14 +1620,20 @@ impl Store {
                         }
                     }
                 }
-                if let Some(text) = matching_text
-                    && seen.insert((1, id.clone()))
-                {
+                if !title_matched && matching_text.is_none() {
+                    continue;
+                }
+                if seen.insert((1, id.clone())) {
+                    let snippet = matching_text
+                        .as_deref()
+                        .map(|text| excerpt(text, query))
+                        .unwrap_or_default();
                     hits.push(SearchHit {
                         kind: SearchKind::Conversation,
                         id: id.clone(),
                         title: title.clone(),
-                        snippet: excerpt(&text, query),
+                        snippet,
+                        context: project_name.unwrap_or_default(),
                         project_id,
                         updated_at: dt_from_ms(updated_at)?,
                     });
@@ -1661,12 +1658,21 @@ impl Store {
                 let spec_json: String = row.get(3).map_err(map_db)?;
                 let updated_at: i64 = row.get(4).map_err(map_db)?;
                 let spec: ArtifactSpec = from_json(&spec_json)?;
-                let (kind, markdown) = match &spec {
-                    ArtifactSpec::Chart { .. } => ("chart", None),
-                    ArtifactSpec::Dashboard { .. } | ArtifactSpec::AthleteDashboard { .. } => {
-                        ("dashboard", None)
+                let (kind, markdown, context) = match &spec {
+                    ArtifactSpec::Chart { .. } => ("chart", None, "Chart".to_owned()),
+                    ArtifactSpec::Dashboard { .. } => ("dashboard", None, "Dashboard".to_owned()),
+                    ArtifactSpec::AthleteDashboard { athlete, .. } => {
+                        let name = athlete.display_name.trim();
+                        let context = if name.is_empty() {
+                            "Dashboard".to_owned()
+                        } else {
+                            format!("Dashboard · {name}")
+                        };
+                        ("dashboard", None, context)
                     }
-                    ArtifactSpec::Report { markdown, .. } => ("report", Some(markdown.as_str())),
+                    ArtifactSpec::Report { markdown, .. } => {
+                        ("report", Some(markdown.as_str()), "Report".to_owned())
+                    }
                 };
                 let visuals = bound_visuals(&spec);
                 let mut visual_titles = Vec::new();
@@ -1701,9 +1707,15 @@ impl Store {
                 if !contains_ignore_case(&searchable, &needle) {
                     continue;
                 }
-                let snippet = if contains_ignore_case(&title, &needle) {
-                    excerpt(&title, query)
-                } else if let Some(plain) = &markdown_plain
+                let matched_metrics: Vec<String> = metrics
+                    .iter()
+                    .filter(|name| {
+                        contains_ignore_case(name, &needle)
+                            || contains_ignore_case(&name.replace('_', " "), &needle)
+                    })
+                    .map(|name| name.replace('_', " "))
+                    .collect();
+                let snippet = if let Some(plain) = &markdown_plain
                     && contains_ignore_case(plain, &needle)
                 {
                     excerpt(plain, query)
@@ -1712,18 +1724,10 @@ impl Store {
                     .find(|title| contains_ignore_case(title, &needle))
                 {
                     excerpt(visual_title, query)
-                } else {
+                } else if contains_ignore_case(kind, &needle) || !matched_metrics.is_empty() {
                     let mut parts = vec![kind.to_string()];
-                    let matched: Vec<String> = metrics
-                        .iter()
-                        .filter(|name| {
-                            contains_ignore_case(name, &needle)
-                                || contains_ignore_case(&name.replace('_', " "), &needle)
-                        })
-                        .map(|name| name.replace('_', " "))
-                        .collect();
-                    if !matched.is_empty() {
-                        parts.push(matched.join(", "));
+                    if !matched_metrics.is_empty() {
+                        parts.push(matched_metrics.join(", "));
                     } else if !metrics.is_empty() {
                         parts.push(
                             metrics
@@ -1734,6 +1738,8 @@ impl Store {
                         );
                     }
                     excerpt(&parts.join(" · "), query)
+                } else {
+                    String::new()
                 };
                 if seen.insert((2, id.clone())) {
                     hits.push(SearchHit {
@@ -1741,6 +1747,7 @@ impl Store {
                         id: id.clone(),
                         title: title.clone(),
                         snippet,
+                        context,
                         project_id,
                         updated_at: dt_from_ms(updated_at)?,
                     });
@@ -1771,12 +1778,12 @@ impl Store {
                 if !contains_ignore_case(&searchable, &needle) {
                     continue;
                 }
-                let snippet = if contains_ignore_case(&title, &needle) {
-                    excerpt(&title, query)
-                } else if contains_ignore_case(&prompt, &needle) {
+                let snippet = if contains_ignore_case(&prompt, &needle) {
                     excerpt(&prompt, query)
-                } else {
+                } else if contains_ignore_case(&schedule_text, &needle) {
                     excerpt(&schedule_text, query)
+                } else {
+                    String::new()
                 };
                 if seen.insert((3, id.clone())) {
                     hits.push(SearchHit {
@@ -1784,6 +1791,7 @@ impl Store {
                         id: id.clone(),
                         title: title.clone(),
                         snippet,
+                        context: schedule_text,
                         project_id,
                         updated_at: dt_from_ms(updated_at)?,
                     });
@@ -1791,6 +1799,11 @@ impl Store {
             }
         }
 
+        for hit in &mut hits {
+            if hit.snippet == hit.title {
+                hit.snippet.clear();
+            }
+        }
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.updated_at));
         hits.truncate(limit);
         Ok(hits)

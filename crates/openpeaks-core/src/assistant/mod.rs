@@ -742,7 +742,7 @@ impl AssistantEngine {
         athlete_id: u64,
     ) -> Result<Artifact, CoreError> {
         if title.trim().is_empty() {
-            return Err(CoreError::Config("the dashboard needs a title".into()));
+            return Err(CoreError::Input("The dashboard needs a title.".into()));
         }
         let mut sources: Vec<Artifact> = Vec::with_capacity(artifact_ids.len());
         for id in artifact_ids {
@@ -1064,8 +1064,8 @@ fn apply_upload_outcome(
     store.finish_approval(&approval.id, outcome, Utc::now())
 }
 
-const TITLE_MAX_WORDS: usize = 6;
-const TITLE_MAX_CHARS: usize = 200;
+const TITLE_MAX_WORDS: usize = 12;
+const TITLE_MAX_CHARS: usize = 80;
 
 fn push_cancelled_results(
     results: &mut Vec<ContentBlock>,
@@ -1081,43 +1081,43 @@ fn push_cancelled_results(
 }
 
 fn derive_title(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.is_empty() {
-        return None;
+    let line = text.lines().find(|line| !line.trim().is_empty())?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mut title = String::new();
+    let mut truncated = false;
+    for (index, word) in words.iter().enumerate() {
+        if index == TITLE_MAX_WORDS {
+            truncated = true;
+            break;
+        }
+        let extra = word.chars().count() + usize::from(!title.is_empty());
+        if title.chars().count() + extra > TITLE_MAX_CHARS {
+            truncated = true;
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
     }
-    let mut title = words
-        .iter()
-        .take(TITLE_MAX_WORDS)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if words.len() > TITLE_MAX_WORDS {
+    if title.is_empty() {
+        // A single word longer than the budget keeps its prefix, marked as cut.
+        title = words
+            .first()
+            .copied()
+            .unwrap_or_default()
+            .chars()
+            .take(TITLE_MAX_CHARS - 1)
+            .collect();
+        truncated = true;
+    }
+    if truncated {
+        while title.chars().count() + 1 > TITLE_MAX_CHARS {
+            title.pop();
+        }
         title.push('…');
     }
-    if title.chars().count() > TITLE_MAX_CHARS {
-        let mut fitted = String::new();
-        for word in title.split_whitespace() {
-            let extra = word.chars().count() + usize::from(!fitted.is_empty());
-            if fitted.chars().count() + extra + 1 > TITLE_MAX_CHARS {
-                break;
-            }
-            if !fitted.is_empty() {
-                fitted.push(' ');
-            }
-            fitted.push_str(word);
-        }
-        if fitted.is_empty() {
-            fitted = title.chars().take(TITLE_MAX_CHARS - 1).collect::<String>();
-            fitted.push('…');
-        } else {
-            let fitted_len = fitted.chars().count();
-            if fitted_len < title.chars().count() && fitted_len < TITLE_MAX_CHARS {
-                fitted.push('…');
-            }
-        }
-        title = fitted;
-    }
-    Some(title)
+    (!title.is_empty()).then_some(title)
 }
 
 fn build_chat_messages(
@@ -1907,20 +1907,46 @@ mod tests {
     fn derive_title_is_a_short_message_topic_without_athlete_prefix() {
         assert_eq!(derive_title("   \n "), None);
         assert_eq!(
-            derive_title("Hello coach\nsecond line"),
-            Some("Hello coach second line".to_owned())
+            derive_title("\n  \nHello coach\nsecond line"),
+            Some("Hello coach".to_owned())
+        );
+        assert_eq!(
+            derive_title("Hello   coach\tand\nsecond line"),
+            Some("Hello coach and".to_owned())
         );
         assert_eq!(
             derive_title("completed TSS"),
             Some("completed TSS".to_owned())
         );
-        let title = derive_title("completed TSS for the whole block and more words here").unwrap();
-        assert_eq!(title, "completed TSS for the whole block…");
-        let long = derive_title(&"word ".repeat(80)).unwrap();
-        assert!(long.chars().count() <= 200);
+        let twelve =
+            derive_title("one two three four five six seven eight nine ten eleven twelve thirteen")
+                .unwrap();
+        assert_eq!(
+            twelve,
+            "one two three four five six seven eight nine ten eleven twelve…"
+        );
+        let long = derive_title(&format!("prefix {}", "word ".repeat(80))).unwrap();
+        assert!(long.chars().count() <= TITLE_MAX_CHARS);
+        assert_eq!(long.split_whitespace().count(), TITLE_MAX_WORDS);
         assert!(long.ends_with('…'));
-        assert!(long.split_whitespace().all(|word| !word.is_empty()));
+        let full_line =
+            derive_title("completed TSS for the whole block and more words here").unwrap();
+        assert_eq!(
+            full_line,
+            "completed TSS for the whole block and more words here"
+        );
         let long_word = derive_title(&format!("{} tail", "A".repeat(300))).unwrap();
-        assert!(long_word.chars().count() <= 200);
+        assert_eq!(long_word.chars().count(), TITLE_MAX_CHARS);
+        assert_eq!(long_word, format!("{}…", "A".repeat(TITLE_MAX_CHARS - 1)));
+        // Fit at a word boundary under the character limit.
+        let boundary = derive_title(&format!("{} tail", "a".repeat(75))).unwrap();
+        assert_eq!(boundary, format!("{} tail", "a".repeat(75)));
+        assert_eq!(boundary.chars().count(), TITLE_MAX_CHARS);
+        let cut = derive_title(&format!("{} tail", "a".repeat(76))).unwrap();
+        assert_eq!(cut, format!("{}…", "a".repeat(76)));
+        let words = derive_title(&"abcd ".repeat(30)).unwrap();
+        assert!(words.chars().count() <= TITLE_MAX_CHARS);
+        assert_eq!(words.split_whitespace().count(), 12);
+        assert!(words.ends_with('…'));
     }
 }

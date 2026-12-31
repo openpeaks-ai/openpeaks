@@ -69,6 +69,22 @@ pub fn validate(schedule: &Schedule) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Rejects a one-off whose wall-clock time is not after `now`, as well as
+/// schedules rejected by [`validate`].
+pub fn validate_at(schedule: &Schedule, now: DateTime<Utc>) -> Result<(), CoreError> {
+    validate(schedule)?;
+    if let Recurrence::Once { date } = schedule.recurrence {
+        let future = resolve_local(schedule.time_zone, date.and_time(schedule.time))
+            .is_some_and(|instant| instant > now);
+        if !future {
+            return Err(CoreError::Input(
+                "That time has already passed. Pick a future date and time.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The first occurrence strictly after `after`, in the schedule's time zone.
 /// A wall time skipped by a clock change moves to the first valid minute after
 /// the gap; a repeated wall time runs once; monthly days past the end of a
@@ -317,6 +333,67 @@ mod tests {
         );
         assert_eq!(next_after(&s, utc(2026, 5, 1, 8, 0)), None);
         assert_eq!(next_after(&s, utc(2026, 5, 2, 0, 0)), None);
+    }
+
+    #[test]
+    fn validate_at_rejects_past_one_offs_only() {
+        let now = utc(2026, 5, 1, 9, 0);
+        let past = schedule(
+            Recurrence::Once {
+                date: date(2026, 4, 30),
+            },
+            8,
+            0,
+            "UTC",
+        );
+        assert!(matches!(validate_at(&past, now), Err(CoreError::Input(_))));
+        let exactly_now = schedule(
+            Recurrence::Once {
+                date: date(2026, 5, 1),
+            },
+            9,
+            0,
+            "UTC",
+        );
+        assert!(matches!(
+            validate_at(&exactly_now, now),
+            Err(CoreError::Input(_))
+        ));
+        let future = schedule(
+            Recurrence::Once {
+                date: date(2026, 5, 1),
+            },
+            9,
+            1,
+            "UTC",
+        );
+        assert!(validate_at(&future, now).is_ok());
+        // The time zone is the schedule's, not UTC.
+        let late_local = schedule(
+            Recurrence::Once {
+                date: date(2026, 5, 1),
+            },
+            23,
+            0,
+            "America/Los_Angeles",
+        );
+        assert!(validate_at(&late_local, now).is_ok());
+        // Recurring schedules are unaffected by a past time of day.
+        assert!(validate_at(&schedule(Recurrence::Daily, 1, 0, "UTC"), now).is_ok());
+        assert!(
+            validate_at(
+                &schedule(
+                    Recurrence::Weekly {
+                        days: vec![Weekday::Mon]
+                    },
+                    1,
+                    0,
+                    "UTC"
+                ),
+                now
+            )
+            .is_ok()
+        );
     }
 
     #[test]

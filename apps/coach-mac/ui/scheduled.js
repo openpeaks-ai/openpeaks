@@ -33,6 +33,12 @@
     draft: null,
     saving: false,
     formError: "",
+    formErrorField: "",
+    saveBtn: null,
+    onceErrorEl: null,
+    onceDateInput: null,
+    timeInput: null,
+    tzInput: null,
     pendingOpenId: null,
     picker: null,
     pickerEl: null,
@@ -111,6 +117,8 @@
     return ` (${tz})`;
   }
 
+  const ONCE_PAST_MESSAGE = "That time has already passed. Pick a future date and time.";
+
   function todayIso() {
     const now = new Date();
     const y = now.getFullYear();
@@ -119,8 +127,124 @@
     return `${y}-${m}-${d}`;
   }
 
+  function formatClockHourMinute(hour, minute) {
+    if (window.OpenPeaksTime && typeof window.OpenPeaksTime.formatClock === "function") {
+      return window.OpenPeaksTime.formatClock(hour, minute);
+    }
+    const h = ((Number(hour) % 24) + 24) % 24;
+    const m = String(((Number(minute) % 60) + 60) % 60).padStart(2, "0");
+    const suffix = h < 12 ? "AM" : "PM";
+    const twelve = h % 12 === 0 ? 12 : h % 12;
+    const localized = new Date(2000, 0, 1, h, Number(m));
+    try {
+      return localized.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    } catch (error) {
+      return `${twelve}:${m} ${suffix}`;
+    }
+  }
+
+  function normalizeTime24(time) {
+    if (!time) return "—";
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(time));
+    if (!match) return String(time);
+    return `${String(match[1]).padStart(2, "0")}:${match[2]}`;
+  }
+
+  function formatClockTime(time) {
+    if (!time) return "—";
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(time));
+    if (!match) return String(time);
+    return formatClockHourMinute(Number(match[1]), Number(match[2]));
+  }
+
+  function zonedParts(date, timeZone) {
+    const base = {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    };
+    const options = timeZone ? Object.assign({ timeZone }, base) : base;
+    const parts = new Intl.DateTimeFormat("en-US", options).formatToParts(date);
+    const map = {};
+    for (const part of parts) map[part.type] = part.value;
+    return {
+      year: Number(map.year),
+      month: Number(map.month),
+      day: Number(map.day),
+      hour: Number(map.hour === "24" ? "00" : map.hour),
+      minute: Number(map.minute)
+    };
+  }
+
+  function zonedDateFromWallClock(dateIso, time, timeZone) {
+    const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateIso || ""));
+    const tm = /^(\d{2}):(\d{2})$/.exec(String(time || ""));
+    if (!dm || !tm) return null;
+    const wall = {
+      year: Number(dm[1]),
+      month: Number(dm[2]),
+      day: Number(dm[3]),
+      hour: Number(tm[1]),
+      minute: Number(tm[2])
+    };
+    const utcWall = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute);
+    const zone = (timeZone || "").trim();
+    if (!zone) return new Date(utcWall);
+    try {
+      // Two passes settle the zone offset, including across DST changes.
+      let ts = utcWall;
+      for (let i = 0; i < 2; i += 1) {
+        const p = zonedParts(new Date(ts), zone);
+        const zonedWall = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+        ts += utcWall - zonedWall;
+      }
+      return new Date(ts);
+    } catch (error) {
+      return new Date(utcWall);
+    }
+  }
+
+  function onceWallClockInPast(draft) {
+    if (!draft || draft.recurrenceType !== "once") return false;
+    const when = zonedDateFromWallClock(draft.onceDate, draft.time, draft.time_zone);
+    if (!when || Number.isNaN(when.getTime())) return false;
+    return when.getTime() <= Date.now();
+  }
+
+  function nextOnceDate(time, timeZone) {
+    const zone = (timeZone || "").trim();
+    let nowParts;
+    try {
+      nowParts = zonedParts(new Date(), zone || undefined);
+    } catch (error) {
+      const now = new Date();
+      nowParts = {
+        year: now.getFullYear(),
+        month: now.getMonth() + 1,
+        day: now.getDate(),
+        hour: now.getHours(),
+        minute: now.getMinutes()
+      };
+    }
+    const isoOf = (y, m, d) =>
+      `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const today = isoOf(nowParts.year, nowParts.month, nowParts.day);
+    const match = /^(\d{2}):(\d{2})$/.exec(String(time || ""));
+    if (!match) return today;
+    const nowMinutes = nowParts.hour * 60 + nowParts.minute;
+    const chosenMinutes = Number(match[1]) * 60 + Number(match[2]);
+    if (chosenMinutes > nowMinutes) return today;
+    const next = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day + 1));
+    return isoOf(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate());
+  }
+
   function defaultDraft() {
     const first = enabledModels()[0];
+    const timeZone = defaultTimeZone();
+    const time = "09:00";
     return {
       title: "",
       prompt: "",
@@ -128,11 +252,11 @@
       provider: first ? first.provider : "",
       model: first ? first.id : "",
       recurrenceType: "daily",
-      onceDate: todayIso(),
+      onceDate: nextOnceDate(time, timeZone),
       weeklyDays: new Set(["Mon"]),
       monthlyDay: "1",
-      time: "09:00",
-      time_zone: defaultTimeZone(),
+      time,
+      time_zone: timeZone,
       athletes: new Set(),
       enabled: true
     };
@@ -170,13 +294,13 @@
       const map = {};
       for (const part of parts) map[part.type] = part.value;
       const hour = map.hour === "24" ? "00" : map.hour;
-      if (!map.weekday || !map.month || !map.day || !hour || !map.minute) {
+      if (!map.weekday || !map.month || !map.day || hour === undefined || !map.minute) {
         return new Intl.DateTimeFormat("en-US", options).format(date);
       }
-      return `${map.weekday}, ${map.month} ${map.day} at ${hour}:${map.minute}`;
+      return `${map.weekday}, ${map.month} ${map.day} at ${formatClockHourMinute(Number(hour), Number(map.minute))}`;
     } catch (error) {
       try {
-        return new Intl.DateTimeFormat("en-US", base).format(date);
+        return new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric" }).format(date);
       } catch (fallbackError) {
         return String(value);
       }
@@ -243,6 +367,11 @@
     st.pickerSig = "";
     st.athleteHintEl = null;
     st.previewEl = null;
+    st.saveBtn = null;
+    st.onceErrorEl = null;
+    st.onceDateInput = null;
+    st.timeInput = null;
+    st.tzInput = null;
     st.modelSelect = null;
     st.modelHint = null;
     st.modelSettingsBtn = null;
@@ -444,6 +573,10 @@
     }
     const schedule = scheduleForDraft(st.draft);
     const timeZone = schedule.time_zone;
+    if (onceWallClockInPast(st.draft)) {
+      setPreviewText("Next run: —");
+      return;
+    }
     setPreviewText("Next run: …");
     invokeCore("schedule_preview", { schedule })
       .then((iso) => {
@@ -470,17 +603,10 @@
     ensureActionGroup();
   }
 
-  function formatTime(time) {
-    if (!time) return "—";
-    const match = /^(\d{1,2}):(\d{2})/.exec(String(time));
-    if (!match) return String(time);
-    return `${String(match[1]).padStart(2, "0")}:${match[2]}`;
-  }
-
   function describeSchedule(schedule) {
     if (!schedule || typeof schedule !== "object") return "No schedule";
     const recurrence = schedule.recurrence || {};
-    const time = formatTime(schedule.time);
+    const time = formatClockTime(schedule.time);
     const tz = schedule.time_zone ? ` (${schedule.time_zone})` : "";
     const type = recurrence.type;
     if (type === "once") {
@@ -568,6 +694,7 @@
   function openTaskForm(task) {
     st.formOpen = true;
     st.formError = "";
+    st.formErrorField = "";
     if (task) {
       st.editingId = task.id;
       const schedule = task.schedule || {};
@@ -581,14 +708,14 @@
         provider: task.provider || "",
         model: task.model || "",
         recurrenceType: recurrence.type || "daily",
-        onceDate: recurrence.date || todayIso(),
+        onceDate: recurrence.date || nextOnceDate(normalizeTime24(schedule.time) === "—" ? "09:00" : normalizeTime24(schedule.time), schedule.time_zone || defaultTimeZone()),
         weeklyDays: new Set(
           Array.isArray(recurrence.days)
             ? recurrence.days.map((day) => String(day || "").slice(0, 3)).filter((day) => WEEKDAYS.includes(day))
             : ["Mon"]
         ),
         monthlyDay: String(recurrence.day != null ? recurrence.day : 1),
-        time: formatTime(schedule.time) === "—" ? "09:00" : formatTime(schedule.time),
+        time: normalizeTime24(schedule.time) === "—" ? "09:00" : normalizeTime24(schedule.time),
         time_zone: schedule.time_zone || defaultTimeZone(),
         athletes: new Set(
           (Array.isArray(task.athlete_ids) ? task.athlete_ids : []).filter(
@@ -612,6 +739,7 @@
     st.formOpen = false;
     st.editingId = null;
     st.formError = "";
+    st.formErrorField = "";
     st.draft = null;
     st.savedModel = null;
     renderView();
@@ -652,32 +780,86 @@
   }
 
   function validateDraft(draft) {
-    if (!draft.title.trim()) return "Enter a task title.";
-    if (!draft.prompt.trim()) return "Enter the prompt for the assistant.";
-    if (!draft.time || !/^\d{2}:\d{2}$/.test(draft.time)) return "Choose a time.";
-    if (!draft.time_zone || !draft.time_zone.trim()) return "Choose a time zone.";
-    if (draft.recurrenceType === "once" && !draft.onceDate) return "Choose a date.";
+    if (!draft.title.trim()) return { field: "task-title", message: "Enter a task title." };
+    if (!draft.prompt.trim()) {
+      return { field: "task-prompt", message: "Enter the prompt for the assistant." };
+    }
+    if (!draft.time || !/^\d{2}:\d{2}$/.test(draft.time)) {
+      return { field: "task-time", message: "Choose a time." };
+    }
+    if (!draft.time_zone || !draft.time_zone.trim()) {
+      return { field: "task-time-zone", message: "Choose a time zone." };
+    }
+    if (draft.recurrenceType === "once" && !draft.onceDate) {
+      return { field: "task-once-date", message: "Choose a date." };
+    }
+    if (onceWallClockInPast(draft)) {
+      return { field: "task-once-date", message: ONCE_PAST_MESSAGE };
+    }
     if (draft.recurrenceType === "weekly" && draft.weeklyDays.size === 0) {
-      return "Choose at least one weekday.";
+      return { field: "task-weekdays", message: "Choose at least one weekday." };
     }
     if (draft.recurrenceType === "monthly") {
       const day = Number(draft.monthlyDay);
-      if (!Number.isInteger(day) || day < 1 || day > 31) return "Monthly day must be between 1 and 31.";
+      if (!Number.isInteger(day) || day < 1 || day > 31) {
+        return { field: "task-monthly-day", message: "Monthly day must be between 1 and 31." };
+      }
     }
-    return "";
+    return null;
+  }
+
+  function updateOncePastUi() {
+    const draft = st.draft;
+    if (!draft) return;
+    const past = onceWallClockInPast(draft);
+    if (st.onceErrorEl) {
+      if (past) {
+        st.onceErrorEl.textContent = ONCE_PAST_MESSAGE;
+        st.onceErrorEl.classList.remove("hidden");
+      } else if (st.onceErrorEl.textContent === ONCE_PAST_MESSAGE) {
+        st.onceErrorEl.textContent = "";
+        st.onceErrorEl.classList.add("hidden");
+      }
+    }
+    for (const control of [st.onceDateInput, st.timeInput]) {
+      if (!control) continue;
+      if (past) {
+        control.setAttribute("aria-invalid", "true");
+        control.setAttribute("aria-describedby", "task-once-date-error");
+      } else {
+        control.removeAttribute("aria-invalid");
+        if (control.getAttribute("aria-describedby") === "task-once-date-error") {
+          control.removeAttribute("aria-describedby");
+        }
+      }
+    }
+    if (st.saveBtn) st.saveBtn.disabled = Boolean(st.saving) || past;
+  }
+
+  function focusTaskField(fieldId) {
+    if (!fieldId) return;
+    let target = $(fieldId);
+    if (target && fieldId === "task-weekdays") {
+      const chip = target.querySelector(".chip");
+      if (chip) target = chip;
+    }
+    if (target && typeof target.focus === "function") target.focus();
   }
 
   async function saveForm() {
     if (st.saving || !st.draft) return;
-    const error = validateDraft(st.draft);
-    if (error) {
-      st.formError = error;
+    const invalid = validateDraft(st.draft);
+    if (invalid) {
+      st.formError = invalid.message;
+      st.formErrorField = invalid.field;
       renderView();
+      focusTaskField(invalid.field);
       return;
     }
     const signedIns = signedInProviders();
     if (!signedIns.length) {
       st.formError = "Sign in to a model provider in Settings before saving a task.";
+      st.formErrorField = "";
       renderView();
       return;
     }
@@ -686,6 +868,7 @@
     const providerSignedIn = provider ? signedIns.includes(provider) : false;
     if (provider && !providerSignedIn) {
       st.formError = "Sign in to a model provider in Settings before saving a task.";
+      st.formErrorField = "";
       renderView();
       return;
     }
@@ -699,7 +882,9 @@
       st.savedModel.model === model;
     if (!key || (!enabledKeys.has(key) && !savedSelection)) {
       st.formError = "Choose a model before saving.";
+      st.formErrorField = "task-provider";
       renderView();
+      focusTaskField("task-provider");
       return;
     }
     const input = {
@@ -718,6 +903,7 @@
     };
     st.saving = true;
     st.formError = "";
+    st.formErrorField = "";
     renderView();
     try {
       const saved = await invokeCore("task_save", { id: st.editingId, input });
@@ -742,6 +928,7 @@
       }
     } catch (err) {
       st.formError = formatError(err);
+      st.formErrorField = "";
     } finally {
       st.saving = false;
       renderView();
@@ -884,40 +1071,84 @@
       h("div", { class: "section-head" }, h("h2", { text: st.editingId ? "Edit scheduled task" : "New scheduled task" }))
     );
 
+    let errorEl = null;
+
+    function clearFieldError() {
+      st.formError = "";
+      st.formErrorField = "";
+      if (errorEl) errorEl.textContent = "";
+      for (const node of panel.querySelectorAll(".field-error")) {
+        node.textContent = "";
+        node.classList.add("hidden");
+      }
+      for (const node of panel.querySelectorAll("[aria-invalid]")) {
+        node.removeAttribute("aria-invalid");
+      }
+      for (const node of panel.querySelectorAll("[aria-describedby]")) {
+        const described = node.getAttribute("aria-describedby");
+        if (described && described.endsWith("-error")) node.removeAttribute("aria-describedby");
+      }
+      updateOncePastUi();
+    }
+
+    function fieldErrorNode(fieldId, errorId) {
+      if (!st.formError || st.formErrorField !== fieldId) return null;
+      return h("p", { class: "error field-error", id: errorId, role: "alert", text: st.formError });
+    }
+
+    const titleInvalid = Boolean(st.formError) && st.formErrorField === "task-title";
     const titleInput = h("input", {
       id: "task-title",
       type: "text",
+      class: "task-control",
       value: draft.title,
       placeholder: "Task title",
       "aria-label": "Task title",
-      maxlength: "200"
+      maxlength: "200",
+      "aria-invalid": titleInvalid ? "true" : null,
+      "aria-describedby": titleInvalid ? "task-title-error" : null
     });
     titleInput.addEventListener("input", () => {
       draft.title = titleInput.value;
-      st.formError = "";
+      clearFieldError();
     });
     panel.appendChild(
-      h("label", { class: "field", for: "task-title" }, h("span", { class: "field-label", text: "Title" }), titleInput)
+      h(
+        "label",
+        { class: "field", for: "task-title" },
+        h("span", { class: "field-label", text: "Title" }),
+        titleInput,
+        fieldErrorNode("task-title", "task-title-error")
+      )
     );
 
+    const promptInvalid = Boolean(st.formError) && st.formErrorField === "task-prompt";
     const promptInput = h("textarea", {
       id: "task-prompt",
       rows: "4",
       placeholder: "What should the assistant do on each run?",
-      "aria-label": "Task prompt"
+      "aria-label": "Task prompt",
+      "aria-invalid": promptInvalid ? "true" : null,
+      "aria-describedby": promptInvalid ? "task-prompt-error" : null
     });
     promptInput.value = draft.prompt;
     promptInput.addEventListener("input", () => {
       draft.prompt = promptInput.value;
-      st.formError = "";
+      clearFieldError();
     });
     panel.appendChild(
-      h("label", { class: "field", for: "task-prompt" }, h("span", { class: "field-label", text: "Prompt" }), promptInput)
+      h(
+        "label",
+        { class: "field", for: "task-prompt" },
+        h("span", { class: "field-label", text: "Prompt" }),
+        promptInput,
+        fieldErrorNode("task-prompt", "task-prompt-error")
+      )
     );
 
     const grid = h("div", { class: "form-grid" });
 
-    const projectSelect = h("select", { id: "task-project", "aria-label": "Project" });
+    const projectSelect = h("select", { id: "task-project", class: "task-control", "aria-label": "Project" });
     projectSelect.appendChild(h("option", { value: "", text: "No project" }));
     const projects = Array.isArray(st.projects) ? st.projects : [];
     for (const project of projects) {
@@ -934,14 +1165,21 @@
       h("label", { class: "field", for: "task-project" }, h("span", { class: "field-label", text: "Project" }), projectSelect)
     );
 
-    const modelSelect = h("select", { id: "task-provider", "aria-label": "Model" });
+    const modelInvalid = Boolean(st.formError) && st.formErrorField === "task-provider";
+    const modelSelect = h("select", {
+      id: "task-provider",
+      class: "task-control",
+      "aria-label": "Model",
+      "aria-invalid": modelInvalid ? "true" : null,
+      "aria-describedby": modelInvalid ? "task-provider-error" : null
+    });
     modelSelect.addEventListener("change", () => {
       const value = modelSelect.value;
       const slash = value.indexOf("/");
       if (slash <= 0) return;
       draft.provider = value.slice(0, slash);
       draft.model = value.slice(slash + 1);
-      st.formError = "";
+      clearFieldError();
       syncModelControl();
     });
     const modelHintEl = h("span", { class: "hint hidden" });
@@ -953,7 +1191,8 @@
         { class: "field", for: "task-provider" },
         h("span", { class: "field-label", text: "Model" }),
         modelSelect,
-        modelHintEl
+        modelHintEl,
+        fieldErrorNode("task-provider", "task-provider-error")
       )
     );
     panel.appendChild(grid);
@@ -999,7 +1238,7 @@
     const scheduleField = h("div", { class: "field" });
     scheduleField.appendChild(h("span", { class: "field-label", text: "Schedule" }));
 
-    const typeSelect = h("select", { id: "task-recurrence", "aria-label": "Recurrence" });
+    const typeSelect = h("select", { id: "task-recurrence", class: "task-control" });
     const types = [
       ["daily", "Daily"],
       ["weekdays", "Weekdays (Mon–Fri)"],
@@ -1018,22 +1257,50 @@
       typeSelect
     );
 
+    const onceErrorText =
+      st.formError && st.formErrorField === "task-once-date"
+        ? st.formError
+        : onceWallClockInPast(draft)
+          ? ONCE_PAST_MESSAGE
+          : "";
+    const onceDateInput = h("input", {
+      id: "task-once-date",
+      type: "date",
+      class: "task-control",
+      value: draft.onceDate,
+      "aria-invalid": onceErrorText ? "true" : null,
+      "aria-describedby": onceErrorText ? "task-once-date-error" : null
+    });
+    onceDateInput.addEventListener("input", () => {
+      draft.onceDate = onceDateInput.value;
+      clearFieldError();
+      queuePreview();
+    });
+    const onceErrorEl = h("p", {
+      class: `error field-error${onceErrorText ? "" : " hidden"}`,
+      id: "task-once-date-error",
+      role: "alert",
+      text: onceErrorText
+    });
+    st.onceErrorEl = onceErrorEl;
+    st.onceDateInput = onceDateInput;
     const onceField = h(
       "label",
       { class: "field schedule-extra", for: "task-once-date" },
       h("span", { class: "field-label", text: "Date" }),
-      (() => {
-        const input = h("input", { id: "task-once-date", type: "date", value: draft.onceDate });
-        input.addEventListener("input", () => {
-          draft.onceDate = input.value;
-          queuePreview();
-        });
-        return input;
-      })()
+      onceDateInput,
+      onceErrorEl
     );
-    const weeklyField = h("div", { class: "field schedule-extra" });
+    const weeklyField = h("div", { class: "field schedule-extra weekday-field" });
     weeklyField.appendChild(h("span", { class: "field-label", text: "Days" }));
-    const dayRow = h("div", { class: "chip-row weekday-row", role: "group", "aria-label": "Days of week" });
+    const weeklyInvalid = Boolean(st.formError) && st.formErrorField === "task-weekdays";
+    const dayRow = h("div", {
+      id: "task-weekdays",
+      class: "chip-row weekday-row",
+      role: "group",
+      "aria-label": "Days of week",
+      "aria-describedby": weeklyInvalid ? "task-weekdays-error" : null
+    });
     for (const day of WEEKDAYS) {
       const active = draft.weeklyDays.has(day);
       const chip = h("button", {
@@ -1049,31 +1316,37 @@
         else draft.weeklyDays.delete(day);
         chip.classList.toggle("active", activeNow);
         chip.setAttribute("aria-pressed", activeNow ? "true" : "false");
-        st.formError = "";
+        clearFieldError();
         queuePreview();
       });
       dayRow.appendChild(chip);
     }
     weeklyField.appendChild(dayRow);
+    const weekdaysError = fieldErrorNode("task-weekdays", "task-weekdays-error");
+    if (weekdaysError) weeklyField.appendChild(weekdaysError);
 
+    const monthlyInvalid = Boolean(st.formError) && st.formErrorField === "task-monthly-day";
+    const monthlyDayInput = h("input", {
+      id: "task-monthly-day",
+      type: "number",
+      class: "task-control",
+      min: "1",
+      max: "31",
+      value: draft.monthlyDay,
+      "aria-invalid": monthlyInvalid ? "true" : null,
+      "aria-describedby": monthlyInvalid ? "task-monthly-day-error" : null
+    });
+    monthlyDayInput.addEventListener("input", () => {
+      draft.monthlyDay = monthlyDayInput.value;
+      clearFieldError();
+      queuePreview();
+    });
     const monthlyField = h(
       "label",
       { class: "field schedule-extra", for: "task-monthly-day" },
       h("span", { class: "field-label", text: "Day of month" }),
-      (() => {
-        const input = h("input", {
-          id: "task-monthly-day",
-          type: "number",
-          min: "1",
-          max: "31",
-          value: draft.monthlyDay
-        });
-        input.addEventListener("input", () => {
-          draft.monthlyDay = input.value;
-          queuePreview();
-        });
-        return input;
-      })()
+      monthlyDayInput,
+      fieldErrorNode("task-monthly-day", "task-monthly-day-error")
     );
 
     const scheduleGrid = h("div", { class: "form-grid schedule-grid" });
@@ -1082,26 +1355,46 @@
     scheduleGrid.appendChild(weeklyField);
     scheduleGrid.appendChild(monthlyField);
 
+    const timeInvalid = Boolean(st.formError) && st.formErrorField === "task-time";
     const timeField = h("label", { class: "field", for: "task-time" });
     timeField.appendChild(h("span", { class: "field-label", text: "Time" }));
-    const timeInput = h("input", { id: "task-time", type: "time", value: draft.time });
+    const timeInput = h("input", {
+      id: "task-time",
+      type: "time",
+      class: "task-control",
+      value: draft.time,
+      "aria-invalid": timeInvalid || onceErrorText ? "true" : null,
+      "aria-describedby": timeInvalid
+        ? "task-time-error"
+        : onceErrorText
+          ? "task-once-date-error"
+          : null
+    });
     timeInput.addEventListener("input", () => {
       draft.time = timeInput.value;
+      clearFieldError();
       queuePreview();
     });
+    st.timeInput = timeInput;
     timeField.appendChild(timeInput);
+    const timeError = fieldErrorNode("task-time", "task-time-error");
+    if (timeError) timeField.appendChild(timeError);
     scheduleGrid.appendChild(timeField);
 
+    const tzInvalid = Boolean(st.formError) && st.formErrorField === "task-time-zone";
     const tzField = h("label", { class: "field", for: "task-time-zone" });
     tzField.appendChild(h("span", { class: "field-label", text: "Time zone" }));
     const tzInput = h("input", {
       id: "task-time-zone",
       type: "text",
+      class: "task-control",
       value: draft.time_zone,
       placeholder: "Start typing Area/City",
       list: "task-time-zone-options",
       autocomplete: "off",
-      spellcheck: "false"
+      spellcheck: "false",
+      "aria-invalid": tzInvalid ? "true" : null,
+      "aria-describedby": tzInvalid ? "task-time-zone-error" : null
     });
     const tzList = h("datalist", { id: "task-time-zone-options" });
     for (const zone of timeZoneChoices(draft.time_zone)) {
@@ -1109,11 +1402,14 @@
     }
     tzInput.addEventListener("input", () => {
       draft.time_zone = tzInput.value;
-      st.formError = "";
+      clearFieldError();
       queuePreview();
     });
+    st.tzInput = tzInput;
     tzField.appendChild(tzInput);
     tzField.appendChild(tzList);
+    const tzError = fieldErrorNode("task-time-zone", "task-time-zone-error");
+    if (tzError) tzField.appendChild(tzError);
     scheduleGrid.appendChild(tzField);
 
     scheduleField.appendChild(scheduleGrid);
@@ -1141,9 +1437,16 @@
       monthlyField.classList.toggle("hidden", type !== "monthly");
     };
     typeSelect.addEventListener("change", () => {
+      const previous = draft.recurrenceType;
       draft.recurrenceType = typeSelect.value;
+      if (draft.recurrenceType === "once" && previous !== "once") {
+        if (!st.editingId || !draft.onceDate || onceWallClockInPast(draft)) {
+          draft.onceDate = nextOnceDate(draft.time, draft.time_zone);
+          if (st.onceDateInput) st.onceDateInput.value = draft.onceDate;
+        }
+      }
       updateVisibility();
-      st.formError = "";
+      clearFieldError();
       queuePreview();
     });
     updateVisibility();
@@ -1158,14 +1461,19 @@
     enabledLabel.appendChild(h("span", { text: "Enabled" }));
     panel.appendChild(enabledLabel);
 
-    panel.appendChild(h("p", { class: "error form-error", role: "alert", text: st.formError || "" }));
+    errorEl = h("p", {
+      class: "error form-error",
+      role: "alert",
+      text: st.formError && !st.formErrorField ? st.formError : ""
+    });
+    panel.appendChild(errorEl);
 
     const actions = h("div", { class: "row compact" });
     const saveBtn = h("button", {
       class: "btn primary",
       type: "button",
       text: st.saving ? "Saving…" : "Save task",
-      disabled: st.saving
+      disabled: st.saving || onceWallClockInPast(draft)
     });
     saveBtn.addEventListener("click", () => void saveForm());
     const cancelBtn = h("button", { class: "btn", type: "button", text: "Cancel", disabled: st.saving });
@@ -1173,6 +1481,8 @@
     actions.appendChild(saveBtn);
     actions.appendChild(cancelBtn);
     panel.appendChild(actions);
+    st.saveBtn = saveBtn;
+    updateOncePastUi();
 
     return panel;
   }
@@ -1286,6 +1596,22 @@
       );
     }
 
+    const metaParts = [];
+    if (task.project_id) {
+      const projects = Array.isArray(st.projects) ? st.projects : [];
+      const project = projects.find((item) => item && item.id === task.project_id);
+      if (project && project.name) metaParts.push(project.name);
+    }
+    const athleteIds = Array.isArray(task.athlete_ids) ? task.athlete_ids : [];
+    if (athleteIds.length) {
+      const names = taskAthleteOptions(athleteIds).map((athlete) => athlete.display_name);
+      if (names.length) metaParts.push(names.join(", "));
+    }
+    if (task.provider && task.model) metaParts.push(modelLabel(task.provider, task.model));
+    if (metaParts.length) {
+      card.appendChild(h("p", { class: "muted task-card-meta", text: metaParts.join(" · ") }));
+    }
+
     const controls = h("div", { class: "row task-controls" });
     const toggleLabel = h("label", { class: "field-check task-toggle" });
     const toggle = h("input", { type: "checkbox", "aria-label": `Enable ${task.title || "task"}` });
@@ -1319,7 +1645,7 @@
     ensureActionGroup();
     const root = $("scheduled-view");
     if (!root) return;
-    root.replaceChildren();
+    const frag = document.createDocumentFragment();
 
     if (st.status || st.error || st.projectsError) {
       const notes = h("div", { class: "view-notes" });
@@ -1330,23 +1656,25 @@
           h("p", { class: "error", text: `Projects could not be loaded: ${st.projectsError}` })
         );
       }
-      root.appendChild(notes);
+      frag.appendChild(notes);
     }
 
-    if (st.formOpen) root.appendChild(buildFormPanel());
+    if (st.formOpen) frag.appendChild(buildFormPanel());
 
     if (st.loading && !st.items) {
-      root.appendChild(
+      frag.appendChild(
         h("section", { class: "panel" }, h("p", { class: "muted empty-state", text: "Loading scheduled tasks…" }))
       );
+      root.replaceChildren(frag);
       return;
     }
     if (st.error && (!st.items || st.items.length === 0)) {
       const retry = h("button", { class: "btn small", type: "button", text: "Try again" });
       retry.addEventListener("click", () => void refresh());
-      root.appendChild(
+      frag.appendChild(
         h("section", { class: "panel" }, h("p", { class: "error", text: st.error }), retry)
       );
+      root.replaceChildren(frag);
       return;
     }
 
@@ -1365,7 +1693,8 @@
       }
       listPanel.appendChild(list);
     }
-    root.appendChild(listPanel);
+    frag.appendChild(listPanel);
+    root.replaceChildren(frag);
   }
 
   function render() {

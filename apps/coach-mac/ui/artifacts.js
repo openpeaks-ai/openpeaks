@@ -59,16 +59,22 @@
     ".chart-bar{fill:var(--series-color)}.chart-bar-planned{fill:none;stroke:var(--series-color);stroke-width:1.5}",
     ".chart-zero{stroke:var(--series-color);stroke-width:2}",
     ".chart-missing-mark{fill:var(--muted);font-family:inherit;font-size:12px}",
+    ".chart-missing-dot{fill:none;stroke:var(--muted);stroke-width:1.2;stroke-dasharray:2 1.5}",
+    ".chart-partial-overlay{pointer-events:none}",
+    ".chart-partial-stripe{stroke:var(--text);stroke-width:2;stroke-opacity:0.45}",
     ".chart-hover-line{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}",
     ".chart-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--muted)}",
     ".chart-legend-item{display:inline-flex;align-items:center;gap:6px;min-width:0}",
     ".chart-swatch{width:10px;height:10px;border-radius:3px;background:var(--series-color);flex:none}",
     ".chart-swatch-planned{background:transparent;border:2px solid var(--series-color)}",
     ".chart-swatch-meaning{background:var(--muted)}.chart-swatch-meaning.chart-swatch-planned{background:transparent;border:2px solid var(--muted)}",
+    ".chart-swatch-missing{background:transparent;border:1.5px dashed var(--muted);border-radius:50%}",
     ".chart-swatch.chart-swatch-line{width:20px;height:8px;border-radius:0;background:transparent;flex:none;overflow:visible}.chart-swatch-line .chart-line{stroke:var(--series-color);stroke-width:2}",
     ".chart-notes{display:flex;flex-direction:column;gap:3px}",
     ".chart-note{font-size:11.5px;color:var(--muted);line-height:1.4}",
     ".chart-note::before{content:'\\2022 '}",
+    ".chart-note[hidden],.chart-notes-toggle{display:none}",
+    ".chart-toggle{appearance:none;font:inherit;font-size:11.5px;font-weight:550;color:var(--muted);background:transparent;border:1px solid var(--border);border-radius:var(--radius-sm);padding:3px 8px;cursor:pointer}",
     ".chart-data{overflow-x:auto;max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);max-width:100%}",
     ".chart-data{max-height:none;max-width:100%;overflow-x:auto;overflow-y:visible}",
     ".chart-data[hidden]{display:none}",
@@ -88,6 +94,7 @@
     ".chart-stat{background:var(--panel-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:10px 12px;min-width:0}",
     ".chart-stat-label{font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}",
     ".chart-stat-value{font-size:22px;font-weight:650;margin-top:2px;font-variant-numeric:tabular-nums}",
+    ".chart-stat-partial{text-decoration:underline dotted;text-underline-offset:4px}",
     ".artifact{margin:0;padding:0;background:transparent;border:0;border-radius:0;color:var(--text);display:flex;flex-direction:column;gap:10px;min-width:0}",
     ".artifact-body{min-width:0}",
     ".artifact-body .chart{margin:0;background:var(--panel-2)}",
@@ -388,6 +395,8 @@
       }
       var tables = clone.querySelectorAll(".chart-data[hidden], .chart-data-block[hidden]");
       for (var i = 0; i < tables.length; i++) tables[i].removeAttribute("hidden");
+      var noteRows = clone.querySelectorAll(".chart-note[hidden]");
+      for (var n = 0; n < noteRows.length; n++) noteRows[n].removeAttribute("hidden");
       // Buttons do nothing in the file; say where the remaining rows are.
       var more = clone.querySelectorAll(".chart-data-more");
       for (var m = 0; m < more.length; m++) {

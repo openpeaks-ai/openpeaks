@@ -18,6 +18,7 @@
   --ok: #157f52;
   --ok-bg: #e9f7f0;
   --danger: #b42318;
+  --danger-solid: #b42318;
   --danger-bg: #fdecea;
   --warn: #935800;
   --warn-bg: #fff4e0;
@@ -29,6 +30,7 @@
   --sidebar-width: 208px;
   --sidebar-width-collapsed: 80px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  accent-color: var(--jade);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -47,6 +49,7 @@
     --ok: #6fd6a6;
     --ok-bg: #173428;
     --danger: #ff8a80;
+    --danger-solid: #c0392b;
     --danger-bg: #3a1f1d;
     --warn: #ffc66d;
     --warn-bg: #3a2c14;
@@ -683,6 +686,11 @@ textarea {
   width: 100%;
 }
 
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
@@ -1034,6 +1042,20 @@ label.model-option {
   color: var(--muted);
   font-size: 12px;
   word-break: break-word;
+}
+
+.account-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.model-models-helper {
+  margin: 0;
+  font-size: 12px;
 }
 
 /* ---------- Draft editor ---------- */
@@ -1953,15 +1975,6 @@ textarea.issue {
   align-self: flex-start;
 }
 
-#builder-tab .field-label,
-.calendar-controls .field-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  text-transform: none;
-  letter-spacing: 0;
-}
-
 #builder-tab input,
 #builder-tab select,
 .calendar-controls select {
@@ -2001,19 +2014,13 @@ textarea.issue {
 
 #builder-tab #prompt-input {
   min-height: 132px;
-  width: calc(100% + 16px);
-  margin: 0 -8px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
+  padding: 8px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
   font-size: 17px;
   line-height: 1.55;
   resize: none;
-}
-
-#builder-tab #prompt-input:focus-visible {
-  outline-offset: -2px;
 }
 
 #draft-heading:focus,
@@ -2043,11 +2050,10 @@ textarea.issue {
   margin-left: auto;
 }
 
-#build-provider {
-  border-color: transparent;
-  background-color: transparent;
-  padding-left: 0;
-  color: var(--muted);
+#builder-tab #build-provider {
+  border-color: var(--input-border);
+  background-color: var(--input-bg);
+  color: var(--text);
 }
 
 #dictation-status {
@@ -2393,7 +2399,7 @@ textarea.issue {
 
 .calendar-range:empty,
 #calendar-status:empty,
-#calendar-upcoming:empty {
+#calendar-summary:empty {
   display: none;
 }
 
@@ -2824,6 +2830,26 @@ textarea.issue {
 
 .day-session-side-label {
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.day-session-side.missed {
+  color: var(--warn);
+}
+
+.day-session-missed-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 #day-context .day-session-title {
@@ -3137,6 +3163,9 @@ textarea.issue {
   width: 100%;
   font-size: 12px;
   padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sidebar-conv-spinner {
@@ -3272,6 +3301,9 @@ textarea.issue {
   background: transparent;
   border-color: transparent;
   padding: 4px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-title-input:hover:not(:disabled) {
@@ -3389,6 +3421,14 @@ textarea.issue {
 
 .chat-empty p {
   margin: 4px 0;
+}
+
+.chat-empty .chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .chat-msg {
@@ -4033,6 +4073,11 @@ textarea.issue {
   outline-offset: 1px;
 }
 
+.chat-empty .chat-starters .chip {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .composer-provider {
   flex: 0 1 200px;
   min-width: 170px;
@@ -4427,6 +4472,21 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
   min-width: 0;
 }
 
+.artifact-compose-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.artifact-compose-item-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .artifact-compose-item-title {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -4437,6 +4497,19 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
   flex: none;
   font-size: 11px;
   white-space: nowrap;
+}
+
+.artifact-compose-item.unavailable {
+  cursor: default;
+}
+
+.artifact-compose-item.unavailable .artifact-compose-item-title {
+  color: var(--muted);
+}
+
+.artifact-compose-item-reason {
+  font-size: 11px;
+  color: var(--muted);
 }
 
 .artifact-compose-note {
@@ -4541,7 +4614,89 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
 }
 
 .artifact-row-actions {
+  position: relative;
   flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.artifact-row-title-btn {
+  appearance: none;
+  font: inherit;
+  font-weight: 650;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.artifact-row-title-btn:hover {
+  text-decoration: underline;
+}
+
+.artifact-row-menu-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  color: var(--muted);
+}
+
+.artifact-row-menu-btn:hover,
+.artifact-row-menu-btn:focus-visible {
+  color: var(--text);
+}
+
+.artifact-row-menu-glyph {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.artifact-row-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 132px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+}
+
+.artifact-row-menu-item {
+  appearance: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+}
+
+.artifact-row-menu-item:hover,
+.artifact-row-menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.artifact-row-menu-item.danger {
+  color: var(--danger);
+}
+
+#artifacts-status:empty,
+#artifacts-error:empty {
+  display: none;
 }
 
 .project-detail-panel .project-instructions {

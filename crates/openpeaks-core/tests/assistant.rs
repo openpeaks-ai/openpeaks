@@ -969,10 +969,10 @@ async fn text_only_turn_saves_messages_and_emits_deltas() {
         .store
         .get_conversation(&result.conversation_id)
         .unwrap();
-    assert_eq!(conversation.title, "Hello coach second line");
+    assert_eq!(conversation.title, "Hello coach");
     assert!(events.iter().any(|event| matches!(
         event,
-        AssistantEvent::Conversation { conversation } if conversation.title == "Hello coach second line"
+        AssistantEvent::Conversation { conversation } if conversation.title == "Hello coach"
     )));
 }
 
@@ -1185,7 +1185,7 @@ async fn critical_power_chart_is_built_from_data_visuals() {
             "disciplines": ["bike"],
             "steps": [
                 {"type": "filter", "column": "channel", "op": "eq", "value": "power"},
-                {"type": "fit", "kind": "critical_power", "x": "interval_s", "y": "value", "output": "fit_w"}
+                {"type": "fit", "kind": "critical_power", "x": "interval_s", "y": "value", "output": "fit_w", "label": "Fitted power", "unit": "W"}
             ]
         },
         "encoding": {
@@ -1277,7 +1277,7 @@ async fn critical_power_chart_is_built_from_data_visuals() {
     assert!(header.starts_with("Day,"), "{header}");
     assert!(header.contains("Interval (s)"), "{header}");
     assert!(header.contains(",Value,"), "{header}");
-    assert!(header.contains("fit_w"), "{header}");
+    assert!(header.contains("Fitted power (W)"), "{header}");
     assert_eq!(csv.lines().count(), 6);
 }
 
