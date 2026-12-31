@@ -2,9 +2,14 @@
 
 const PROVIDERS = ["anthropic", "openai-codex"];
 const PROVIDER_INFO = {
-  anthropic: { label: "Claude Opus 5.5", signInLabel: "Claude", rowId: "anthropic" },
-  "openai-codex": { label: "GPT-6.2 Sol", signInLabel: "ChatGPT", rowId: "codex" }
+  anthropic: { signInLabel: "Claude", rowId: "anthropic" },
+  "openai-codex": { signInLabel: "ChatGPT", rowId: "codex" }
 };
+
+// Mirrors UPLOAD_WATERMARK in crates/openpeaks-core/src/trainingpeaks/mod.rs,
+// which adds it to every upload.
+const UPLOAD_WATERMARK = "Suggested by OpenPeaks";
+const UPLOAD_WATERMARK_NOTICE = `The athlete's notes will end with “${UPLOAD_WATERMARK}”.`;
 
 const SPORT_OPTIONS = [
   [null, "Unspecified"],
@@ -76,10 +81,19 @@ const state = {
     loaded: false,
     checkFailed: false,
     statuses: [],
+    options: [],
+    optionsSeq: 0,
     pending: null,
     cancelling: false,
-    selected: "anthropic",
-    error: null
+    selected: null,
+    error: null,
+    refreshing: {},
+    refreshErrors: {},
+    saving: {},
+    toggleErrors: {},
+    autoRefreshed: {},
+    reloadPending: false,
+    reloadRunning: false
   },
   athlete: {
     id: null,
@@ -183,7 +197,10 @@ const state = {
     savedPath: "",
     opener: null,
     docked: false,
-    width: null
+    width: null,
+    epoch: 0,
+    refreshPending: false,
+    switchPending: false
   },
   search: {
     query: "",
@@ -206,6 +223,7 @@ const state = {
     installing: false,
     manualUpToDate: false,
     localError: "",
+    dismissedVersion: null,
     hint: "",
     hintTimer: null,
     confirm: null
@@ -740,6 +758,7 @@ function uiShortJson(value) {
 
 function uiKindLabel(kind) {
   if (!kind) return "—";
+  if (kind === "athlete_dashboard") return "Dashboard";
   return humanize(kind).replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
@@ -2056,6 +2075,43 @@ function isSignedIn(provider) {
   );
 }
 
+function modelKey(provider, id) {
+  return `${provider}/${id}`;
+}
+
+function enabledModels() {
+  if (!state.models.loaded || state.models.checkFailed) return [];
+  return state.models.options.filter(
+    (option) => option && option.enabled && isSignedIn(option.provider)
+  );
+}
+
+function modelLabel(provider, id) {
+  const option = state.models.options.find(
+    (item) => item && item.provider === provider && item.id === id
+  );
+  return option && option.label ? option.label : id;
+}
+
+function modelOptionNodes(models) {
+  const nodes = [];
+  for (const provider of PROVIDERS) {
+    const group = models.filter((model) => model && model.provider === provider);
+    if (!group.length) continue;
+    const optgroup = h("optgroup", { label: PROVIDER_INFO[provider].signInLabel });
+    for (const model of group) {
+      optgroup.appendChild(
+        h("option", {
+          value: modelKey(provider, model.id),
+          text: model.label ? model.label : model.id
+        })
+      );
+    }
+    nodes.push(optgroup);
+  }
+  return nodes;
+}
+
 function athleteById(id) {
   return state.tp.athletes.find((athlete) => athlete && athlete.id === id) || null;
 }
@@ -2565,6 +2621,106 @@ function formatOrganization(organization, provider) {
   return text;
 }
 
+let pendingModelFocusId = null;
+
+function renderProviderModels(provider, info) {
+  const options = state.models.options.filter(
+    (option) => option && option.provider === provider
+  );
+  const labelCounts = new Map();
+  for (const option of options) {
+    const label = option.label ? String(option.label) : String(option.id);
+    labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+  }
+  const refreshing = Boolean(state.models.refreshing[provider]);
+  const block = h("div", { class: "account-models" });
+  const refreshBtn = h("button", {
+    type: "button",
+    class: "btn small",
+    id: `model-${info.rowId}-refresh`,
+    "aria-label": `Refresh ${info.signInLabel} models`,
+    text: "Refresh models"
+  });
+  refreshBtn.disabled = refreshing;
+  refreshBtn.addEventListener("click", () => {
+    void refreshProviderModels(provider);
+  });
+  block.appendChild(
+    h(
+      "div",
+      { class: "model-block-head" },
+      h("span", { class: "field-label", text: "Models" }),
+      refreshBtn
+    )
+  );
+  block.appendChild(
+    h("p", {
+      class: "muted model-refresh-status",
+      id: `model-${info.rowId}-refresh-status`,
+      role: "status",
+      text: refreshing ? "Checking for models…" : ""
+    })
+  );
+  block.appendChild(
+    h("p", {
+      class: "error model-block-error",
+      id: `model-${info.rowId}-refresh-error`,
+      role: "alert",
+      text: state.models.refreshErrors[provider] || ""
+    })
+  );
+  const group = h("fieldset", { class: "model-group" });
+  group.appendChild(h("legend", { class: "sr-only", text: `${info.signInLabel} models` }));
+  const list = h("div", { class: "model-options" });
+  for (const option of options) {
+    const key = modelKey(provider, option.id);
+    const saving = Object.prototype.hasOwnProperty.call(state.models.saving, key);
+    const checkboxId = `model-${info.rowId}-option-${option.id}`;
+    const checkbox = h("input", {
+      id: checkboxId,
+      type: "checkbox",
+      checked: saving ? Boolean(state.models.saving[key]) : Boolean(option.enabled),
+      disabled: saving
+    });
+    checkbox.addEventListener("change", () => {
+      void onModelToggle(provider, option.id, checkbox.checked);
+    });
+    const label = option.label ? String(option.label) : String(option.id);
+    const metaBits = [];
+    if (labelCounts.get(label) > 1) metaBits.push(option.id);
+    if (option.listed === false) {
+      metaBits.push(`No longer listed by ${info.signInLabel}`);
+    }
+    const textWrap = h("span", { class: "model-option-text" });
+    textWrap.appendChild(h("span", { text: label }));
+    if (metaBits.length) {
+      textWrap.appendChild(
+        h("span", { class: "model-option-meta", text: metaBits.join(" · ") })
+      );
+    }
+    list.appendChild(h("label", { class: "field-check model-option", for: checkboxId }, checkbox, textWrap));
+  }
+  group.appendChild(list);
+  block.appendChild(group);
+  const anyEnabled = options.some((option) => option && option.enabled);
+  block.appendChild(
+    h("p", {
+      class: "hint",
+      id: `model-${info.rowId}-models-hint`,
+      text: anyEnabled ? "" : `Turn on at least one model to use ${info.signInLabel}.`
+    })
+  );
+  block.appendChild(
+    h("p", {
+      class: "error model-block-error",
+      id: `model-${info.rowId}-models-error`,
+      role: "alert",
+      text: state.models.toggleErrors[provider] || ""
+    })
+  );
+  return block;
+}
+
 function renderModel() {
   const pending = state.models.pending;
   const cancelBtn = document.getElementById("model-cancel-sign-in");
@@ -2603,7 +2759,14 @@ function renderModel() {
 
   const accounts = document.getElementById("model-accounts");
   const active = document.activeElement;
-  const restoreFocusId = active && active.id && accounts.contains(active) ? active.id : null;
+  let restoreFocusId = null;
+  if (active && active.id && accounts.contains(active)) {
+    restoreFocusId = active.id;
+  } else if ((!active || active === document.body) && pendingModelFocusId) {
+    restoreFocusId = pendingModelFocusId;
+  } else {
+    pendingModelFocusId = null;
+  }
   const rows = [];
   for (const provider of PROVIDERS) {
     const info = PROVIDER_INFO[provider];
@@ -2656,55 +2819,199 @@ function renderModel() {
       });
       row.appendChild(signOutBtn);
     }
-    rows.push(row);
+    const entry = h("div", { class: "account-entry" });
+    entry.appendChild(row);
+    if (signedIn && loaded && !checkFailed) {
+      entry.appendChild(renderProviderModels(provider, info));
+    }
+    rows.push(entry);
   }
   accounts.replaceChildren(...rows);
   if (restoreFocusId) {
     const focused = document.getElementById(restoreFocusId);
-    if (focused) focused.focus();
+    if (focused && !focused.disabled) {
+      focused.focus();
+      pendingModelFocusId = null;
+    } else if (focused) {
+      pendingModelFocusId = restoreFocusId;
+    } else {
+      pendingModelFocusId = null;
+    }
   }
 
   const providerSelect = document.getElementById("build-provider");
   if (providerSelect) {
-    for (const provider of PROVIDERS) {
-      const info = PROVIDER_INFO[provider];
-      const option = providerSelect.querySelector(`option[value="${provider}"]`);
-      if (!option) continue;
-      const signedIn = !checkFailed && isSignedIn(provider);
-      option.disabled = !signedIn;
-      option.textContent = info.label;
+    const enabled = enabledModels();
+    let chosen = state.models.selected;
+    if (!chosen && enabled.length > 0) {
+      chosen = { provider: enabled[0].provider, id: enabled[0].id };
     }
-    providerSelect.value = state.models.selected;
+    const valid =
+      chosen &&
+      enabled.some((model) => model.provider === chosen.provider && model.id === chosen.id);
+    if (valid) {
+      providerSelect.replaceChildren(...modelOptionNodes(enabled));
+      providerSelect.value = modelKey(chosen.provider, chosen.id);
+    } else {
+      const placeholder = h("option", {
+        value: "",
+        text: "Choose a model",
+        disabled: true,
+        selected: true
+      });
+      providerSelect.replaceChildren(placeholder, ...modelOptionNodes(enabled));
+      providerSelect.value = "";
+    }
     providerSelect.disabled =
       Boolean(pending) ||
       state.models.cancelling ||
-      !loaded ||
+      !state.models.loaded ||
       checkFailed ||
+      enabled.length === 0 ||
       !PROVIDERS.some((provider) => isSignedIn(provider));
   }
   setText("model-error", state.models.error || "");
   renderPromptState();
 }
 
+function hasPendingModelSaves() {
+  return Object.keys(state.models.saving).length > 0;
+}
+
+function modelViewsChanged() {
+  renderModel();
+  updateUploadState();
+  notifyChatStatus();
+  if (window.OpenPeaksScheduled && typeof window.OpenPeaksScheduled.onStatusChanged === "function") {
+    window.OpenPeaksScheduled.onStatusChanged();
+  }
+}
+
+function maybeAutoRefreshModelsOnSettings() {
+  if (state.activeTab !== "settings") return;
+  if (!state.models.loaded || state.models.checkFailed) return;
+  for (const provider of PROVIDERS) {
+    if (!isSignedIn(provider)) continue;
+    if (state.models.autoRefreshed[provider]) continue;
+    state.models.autoRefreshed[provider] = true;
+    void refreshProviderModels(provider);
+  }
+}
+
+function requestModelReload() {
+  state.models.reloadPending = true;
+  if (!hasPendingModelSaves() && !state.models.reloadRunning) {
+    void flushModelReload();
+  }
+}
+
+async function flushModelReload() {
+  if (state.models.reloadRunning || hasPendingModelSaves()) return;
+  state.models.reloadPending = false;
+  state.models.reloadRunning = true;
+  const seq = state.models.optionsSeq;
+  try {
+    const list = await invokeCore("model_list", {});
+    if (state.models.optionsSeq === seq && !hasPendingModelSaves()) {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+      modelViewsChanged();
+    } else {
+      state.models.reloadPending = true;
+    }
+  } catch (error) {
+    // Keep the last known options when the re-read fails.
+  } finally {
+    state.models.reloadRunning = false;
+    if (state.models.reloadPending && !hasPendingModelSaves()) {
+      void flushModelReload();
+    }
+  }
+}
+
+async function refreshProviderModels(provider) {
+  if (state.models.refreshing[provider]) return;
+  state.models.refreshing[provider] = true;
+  delete state.models.refreshErrors[provider];
+  const seq = state.models.optionsSeq;
+  renderModel();
+  try {
+    const list = await invokeCore("model_refresh", { provider });
+    if (state.models.optionsSeq !== seq || hasPendingModelSaves()) {
+      requestModelReload();
+    } else {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+    }
+  } catch (error) {
+    state.models.refreshErrors[provider] =
+      `Couldn't refresh the model list. ${formatError(error)}`;
+  } finally {
+    delete state.models.refreshing[provider];
+    modelViewsChanged();
+    if (state.models.reloadPending && !hasPendingModelSaves() && !state.models.reloadRunning) {
+      void flushModelReload();
+    }
+  }
+}
+
+async function onModelToggle(provider, modelId, enabled) {
+  const key = modelKey(provider, modelId);
+  if (Object.prototype.hasOwnProperty.call(state.models.saving, key)) return;
+  state.models.saving[key] = Boolean(enabled);
+  delete state.models.toggleErrors[provider];
+  const seq = state.models.optionsSeq;
+  state.models.optionsSeq += 1;
+  renderModel();
+  try {
+    const list = await invokeCore("model_set_enabled", {
+      provider,
+      model: modelId,
+      enabled: Boolean(enabled)
+    });
+    if (state.models.optionsSeq !== seq + 1) {
+      requestModelReload();
+    } else {
+      state.models.options = Array.isArray(list) ? list : [];
+      state.models.optionsSeq += 1;
+    }
+  } catch (error) {
+    state.models.toggleErrors[provider] = formatError(error);
+    if (state.models.optionsSeq !== seq + 1) {
+      requestModelReload();
+    }
+  } finally {
+    delete state.models.saving[key];
+    modelViewsChanged();
+    if (state.models.reloadPending && !hasPendingModelSaves() && !state.models.reloadRunning) {
+      void flushModelReload();
+    }
+  }
+}
+
 async function refreshModelStatus() {
   try {
-    const list = await invokeCore("model_status", {});
+    const [statusList, optionList] = await Promise.all([
+      invokeCore("model_status", {}),
+      invokeCore("model_list", {})
+    ]);
     state.models.loaded = true;
     state.models.checkFailed = false;
-    state.models.statuses = Array.isArray(list) ? list : [];
+    state.models.statuses = Array.isArray(statusList) ? statusList : [];
+    state.models.options = Array.isArray(optionList) ? optionList : [];
+    state.models.optionsSeq += 1;
     state.models.error = null;
-    if (!isSignedIn(state.models.selected)) {
-      const fallback = PROVIDERS.find((provider) => isSignedIn(provider));
-      if (fallback) state.models.selected = fallback;
-    }
+    state.models.refreshErrors = {};
+    state.models.toggleErrors = {};
   } catch (error) {
     state.models.loaded = true;
     state.models.checkFailed = true;
     state.models.error = formatError(error);
   }
-  renderModel();
-  updateUploadState();
-  notifyChatStatus();
+  modelViewsChanged();
+  if (state.models.loaded && !state.models.checkFailed) {
+    maybeAutoRefreshModelsOnSettings();
+  }
 }
 
 async function onModelRetry() {
@@ -2715,9 +3022,19 @@ async function onModelRetry() {
   renderModel();
   await refreshModelStatus();
   if (fromButton) {
-    const target = state.models.checkFailed
-      ? document.getElementById("model-retry")
-      : document.getElementById(`model-${PROVIDER_INFO[state.models.selected].rowId}-sign-in`);
+    let target = null;
+    if (state.models.checkFailed) {
+      target = document.getElementById("model-retry");
+    } else {
+      const selected = state.models.selected;
+      const provider =
+        selected && isSignedIn(selected.provider)
+          ? selected.provider
+          : PROVIDERS.find((item) => isSignedIn(item));
+      if (provider) {
+        target = document.getElementById(`model-${PROVIDER_INFO[provider].rowId}-sign-in`);
+      }
+    }
     if (target && !target.classList.contains("hidden")) target.focus();
   }
 }
@@ -2736,6 +3053,10 @@ async function onModelSignIn(provider) {
   try {
     await invokeCore("model_sign_in", { provider });
     await refreshModelStatus();
+    if (!state.models.checkFailed) {
+      state.models.autoRefreshed[provider] = true;
+      void refreshProviderModels(provider);
+    }
   } catch (error) {
     if (!isCancellationError(error)) {
       state.models.error = formatError(error);
@@ -2792,6 +3113,20 @@ async function onModelSignOut(provider) {
 
 /* ---------- Prompt / build ---------- */
 
+function effectiveBuildModel() {
+  if (state.models.selected) return state.models.selected;
+  const first = enabledModels()[0];
+  return first ? { provider: first.provider, id: first.id } : null;
+}
+
+function buildModelAvailable() {
+  const chosen = effectiveBuildModel();
+  if (!chosen) return false;
+  return enabledModels().some(
+    (model) => model.provider === chosen.provider && model.id === chosen.id
+  );
+}
+
 function canBuildDraft() {
   return (
     !(state.athlete.id !== null && state.athlete.loadingContext) &&
@@ -2804,7 +3139,7 @@ function canBuildDraft() {
     state.prompt.trim().length > 0 &&
     state.models.loaded &&
     !state.models.checkFailed &&
-    isSignedIn(state.models.selected)
+    buildModelAvailable()
   );
 }
 
@@ -2812,9 +3147,11 @@ function buildDisabledHint() {
   if (state.build.running) return "";
   if (!state.models.loaded) return "";
   if (state.models.checkFailed) return "Couldn't check model accounts — see Settings.";
-  if (!isSignedIn(state.models.selected)) {
+  if (!PROVIDERS.some((provider) => isSignedIn(provider))) {
     return "Sign in to a model account in Settings to build a workout.";
   }
+  if (enabledModels().length === 0) return "No models are turned on.";
+  if (!buildModelAvailable()) return "Choose a model.";
   if (state.speech.recording) return "Finish recording before building.";
   if (state.speech.transcribing) return "Wait for transcription to finish before building.";
   if (state.speech.busy) return "Wait for dictation to finish before building.";
@@ -2871,7 +3208,17 @@ function renderPromptState() {
       state.models.checkFailed ||
       Boolean(state.models.pending) ||
       state.models.cancelling ||
+      enabledModels().length === 0 ||
       !PROVIDERS.some((provider) => isSignedIn(provider));
+  }
+  const settingsBtn = document.getElementById("build-settings");
+  if (settingsBtn) {
+    const noModelsOn =
+      state.models.loaded &&
+      !state.models.checkFailed &&
+      PROVIDERS.some((provider) => isSignedIn(provider)) &&
+      enabledModels().length === 0;
+    settingsBtn.classList.toggle("hidden", !noModelsOn);
   }
   setButtonLabel(buildBtn, running ? "Building…" : "Build workout");
   setText("build-status", running ? "Building workout…" : "");
@@ -2883,9 +3230,12 @@ function renderPromptState() {
 
 async function onBuildDraft() {
   if (!canBuildDraft()) return;
+  const chosen = effectiveBuildModel();
+  if (!chosen) return;
   const startFocus = document.activeElement;
   const request = {
-    provider: state.models.selected,
+    provider: chosen.provider,
+    model: chosen.id,
     prompt: state.prompt,
     athleteZones: state.athlete.zones,
     athleteFtpWatts: state.athlete.ftpWatts
@@ -4799,6 +5149,7 @@ function renderUpload() {
     const mismatch = draftAthleteWarning();
     if (mismatch) confirm.appendChild(h("p", { class: "upload-warning", text: mismatch }));
     confirm.appendChild(summaryList(meta));
+    confirm.appendChild(h("p", { class: "muted", text: UPLOAD_WATERMARK_NOTICE }));
     const actions = h("div", { class: "row compact" });
     const confirmBtn = h("button", {
       id: "confirm-upload-button",
@@ -6470,7 +6821,7 @@ function notifyChatArtifactUpdated(artifact) {
   }
 }
 
-function noteArtifactUpdated(artifact) {
+function updateArtifactCollections(artifact) {
   if (!artifact || !artifact.id) return;
   if (Array.isArray(state.artifactsView.items)) {
     let found = false;
@@ -6483,12 +6834,17 @@ function noteArtifactUpdated(artifact) {
     });
     if (!found) state.artifactsView.items.unshift(artifact);
   }
+  notifyChatArtifactUpdated(artifact);
+  if (state.activeTab === "artifacts") renderArtifactsList();
+}
+
+function noteArtifactUpdated(artifact) {
+  if (!artifact || !artifact.id) return;
+  updateArtifactCollections(artifact);
   if (state.artifactPane.artifact && state.artifactPane.artifact.id === artifact.id) {
     state.artifactPane.artifact = artifact;
     if (!document.getElementById("artifact-pane").hidden) renderArtifactPane();
   }
-  if (state.activeTab === "artifacts") renderArtifactsList();
-  notifyChatArtifactUpdated(artifact);
 }
 
 function artifactPaneFallback(artifact) {
@@ -6520,6 +6876,48 @@ function applyArtifactPaneLayout() {
   if (backdrop) backdrop.classList.toggle("hidden", !open || docked);
 }
 
+function renderArtifactPaneAthlete(artifact, kind) {
+  const row = document.getElementById("artifact-pane-athlete");
+  const select = document.getElementById("artifact-pane-athlete-select");
+  if (!row || !select) return;
+  const show = kind === "athlete_dashboard";
+  row.hidden = !show;
+  if (!show) {
+    select.replaceChildren();
+    return;
+  }
+  const roster = state.tp && Array.isArray(state.tp.athletes) ? state.tp.athletes : [];
+  const stored = artifact && artifact.spec && artifact.spec.athlete ? artifact.spec.athlete : null;
+  const storedId = stored && stored.athlete_id != null ? String(stored.athlete_id) : "";
+  const options = [];
+  let found = false;
+  for (const athlete of roster) {
+    if (!athlete || athlete.id === undefined || athlete.id === null) continue;
+    const option = document.createElement("option");
+    option.value = String(athlete.id);
+    option.textContent = athlete.display_name || `Athlete ${athlete.id}`;
+    if (storedId && option.value === storedId) found = true;
+    options.push(option);
+  }
+  if (storedId && !found) {
+    const option = document.createElement("option");
+    option.value = storedId;
+    option.textContent = stored && stored.display_name ? stored.display_name : `Athlete ${storedId}`;
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  select.value = storedId;
+}
+
+function applyArtifactPaneControls() {
+  const pending = Boolean(state.artifactPane.refreshPending || state.artifactPane.switchPending);
+  const body = document.getElementById("artifact-pane-body");
+  const refreshBtn = body ? body.querySelector('[data-artifact-action="onRefresh"]') : null;
+  if (refreshBtn) refreshBtn.disabled = pending;
+  const select = document.getElementById("artifact-pane-athlete-select");
+  if (select) select.disabled = pending;
+}
+
 function renderArtifactPane() {
   const pane = document.getElementById("artifact-pane");
   const artifact = state.artifactPane.artifact;
@@ -6547,6 +6945,7 @@ function renderArtifactPane() {
   );
   setText("artifact-pane-error", state.artifactPane.error || "");
   setArtifactPaneBusy(state.artifactPane.busy);
+  renderArtifactPaneAthlete(artifact, kind);
 
   const body = document.getElementById("artifact-pane-body");
   if (!body) return;
@@ -6584,10 +6983,11 @@ function renderArtifactPane() {
       }
     }
   };
+  let rendered = false;
   if (window.OpenPeaksArtifacts && typeof window.OpenPeaksArtifacts.render === "function") {
     try {
       window.OpenPeaksArtifacts.render(body, artifact, callbacks);
-      return;
+      rendered = true;
     } catch (error) {
       state.artifactPane.error = "The artifact could not be displayed. Showing its raw data instead.";
       setText("artifact-pane-error", state.artifactPane.error);
@@ -6596,7 +6996,8 @@ function renderArtifactPane() {
   } else {
     body.replaceChildren();
   }
-  body.appendChild(artifactPaneFallback(artifact));
+  if (!rendered) body.appendChild(artifactPaneFallback(artifact));
+  applyArtifactPaneControls();
 }
 
 function openArtifactPane(artifact, options) {
@@ -6615,6 +7016,9 @@ function openArtifactPane(artifact, options) {
   state.artifactPane.error = "";
   state.artifactPane.savedPath = "";
   state.artifactPane.busy = false;
+  state.artifactPane.epoch += 1;
+  state.artifactPane.refreshPending = false;
+  state.artifactPane.switchPending = false;
   renderArtifactPane();
   if (!state.artifactPane.docked) {
     const closeBtn = document.getElementById("artifact-pane-close");
@@ -6633,8 +7037,13 @@ function closeArtifactPane(options) {
   state.artifactPane.busy = false;
   state.artifactPane.opener = null;
   state.artifactPane.docked = false;
+  state.artifactPane.epoch += 1;
+  state.artifactPane.refreshPending = false;
+  state.artifactPane.switchPending = false;
   const pane = document.getElementById("artifact-pane");
   if (pane) pane.hidden = true;
+  const athleteRow = document.getElementById("artifact-pane-athlete");
+  if (athleteRow) athleteRow.hidden = true;
   applyArtifactPaneLayout();
   if (restore) restorePaneFocus(opener);
 }
@@ -6659,40 +7068,122 @@ function focusArtifactsAfterDelete() {
 }
 
 async function refreshArtifactById(id) {
-  state.artifactPane.error = "";
+  const pane = state.artifactPane;
+  const paneEl = document.getElementById("artifact-pane");
+  const epoch = pane.epoch;
+  const showedAtStart = Boolean(pane.artifact && pane.artifact.id === id);
+  const isCurrent = () => pane.epoch === epoch && Boolean(pane.artifact) && pane.artifact.id === id;
+  if (showedAtStart) pane.error = "";
   state.artifactsView.error = "";
-  const paneShows = () => Boolean(state.artifactPane.artifact && state.artifactPane.artifact.id === id);
-  if (paneShows()) {
-    state.artifactPane.status = "Refreshing…";
-    state.artifactPane.savedPath = "";
+  if (showedAtStart) {
+    pane.refreshPending = true;
+    pane.status = "Refreshing…";
+    pane.savedPath = "";
     renderStatusWithPath("artifact-pane-status", "Refreshing…", "");
+    applyArtifactPaneControls();
   }
   try {
     const updated = await invokeCore("artifact_refresh", { id });
-    noteArtifactUpdated(updated);
-    if (state.artifactsView.items) {
-      state.artifactsView.items = state.artifactsView.items.map((item) =>
-        item && item.id === id ? updated : item
-      );
+    if (pane.epoch === epoch && showedAtStart) pane.refreshPending = false;
+    updateArtifactCollections(updated);
+    if (isCurrent()) {
+      pane.artifact = updated;
+      pane.status = "Updated just now";
+      pane.savedPath = "";
+      pane.error = "";
+      if (paneEl && !paneEl.hidden) renderArtifactPane();
+      else applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
     }
-    if (paneShows()) {
-      state.artifactPane.status = "Updated just now";
-      state.artifactPane.savedPath = "";
-      renderStatusWithPath("artifact-pane-status", "Updated just now", "");
-    }
-    if (state.activeTab === "artifacts") renderArtifactsList();
     return updated;
   } catch (error) {
     const text = formatError(error);
-    if (paneShows()) {
-      state.artifactPane.status = "";
+    if (pane.epoch === epoch && showedAtStart) pane.refreshPending = false;
+    if (isCurrent()) {
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = text;
       renderStatusWithPath("artifact-pane-status", "", "");
+      setText("artifact-pane-error", text);
+      applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
     }
-    state.artifactPane.error = text;
     state.artifactsView.error = text;
-    setText("artifact-pane-error", text);
     if (state.activeTab === "artifacts") renderArtifactsList();
     throw error;
+  }
+}
+
+async function switchArtifactAthlete(id, athleteId, athleteName) {
+  const pane = state.artifactPane;
+  const artifact = pane.artifact;
+  if (!artifact || artifact.id !== id) return null;
+  const epoch = pane.epoch;
+  const isCurrent = () => pane.epoch === epoch && Boolean(pane.artifact) && pane.artifact.id === id;
+  const name = athleteName || "athlete";
+  pane.switchPending = true;
+  pane.error = "";
+  pane.status = `Loading ${name}…`;
+  pane.savedPath = "";
+  renderStatusWithPath("artifact-pane-status", pane.status, "");
+  setText("artifact-pane-error", "");
+  applyArtifactPaneControls();
+  try {
+    const updated = await invokeCore("artifact_set_athlete", { id, athleteId });
+    if (pane.epoch === epoch) pane.switchPending = false;
+    updateArtifactCollections(updated);
+    if (isCurrent()) {
+      pane.artifact = updated;
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = "";
+      if (!document.getElementById("artifact-pane").hidden) renderArtifactPane();
+      else applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      applyArtifactPaneControls();
+    }
+    return updated;
+  } catch (error) {
+    const text = formatError(error);
+    if (isCurrent()) {
+      pane.switchPending = false;
+      pane.status = "";
+      pane.savedPath = "";
+      pane.error = text;
+      renderStatusWithPath("artifact-pane-status", "", "");
+      setText("artifact-pane-error", text);
+      const select = document.getElementById("artifact-pane-athlete-select");
+      if (select) {
+        const stored = artifact.spec && artifact.spec.athlete ? artifact.spec.athlete.athlete_id : null;
+        select.value = stored !== null && stored !== undefined ? String(stored) : "";
+      }
+      applyArtifactPaneControls();
+    } else if (pane.epoch === epoch) {
+      pane.switchPending = false;
+      applyArtifactPaneControls();
+    }
+    throw error;
+  }
+}
+
+async function onArtifactPaneAthleteChange() {
+  const select = document.getElementById("artifact-pane-athlete-select");
+  const artifact = state.artifactPane.artifact;
+  if (!select || !artifact) return;
+  if (state.artifactPane.switchPending || state.artifactPane.refreshPending) return;
+  const athleteId = Number(select.value);
+  if (!Number.isFinite(athleteId)) return;
+  const stored =
+    artifact.spec && artifact.spec.athlete ? artifact.spec.athlete.athlete_id : null;
+  if (stored !== null && stored !== undefined && String(stored) === String(athleteId)) return;
+  const option = select.options[select.selectedIndex];
+  const name = option ? option.textContent : `Athlete ${athleteId}`;
+  try {
+    await switchArtifactAthlete(artifact.id, athleteId, name);
+  } catch (error) {
+    // The error is shown in the pane and the select was restored.
   }
 }
 
@@ -6725,7 +7216,7 @@ function exportFormatsForArtifact(artifact) {
       { key: "csv", label: "CSV" }
     ];
   }
-  if (kind === "dashboard" || kind === "report") {
+  if (kind === "dashboard" || kind === "athlete_dashboard" || kind === "report") {
     return [
       { key: "html", label: "HTML (with charts)" },
       { key: "markdown", label: "Markdown" }
@@ -6950,6 +7441,359 @@ async function deleteArtifactById(id) {
   }
 }
 
+let composeDashboard = null;
+
+function composeRosterState() {
+  if (!state.tp || !state.tp.loaded) {
+    return { available: false, message: "Checking the TrainingPeaks roster…" };
+  }
+  if (state.tp.failed) {
+    return {
+      available: false,
+      message: state.tpError
+        ? `The TrainingPeaks roster is unavailable: ${state.tpError}`
+        : "The TrainingPeaks roster is unavailable. Retry from Settings."
+    };
+  }
+  if (!state.tp.signedIn) {
+    return { available: false, message: "Sign in to TrainingPeaks in Settings to choose an athlete." };
+  }
+  const roster = Array.isArray(state.tp.athletes) ? state.tp.athletes : [];
+  if (roster.length === 0) {
+    return { available: false, message: "No athletes were found on your TrainingPeaks account." };
+  }
+  return { available: true, roster };
+}
+
+function syncComposeDashboardControls(view) {
+  if (!view || !view.dialog) return;
+  const busy = Boolean(view.busy);
+  for (const control of view.dialog.querySelectorAll("input, select, button")) {
+    control.disabled = busy;
+  }
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  const athleteSelect = document.getElementById("artifact-compose-athlete");
+  const createBtn = document.getElementById("artifact-compose-create");
+  if (createBtn) {
+    const ready = Boolean(
+      titleInput &&
+        titleInput.value.trim() &&
+        athleteSelect &&
+        athleteSelect.value &&
+        view.selectedIds.size > 0
+    );
+    createBtn.disabled = busy || !ready;
+    createBtn.textContent = busy ? "Creating…" : "Create";
+  }
+  const progress = document.getElementById("artifact-compose-progress");
+  if (progress) progress.classList.toggle("hidden", !busy);
+  const progressBar = document.getElementById("artifact-compose-progress-bar");
+  if (progressBar) progressBar.classList.toggle("hidden", !busy);
+}
+
+function renderComposeDashboardDialog() {
+  const view = composeDashboard;
+  if (!view || !view.dialog) return;
+  const dialog = view.dialog;
+  const active = document.activeElement;
+  const focusId = active && dialog.contains(active) ? active.id : "";
+  const body = h("div", { class: "day-dialog-body artifact-compose-body" });
+  body.appendChild(h("h2", { id: "artifact-compose-heading", text: "New dashboard" }));
+
+  const titleInput = h("input", {
+    id: "artifact-compose-title-input",
+    type: "text",
+    value: view.title,
+    maxlength: 200,
+    autocomplete: "off"
+  });
+  titleInput.addEventListener("input", () => {
+    view.title = titleInput.value;
+    syncComposeDashboardControls(view);
+  });
+  body.appendChild(
+    h(
+      "label",
+      { class: "field", for: "artifact-compose-title-input" },
+      h("span", { class: "field-label", text: "Title" }),
+      titleInput
+    )
+  );
+
+  const artifactsSection = h("div", { class: "field-stack" });
+  artifactsSection.appendChild(h("span", { class: "field-label", text: "Artifacts" }));
+  const library = state.artifactsView;
+  const items = Array.isArray(library.items) ? library.items.filter(Boolean) : [];
+  if (Array.isArray(library.items)) {
+    const availableIds = new Set(items.map((item) => item.id));
+    for (const id of Array.from(view.selectedIds)) {
+      if (!availableIds.has(id)) view.selectedIds.delete(id);
+    }
+  }
+  if (!library.loaded && library.loading) {
+    artifactsSection.appendChild(h("p", { class: "muted", text: "Loading artifacts…" }));
+  } else if (library.error && items.length === 0) {
+    artifactsSection.appendChild(h("p", { class: "error", role: "alert", text: library.error }));
+  } else if (items.length === 0) {
+    artifactsSection.appendChild(
+      h("p", {
+        class: "muted",
+        text: "No artifacts yet. Ask the assistant to build a chart, dashboard or report first."
+      })
+    );
+  } else {
+    const list = h("div", {
+      id: "artifact-compose-artifacts",
+      class: "artifact-compose-list",
+      role: "group",
+      "aria-label": "Artifacts"
+    });
+    items.forEach((artifact, index) => {
+      const checkboxId = `artifact-compose-artifact-${index}`;
+      const checkbox = h("input", {
+        id: checkboxId,
+        type: "checkbox",
+        value: artifact.id
+      });
+      checkbox.checked = view.selectedIds.has(artifact.id);
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) view.selectedIds.add(artifact.id);
+        else view.selectedIds.delete(artifact.id);
+        syncComposeDashboardControls(view);
+      });
+      list.appendChild(
+        h(
+          "label",
+          { class: "artifact-compose-item", for: checkboxId },
+          checkbox,
+          h("span", {
+            class: "artifact-compose-item-title",
+            text: artifact.title || "Untitled artifact"
+          }),
+          h("span", {
+            class: "artifact-compose-item-kind muted",
+            text: uiKindLabel(artifactKindOf(artifact))
+          })
+        )
+      );
+    });
+    artifactsSection.appendChild(list);
+  }
+  body.appendChild(artifactsSection);
+
+  const rosterState = composeRosterState();
+  const athleteSection = h("div", { class: "field-stack" });
+  athleteSection.appendChild(
+    rosterState.available
+      ? h("label", { class: "field-label", for: "artifact-compose-athlete", text: "Athlete" })
+      : h("span", { class: "field-label", text: "Athlete" })
+  );
+  if (!rosterState.available) {
+    view.athleteId = "";
+    athleteSection.appendChild(
+      h("p", {
+        id: "artifact-compose-athlete-unavailable",
+        class: "muted artifact-compose-note",
+        text: rosterState.message
+      })
+    );
+  } else {
+    const select = h("select", { id: "artifact-compose-athlete", "aria-label": "Athlete" });
+    select.appendChild(h("option", { value: "", text: "Select an athlete" }));
+    const valid = rosterState.roster.some(
+      (athlete) => athlete && athlete.id != null && String(athlete.id) === String(view.athleteId)
+    );
+    if (!valid) view.athleteId = "";
+    for (const athlete of rosterState.roster) {
+      if (!athlete || athlete.id === undefined || athlete.id === null) continue;
+      select.appendChild(
+        h("option", {
+          value: String(athlete.id),
+          text: athlete.display_name || `Athlete ${athlete.id}`
+        })
+      );
+    }
+    select.value = view.athleteId;
+    select.addEventListener("change", () => {
+      view.athleteId = select.value;
+      syncComposeDashboardControls(view);
+    });
+    athleteSection.appendChild(select);
+  }
+  body.appendChild(athleteSection);
+
+  body.appendChild(
+    h("p", {
+      class: "muted artifact-compose-note",
+      text: "Every chart is recalculated for the selected athlete. Fixed reference lines are left out because they may belong to one athlete."
+    })
+  );
+  body.appendChild(
+    h("p", {
+      id: "artifact-compose-error",
+      class: "error",
+      role: "alert",
+      text: view.error || ""
+    })
+  );
+  body.appendChild(
+    h("p", {
+      id: "artifact-compose-progress",
+      class: "muted artifact-compose-progress hidden",
+      role: "status",
+      text: "Creating dashboard…"
+    })
+  );
+  body.appendChild(
+    h("progress", {
+      id: "artifact-compose-progress-bar",
+      class: "artifact-compose-progress-bar hidden",
+      "aria-label": "Creating dashboard"
+    })
+  );
+
+  const actions = h("div", { class: "row compact artifact-compose-actions" });
+  const createBtn = h("button", {
+    id: "artifact-compose-create",
+    class: "btn primary",
+    type: "button",
+    text: "Create"
+  });
+  createBtn.addEventListener("click", () => {
+    void submitComposeDashboard();
+  });
+  const cancelBtn = h("button", {
+    id: "artifact-compose-cancel",
+    class: "btn",
+    type: "button",
+    text: "Cancel"
+  });
+  cancelBtn.addEventListener("click", () => closeComposeDashboardDialog());
+  actions.appendChild(createBtn);
+  actions.appendChild(cancelBtn);
+  body.appendChild(actions);
+
+  dialog.replaceChildren(body);
+  syncComposeDashboardControls(view);
+  if (focusId) {
+    const node = document.getElementById(focusId);
+    if (node && dialog.contains(node) && !node.disabled) node.focus();
+  }
+}
+
+function hideComposeDashboardDialog(view, restoreFocus) {
+  if (!view) return;
+  view.active = false;
+  if (view.dialog && view.dialog.open) view.dialog.close();
+  const app = document.getElementById("app");
+  if (app) app.inert = false;
+  if (composeDashboard === view) composeDashboard = null;
+  if (
+    restoreFocus &&
+    view.opener &&
+    typeof view.opener.focus === "function" &&
+    view.opener.isConnected &&
+    !view.opener.disabled
+  ) {
+    try {
+      view.opener.focus();
+    } catch (error) {
+      // The opener may be gone after a re-render.
+    }
+  }
+}
+
+function closeComposeDashboardDialog() {
+  const view = composeDashboard;
+  if (!view || view.busy) return;
+  hideComposeDashboardDialog(view, true);
+}
+
+function openComposeDashboardDialog(opener) {
+  const dialog = document.getElementById("artifact-compose-dialog");
+  if (!dialog || dialog.open) return;
+  composeDashboard = {
+    dialog,
+    active: true,
+    busy: false,
+    opener: opener || document.activeElement || null,
+    title: "Athlete dashboard",
+    selectedIds: new Set(),
+    athleteId: "",
+    error: ""
+  };
+  if (!state.artifactsView.loaded && !state.artifactsView.loading) {
+    void loadArtifacts();
+  }
+  renderComposeDashboardDialog();
+  dialog.show();
+  const app = document.getElementById("app");
+  if (app) app.inert = true;
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  if (titleInput) {
+    titleInput.focus();
+    if (typeof titleInput.select === "function") titleInput.select();
+  } else {
+    const first = dialog.querySelector("button:not(:disabled), input:not(:disabled), select:not(:disabled)");
+    if (first) first.focus();
+  }
+}
+
+function trapComposeDashboardTab(event, dialog) {
+  if (!dialog) return;
+  const controls = Array.from(
+    dialog.querySelectorAll(
+      'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]'
+    )
+  );
+  if (!controls.length) {
+    event.preventDefault();
+    return;
+  }
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !dialog.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !dialog.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function submitComposeDashboard() {
+  const view = composeDashboard;
+  if (!view || view.busy) return;
+  const titleInput = document.getElementById("artifact-compose-title-input");
+  const athleteSelect = document.getElementById("artifact-compose-athlete");
+  const title = titleInput ? titleInput.value.trim() : "";
+  const athleteId = athleteSelect ? Number(athleteSelect.value) : NaN;
+  const artifactIds = Array.from(view.selectedIds);
+  if (!title || !artifactIds.length || !Number.isFinite(athleteId)) return;
+  view.busy = true;
+  view.error = "";
+  setText("artifact-compose-error", "");
+  syncComposeDashboardControls(view);
+  try {
+    const created = await invokeCore("artifact_compose_dashboard", {
+      title,
+      artifactIds,
+      athleteId
+    });
+    if (composeDashboard !== view) return;
+    hideComposeDashboardDialog(view, true);
+    noteArtifactUpdated(created);
+    openArtifactPane(created);
+  } catch (error) {
+    if (composeDashboard !== view) return;
+    view.busy = false;
+    view.error = formatError(error);
+    setText("artifact-compose-error", view.error);
+    syncComposeDashboardControls(view);
+  }
+}
+
 function renderArtifactsStatus() {
   const view = state.artifactsView;
   const text = view.loading && !view.items ? "Loading artifacts…" : view.status || "";
@@ -7072,6 +7916,9 @@ async function loadArtifacts() {
   } finally {
     view.loading = false;
     renderArtifactsList();
+    if (composeDashboard && composeDashboard.active && !composeDashboard.busy) {
+      renderComposeDashboardDialog();
+    }
   }
 }
 
@@ -7323,6 +8170,9 @@ function switchTab(tab) {
       const input = document.getElementById("search-input");
       if (input && !input.value) input.focus();
     }
+  }
+  if (changed && tab === "settings") {
+    maybeAutoRefreshModelsOnSettings();
   }
 }
 
@@ -7895,6 +8745,7 @@ function renderUpdate() {
     if (update.progress != null) progressEl.value = update.progress;
   }
   setText("update-error", errorText);
+  renderUpdateNotice(visible && (ready || update.state === "downloading"), label, errorText);
   setText("update-rail-hint", update.hint);
   setText("update-settings-hint", update.hint);
   const railHint = document.getElementById("update-rail-hint");
@@ -7907,6 +8758,43 @@ function renderUpdate() {
     checkbox.checked = update.automatic;
     checkbox.disabled = update.saving || !visible;
   }
+}
+
+/** The banner can be dismissed per version; the Settings dot stays until the update is installed. */
+function renderUpdateNotice(available, restartLabel, errorText) {
+  const update = state.update;
+  const installing = updateInstalling();
+  const downloading = update.state === "downloading" && !installing;
+  document.getElementById("settings-update-dot").classList.toggle("hidden", !available);
+  document
+    .getElementById("update-banner")
+    .classList.toggle(
+      "hidden",
+      !available || (update.version !== null && update.dismissedVersion === update.version)
+    );
+  if (!available) return;
+
+  let detail = "Restart to install it.";
+  if (installing) detail = "";
+  else if (downloading) detail = "Downloading…";
+  else if (update.hint || errorText) detail = update.hint || errorText;
+  setText("update-banner-title", `OpenPeaks Coach ${update.version} is available.`);
+  setText("update-banner-detail", detail);
+  setText("update-banner-action", downloading ? "View in Settings" : restartLabel);
+  const action = document.getElementById("update-banner-action");
+  if (installing) action.setAttribute("aria-disabled", "true");
+  else action.removeAttribute("aria-disabled");
+}
+
+function onUpdateBannerAction(event) {
+  if (state.update.state === "downloading") showUpdatesSection();
+  else onRestartToUpdate(event.currentTarget);
+}
+
+function onUpdateBannerDismiss() {
+  state.update.dismissedVersion = state.update.version;
+  renderUpdate();
+  document.getElementById(`tab-${state.activeTab}`).focus();
 }
 
 function updateErrorDetail(error, fallback) {
@@ -7955,11 +8843,17 @@ async function startUpdates() {
   await loadUpdateStatus();
 }
 
-function onUpdateCheckRequested() {
-  if (state.dayDialog) closeDayDialog(true);
+function showUpdatesSection() {
   switchTab("settings");
+  const heading = document.getElementById("updates-heading");
+  if (heading) heading.focus({ preventScroll: true });
   const section = document.getElementById("updates-section");
   if (section) section.scrollIntoView({ block: "nearest" });
+}
+
+function onUpdateCheckRequested() {
+  if (state.dayDialog) closeDayDialog(true);
+  showUpdatesSection();
   void onUpdateCheckClick();
 }
 
@@ -8160,6 +9054,15 @@ async function installUpdate() {
 
 /** The dialogs' Escape and Tab; otherwise ⌘1–8 for tabs, ⌘N/⌘K and ⌘[ ⌘] for weeks. */
 function onShortcutKeydown(event) {
+  if (composeDashboard && composeDashboard.active) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (!composeDashboard.busy) closeComposeDashboardDialog();
+    } else if (event.key === "Tab") {
+      trapComposeDashboardTab(event, composeDashboard.dialog);
+    }
+    return;
+  }
   if (exportFormatChooserActive()) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -8263,6 +9166,8 @@ function bindStaticControls() {
   document
     .getElementById("update-settings-restart")
     .addEventListener("click", (event) => onRestartToUpdate(event.currentTarget));
+  document.getElementById("update-banner-action").addEventListener("click", onUpdateBannerAction);
+  document.getElementById("update-banner-dismiss").addEventListener("click", onUpdateBannerDismiss);
   document.getElementById("update-check").addEventListener("click", () => {
     void onUpdateCheckClick();
   });
@@ -8278,6 +9183,29 @@ function bindStaticControls() {
     state.artifactsView.error = "";
     void loadArtifacts();
   });
+  const newDashboardButton = document.getElementById("artifacts-new-dashboard");
+  if (newDashboardButton) {
+    newDashboardButton.addEventListener("click", () => {
+      openComposeDashboardDialog(newDashboardButton);
+    });
+  }
+  const composeDialog = document.getElementById("artifact-compose-dialog");
+  if (composeDialog) {
+    composeDialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      closeComposeDashboardDialog();
+    });
+  }
+  const composeBackdrop = document.getElementById("artifact-compose-backdrop");
+  if (composeBackdrop) {
+    composeBackdrop.addEventListener("click", () => closeComposeDashboardDialog());
+  }
+  const paneAthleteSelect = document.getElementById("artifact-pane-athlete-select");
+  if (paneAthleteSelect) {
+    paneAthleteSelect.addEventListener("change", () => {
+      void onArtifactPaneAthleteChange();
+    });
+  }
   document.getElementById("search-form").addEventListener("submit", runSearch);
   const searchInput = document.getElementById("search-input");
   if (searchInput) {
@@ -8365,16 +9293,18 @@ function bindStaticControls() {
   });
   document.getElementById("build-provider").addEventListener("change", (event) => {
     const value = event.target.value;
-    if (
-      PROVIDERS.includes(value) &&
-      state.models.loaded &&
-      !state.models.checkFailed &&
-      isSignedIn(value)
-    ) {
-      state.models.selected = value;
-      if (state.build.error) state.build.error = null;
-      renderPromptState();
-    }
+    const match = enabledModels().find(
+      (model) => modelKey(model.provider, model.id) === value
+    );
+    if (!match) return;
+    state.models.selected = { provider: match.provider, id: match.id };
+    if (state.build.error) state.build.error = null;
+    renderPromptState();
+  });
+  document.getElementById("build-settings").addEventListener("click", () => {
+    switchTab("settings");
+    const tab = document.getElementById("tab-settings");
+    if (tab) tab.focus();
   });
   document.getElementById("dictation-button").addEventListener("click", onDictationButtonClick);
   document.getElementById("dictation-cancel").addEventListener("click", onDictationCancel);
@@ -8423,6 +9353,7 @@ async function init() {
 }
 
 window.OpenPeaksApp = {
+  uploadWatermarkNotice: UPLOAD_WATERMARK_NOTICE,
   openArtifactPane,
   closeArtifactPane,
   openCalendarDay,

@@ -30,11 +30,18 @@ pub enum ContentBlock {
         is_error: bool,
     },
     /// A provider item (for example encrypted reasoning) that must be returned
-    /// unchanged to the same provider and is dropped for any other.
+    /// unchanged to the model that wrote it and is dropped for any other.
     Opaque {
         provider: ModelProvider,
+        #[serde(default = "untagged_opaque_model")]
+        model: String,
         value: Value,
     },
+}
+
+/// Items saved before models were selectable all came from this one.
+fn untagged_opaque_model() -> String {
+    "gpt-6.2-sol".to_owned()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,6 +59,8 @@ pub struct ToolSpec {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatRequest {
+    /// Provider's model id.
+    pub model: String,
     pub system: String,
     pub messages: Vec<ChatMessage>,
     pub tools: Vec<ToolSpec>,

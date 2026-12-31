@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::analytics::{AthleteSessions, MetricQuery, resolve_range};
-use crate::artifact::{Artifact, ResolvedVisual, Visual};
+use crate::artifact::{
+    Artifact, ArtifactSpec, ResolvedVisual, Visual, athlete_dashboard, bound_visuals, visuals,
+};
 use crate::dataset::{
     Coverage, DEFAULT_MAX_WORKOUTS, DataInput, DataSource, MAX_WORKOUTS, WorkoutRecord, build_laps,
     build_peaks, build_samples, build_workouts, build_zones, resolve_data_visual,
@@ -48,6 +50,7 @@ pub struct SendRequest {
     /// Project for a newly created conversation.
     pub project_id: Option<String>,
     pub provider: ModelProvider,
+    pub model: String,
     pub text: String,
     /// Athletes the coach attached to this message; empty uses the project's.
     pub athlete_ids: Vec<u64>,
@@ -262,6 +265,7 @@ struct RunState {
     conversation: Conversation,
     run_id: String,
     provider: ModelProvider,
+    model: String,
     source: RunSource,
     attached_athlete_ids: Vec<u64>,
     cancel: CancellationToken,
@@ -386,6 +390,7 @@ impl AssistantEngine {
             conversation,
             run_id: run_id.clone(),
             provider: request.provider,
+            model: request.model,
             source: request.source,
             attached_athlete_ids: request.athlete_ids,
             cancel,
@@ -579,6 +584,7 @@ impl AssistantEngine {
             conversation,
             run_id: run_id.clone(),
             provider: task.input.provider,
+            model: task.input.model.clone(),
             source: RunSource::Scheduled,
             attached_athlete_ids: task.input.athlete_ids.clone(),
             cancel,
@@ -722,10 +728,57 @@ impl AssistantEngine {
     /// Recomputes an artifact's resolved data from fresh TrainingPeaks data.
     pub async fn refresh_artifact(&self, artifact_id: &str) -> Result<Artifact, CoreError> {
         let artifact = self.store.get_artifact(artifact_id)?;
-        let resolved =
-            resolve_visuals_with_tp(&self.tp, crate::artifact::visuals(&artifact.spec)).await?;
+        let resolved = resolve_visuals_with_tp(&self.tp, &bound_visuals(&artifact.spec)).await?;
         self.store
-            .set_artifact_resolved(artifact_id, &resolved, Utc::now())
+            .replace_artifact_data(&artifact, &artifact.spec, &resolved, Utc::now())
+    }
+
+    /// Creates an athlete dashboard from copies of the artifacts' visuals. It
+    /// joins the artifacts' project when they all share one.
+    pub async fn compose_dashboard(
+        &self,
+        title: &str,
+        artifact_ids: &[String],
+        athlete_id: u64,
+    ) -> Result<Artifact, CoreError> {
+        if title.trim().is_empty() {
+            return Err(CoreError::Config("the dashboard needs a title".into()));
+        }
+        let mut sources: Vec<Artifact> = Vec::with_capacity(artifact_ids.len());
+        for id in artifact_ids {
+            if !sources.iter().any(|source| source.id == *id) {
+                sources.push(self.store.get_artifact(id)?);
+            }
+        }
+        let copied: Vec<Visual> = sources
+            .iter()
+            .flat_map(|source| visuals(&source.spec).iter().cloned())
+            .collect();
+        let roster = self.tp.roster().await?;
+        let athlete = roster_athlete(&roster, athlete_id)?;
+        let spec = athlete_dashboard(copied, athlete, &roster)?;
+        let resolved = resolve_athlete_dashboard(&self.tp, &spec).await?;
+        let project_id = sources
+            .first()
+            .and_then(|source| source.project_id.as_deref())
+            .filter(|id| {
+                sources
+                    .iter()
+                    .all(|source| source.project_id.as_deref() == Some(*id))
+            });
+        self.store
+            .create_artifact(project_id, None, title, &spec, &resolved, Utc::now())
+    }
+
+    /// Shows an athlete dashboard for another athlete. The stored athlete and
+    /// data change together, only once the new data is computed.
+    pub async fn set_dashboard_athlete(
+        &self,
+        artifact_id: &str,
+        athlete_id: u64,
+    ) -> Result<Artifact, CoreError> {
+        let artifact = self.store.get_artifact(artifact_id)?;
+        set_dashboard_athlete_with_tp(&self.tp, &self.store, &artifact, athlete_id).await
     }
 
     /// The athlete's current local date (from their TrainingPeaks time zone).
@@ -785,6 +838,7 @@ impl AssistantEngine {
                 &state.conversation,
                 &state.attached_athlete_ids,
                 state.provider,
+                &state.model,
                 scheduled,
             )
             .await;
@@ -792,8 +846,9 @@ impl AssistantEngine {
                 Ok(messages) => messages,
                 Err(error) => return RunOutcome::Failed(error.to_string()),
             };
-            let messages = build_chat_messages(&stored, state.provider);
+            let messages = build_chat_messages(&stored, state.provider, &state.model);
             let request = ChatRequest {
+                model: state.model.clone(),
                 system,
                 messages,
                 tools: tool_specs.clone(),
@@ -922,6 +977,7 @@ impl AssistantEngine {
                     workouts: self.workouts.as_ref(),
                     conversation: &state.conversation,
                     provider: state.provider,
+                    model: &state.model,
                     scheduled,
                     run_id: &state.run_id,
                     emit: &state.emit,
@@ -1067,6 +1123,7 @@ fn derive_title(text: &str) -> Option<String> {
 fn build_chat_messages(
     stored: &[crate::store::StoredMessage],
     provider: ModelProvider,
+    model: &str,
 ) -> Vec<ChatMessage> {
     let mut messages: Vec<ChatMessage> = Vec::new();
     for message in stored {
@@ -1076,8 +1133,9 @@ fn build_chat_messages(
             .filter(|block| match block {
                 ContentBlock::Opaque {
                     provider: block_provider,
+                    model: block_model,
                     ..
-                } => *block_provider == provider,
+                } => *block_provider == provider && block_model == model,
                 _ => true,
             })
             .cloned()
@@ -1130,6 +1188,56 @@ fn trim_context(messages: &mut [ChatMessage]) {
             }
         }
     }
+}
+
+pub(crate) fn roster_athlete(
+    roster: &[Athlete],
+    athlete_id: u64,
+) -> Result<ProjectAthlete, CoreError> {
+    roster
+        .iter()
+        .find(|athlete| athlete.id == athlete_id)
+        .map(|athlete| ProjectAthlete {
+            athlete_id: athlete.id,
+            display_name: athlete.display_name.clone(),
+        })
+        .ok_or_else(|| CoreError::NotFound("athlete on the TrainingPeaks roster".into()))
+}
+
+/// Resolves an athlete dashboard, failing when no visual could be computed so
+/// callers never store a dashboard that shows only errors.
+pub(crate) async fn resolve_athlete_dashboard(
+    tp: &TrainingPeaksClient,
+    spec: &ArtifactSpec,
+) -> Result<Vec<ResolvedVisual>, CoreError> {
+    let resolved = resolve_visuals_with_tp(tp, &bound_visuals(spec)).await?;
+    if resolved.iter().all(|visual| visual.error.is_some())
+        && let Some(message) = resolved.iter().find_map(|visual| visual.error.clone())
+    {
+        return Err(CoreError::Config(message));
+    }
+    Ok(resolved)
+}
+
+/// Shared by the engine and the assistant tool.
+pub(crate) async fn set_dashboard_athlete_with_tp(
+    tp: &TrainingPeaksClient,
+    store: &Store,
+    artifact: &Artifact,
+    athlete_id: u64,
+) -> Result<Artifact, CoreError> {
+    let ArtifactSpec::AthleteDashboard { visuals, .. } = &artifact.spec else {
+        return Err(CoreError::Config(
+            "only dashboards with an athlete selector can switch athlete".into(),
+        ));
+    };
+    let athlete = roster_athlete(&tp.roster().await?, athlete_id)?;
+    let spec = ArtifactSpec::AthleteDashboard {
+        athlete,
+        visuals: visuals.clone(),
+    };
+    let resolved = resolve_athlete_dashboard(tp, &spec).await?;
+    store.replace_artifact_data(artifact, &spec, &resolved, Utc::now())
 }
 
 /// The athlete's current local date via a TrainingPeaks context fetch.

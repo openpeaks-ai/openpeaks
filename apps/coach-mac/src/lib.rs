@@ -13,7 +13,7 @@ use openpeaks_core::model::{
     ModelAccountStatus, ModelEndpoints, ModelProvider, ModelService, OAuthManager, WorkoutModel,
 };
 use openpeaks_core::secret::{KeychainSecretStore, SecretAccounts, SecretStore, SecretString};
-use openpeaks_core::store::Store;
+use openpeaks_core::store::{ModelOption, Store};
 use openpeaks_core::telemetry::{Telemetry, TelemetryStatus, UsageEvent};
 use openpeaks_core::trainingpeaks::login::{
     CookieCandidate, CookieRejection, CookieRule, Harvest, LoginRefusal, harvest,
@@ -455,6 +455,32 @@ async fn model_status(state: State<'_, AppState>) -> Result<Vec<ModelAccountStat
 }
 
 #[tauri::command]
+async fn model_list(state: State<'_, AppState>) -> Result<Vec<ModelOption>, CoreError> {
+    state.store.list_models()
+}
+
+#[tauri::command]
+async fn model_refresh(
+    provider: ModelProvider,
+    state: State<'_, AppState>,
+) -> Result<Vec<ModelOption>, CoreError> {
+    let models = state.model.list_models(provider).await?;
+    state.store.save_model_list(provider, &models)?;
+    state.store.list_models()
+}
+
+#[tauri::command]
+async fn model_set_enabled(
+    provider: ModelProvider,
+    model: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<ModelOption>, CoreError> {
+    state.store.set_model_enabled(provider, &model, enabled)?;
+    state.store.list_models()
+}
+
+#[tauri::command]
 async fn model_sign_in(
     provider: ModelProvider,
     app: AppHandle,
@@ -488,13 +514,22 @@ async fn cancel_model_sign_in(state: State<'_, AppState>) -> Result<(), CoreErro
 #[tauri::command]
 async fn build_draft(
     provider: ModelProvider,
+    model: String,
     prompt: String,
     athlete_zones: Vec<AthleteZoneSet>,
     athlete_ftp_watts: Option<f64>,
     state: State<'_, AppState>,
 ) -> Result<openpeaks_core::model::DraftResult, CoreError> {
-    let result = match prompt_with_athlete_data(&prompt, &athlete_zones, athlete_ftp_watts) {
-        Ok(prompt) => state.model.complete_workout(provider, &prompt).await,
+    let result = match state.store.require_model_enabled(provider, &model) {
+        Ok(()) => match prompt_with_athlete_data(&prompt, &athlete_zones, athlete_ftp_watts) {
+            Ok(prompt) => {
+                state
+                    .model
+                    .complete_workout(provider, &model, &prompt)
+                    .await
+            }
+            Err(err) => Err(err),
+        },
         Err(err) => Err(err),
     };
     let event = if result.is_ok() {
@@ -808,6 +843,9 @@ pub fn run() {
             completed_session_eco,
             summarize_calendar,
             model_status,
+            model_list,
+            model_refresh,
+            model_set_enabled,
             model_sign_in,
             model_sign_out,
             cancel_model_sign_in,
@@ -840,6 +878,8 @@ pub fn run() {
             assistant::project_delete,
             assistant::artifact_list,
             assistant::artifact_refresh,
+            assistant::artifact_compose_dashboard,
+            assistant::artifact_set_athlete,
             assistant::artifact_delete,
             assistant::artifact_export,
             assistant::artifact_export_html,

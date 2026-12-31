@@ -403,7 +403,10 @@ async fn anthropic_request_shape_and_single_tool_success() {
     });
     let client = AnthropicClient::new(oauth);
     let prompt = "Ciclismo: 2 por 15 minutos a 300 vatios.";
-    let result = client.complete(prompt).await.expect("anthropic success");
+    let result = client
+        .complete("claude-opus-5-5", prompt)
+        .await
+        .expect("anthropic success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
     assert_eq!(result.analysis.total_length, Some(2100));
     assert_eq!(result.analysis.expanded_step_count, Some(3));
@@ -509,30 +512,65 @@ async fn anthropic_typed_tool_failures() {
     let client = AnthropicClient::new(oauth);
 
     assert_eq!(
-        model_reason(client.complete("no-tool").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "no-tool")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::NoToolCall
     );
     assert_eq!(
-        model_reason(client.complete("two-tools").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "two-tools")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::MultipleToolCalls
     );
     assert_eq!(
-        model_reason(client.complete("refusal").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "refusal")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::Refusal
     );
     assert_eq!(
-        model_reason(client.complete("max-tokens").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "max-tokens")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::MaxTokens
     );
     assert_eq!(
-        model_reason(client.complete("unexpected").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "unexpected")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::UnexpectedStopReason("pause_turn".into())
     );
     assert_eq!(
-        model_reason(client.complete("wrong-name").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("claude-opus-5-5", "wrong-name")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::WrongToolName("other".into())
     );
-    match model_reason(client.complete("schema-invalid").await.unwrap_err()) {
+    match model_reason(
+        client
+            .complete("claude-opus-5-5", "schema-invalid")
+            .await
+            .unwrap_err(),
+    ) {
         ModelFailure::SchemaInvalid(errors) => {
             assert!(!errors.is_empty());
             assert!(errors.iter().all(|entry| entry.contains(':')));
@@ -574,7 +612,10 @@ async fn anthropic_401_refreshes_once_and_resends() {
         );
     });
     let client = AnthropicClient::new(oauth);
-    let result = client.complete("prompt").await.expect("recovered success");
+    let result = client
+        .complete("claude-opus-5-5", "prompt")
+        .await
+        .expect("recovered success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
 
     let recorded = requests.lock().unwrap();
@@ -626,7 +667,10 @@ async fn anthropic_second_401_and_500_do_not_loop() {
     });
     let client = AnthropicClient::new(oauth);
 
-    let err = client.complete("server-error").await.unwrap_err();
+    let err = client
+        .complete("claude-opus-5-5", "server-error")
+        .await
+        .unwrap_err();
     assert_eq!(
         err,
         CoreError::Request {
@@ -634,7 +678,10 @@ async fn anthropic_second_401_and_500_do_not_loop() {
             status: 500
         }
     );
-    let err = client.complete("always-401").await.unwrap_err();
+    let err = client
+        .complete("claude-opus-5-5", "always-401")
+        .await
+        .unwrap_err();
     assert_eq!(
         err,
         CoreError::Request {
@@ -661,7 +708,10 @@ async fn anthropic_rate_limit_surfaces_retry_after() {
         seed_record(store, ANTHROPIC_ACCOUNT, "anth-token", "anth-refresh", None);
     });
     let client = AnthropicClient::new(oauth);
-    let err = client.complete("prompt").await.unwrap_err();
+    let err = client
+        .complete("claude-opus-5-5", "prompt")
+        .await
+        .unwrap_err();
     assert_eq!(
         err,
         CoreError::Model {
@@ -708,7 +758,10 @@ async fn codex_request_shape_and_delta_stream_success() {
     });
     let client = CodexClient::new(oauth);
     let prompt = "Ciclismo: 2 por 15 minutos a 300 vatios.";
-    let result = client.complete(prompt).await.expect("codex success");
+    let result = client
+        .complete("gpt-6.2-sol", prompt)
+        .await
+        .expect("codex success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
     assert_eq!(result.analysis.total_length, Some(2100));
     assert_eq!(result.analysis.expanded_step_count, Some(3));
@@ -786,7 +839,10 @@ async fn codex_residency_header_rules() {
             seed_record(store, CODEX_ACCOUNT, &token, "codex-refresh", None);
         });
         let client = CodexClient::new(oauth);
-        client.complete("prompt").await.expect("codex success");
+        client
+            .complete("gpt-6.2-sol", "prompt")
+            .await
+            .expect("codex success");
         let recorded = requests.lock().unwrap();
         let request = recorded.last().expect("request recorded");
         assert_eq!(
@@ -819,7 +875,7 @@ async fn codex_arguments_done_variants() {
         });
         let client = CodexClient::new(oauth);
         let result = client
-            .complete(prompt)
+            .complete("gpt-6.2-sol", prompt)
             .await
             .unwrap_or_else(|err| panic!("{prompt} failed: {err:?}"));
         assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
@@ -917,34 +973,49 @@ async fn codex_stream_failures_and_tool_count_errors() {
     let client = CodexClient::new(oauth);
 
     assert_eq!(
-        model_reason(client.complete("error").await.unwrap_err()),
+        model_reason(client.complete("gpt-6.2-sol", "error").await.unwrap_err(),),
         ModelFailure::StreamFailed("error".into())
     );
     assert_eq!(
-        model_reason(client.complete("failed").await.unwrap_err()),
+        model_reason(client.complete("gpt-6.2-sol", "failed").await.unwrap_err(),),
         ModelFailure::StreamFailed("response.failed".into())
     );
     assert_eq!(
-        model_reason(client.complete("incomplete").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("gpt-6.2-sol", "incomplete")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::StreamFailed("response.incomplete".into())
     );
     assert_eq!(
-        model_reason(client.complete("eof").await.unwrap_err()),
+        model_reason(client.complete("gpt-6.2-sol", "eof").await.unwrap_err(),),
         ModelFailure::StreamFailed("eof".into())
     );
     assert_eq!(
-        model_reason(client.complete("missing").await.unwrap_err()),
+        model_reason(client.complete("gpt-6.2-sol", "missing").await.unwrap_err(),),
         ModelFailure::NoToolCall
     );
     assert_eq!(
-        model_reason(client.complete("two").await.unwrap_err()),
+        model_reason(client.complete("gpt-6.2-sol", "two").await.unwrap_err(),),
         ModelFailure::MultipleToolCalls
     );
     assert_eq!(
-        model_reason(client.complete("wrong-name").await.unwrap_err()),
+        model_reason(
+            client
+                .complete("gpt-6.2-sol", "wrong-name")
+                .await
+                .unwrap_err(),
+        ),
         ModelFailure::WrongToolName("other_tool".into())
     );
-    match model_reason(client.complete("schema-invalid").await.unwrap_err()) {
+    match model_reason(
+        client
+            .complete("gpt-6.2-sol", "schema-invalid")
+            .await
+            .unwrap_err(),
+    ) {
         ModelFailure::SchemaInvalid(errors) => assert!(!errors.is_empty()),
         other => panic!("expected SchemaInvalid, got {other:?}"),
     }
@@ -987,7 +1058,10 @@ async fn codex_401_refreshes_once_and_resends() {
         );
     });
     let client = CodexClient::new(oauth);
-    let result = client.complete("prompt").await.expect("recovered success");
+    let result = client
+        .complete("gpt-6.2-sol", "prompt")
+        .await
+        .expect("recovered success");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
 
     let recorded = requests.lock().unwrap();
@@ -1031,7 +1105,7 @@ async fn codex_broken_stream_after_2xx_does_not_resend() {
         seed_record(store, CODEX_ACCOUNT, &token, "codex-refresh", None);
     });
     let client = CodexClient::new(oauth);
-    let err = client.complete("prompt").await.unwrap_err();
+    let err = client.complete("gpt-6.2-sol", "prompt").await.unwrap_err();
     match model_reason(err) {
         ModelFailure::StreamFailed(_) => {}
         other => panic!("expected StreamFailed, got {other:?}"),
@@ -1053,18 +1127,216 @@ async fn model_service_dispatches_by_provider() {
     let service = ModelService::new(oauth);
     assert!(service.oauth().endpoints().mock_origin.is_some());
     let result = service
-        .complete_workout(ModelProvider::OpenAiCodex, "prompt")
+        .complete_workout(ModelProvider::OpenAiCodex, "gpt-6.2-sol", "prompt")
         .await
         .expect("codex dispatch");
     assert_eq!(result.draft.title, "2 x 15 minutos a 300 W");
     let err = service
-        .complete_workout(ModelProvider::Anthropic, "prompt")
+        .complete_workout(ModelProvider::Anthropic, "claude-opus-5-5", "prompt")
         .await
         .unwrap_err();
     assert_eq!(
         err,
         CoreError::ModelSignedOut {
             provider: ModelProvider::Anthropic
+        }
+    );
+}
+
+#[tokio::test]
+async fn model_lists_come_from_each_provider_with_its_own_filters() {
+    let (origin, requests) = spawn_server(|request, _| match request.path.as_str() {
+        "/anthropic/v1/models" => MockResponse::json(
+            200,
+            &json!({
+                "data": [
+                    {"id": "claude-opus-5-6", "display_name": "Claude Opus 5.6", "max_tokens": 64000},
+                    {"id": "claude-tiny", "display_name": "Claude Tiny", "max_tokens": 4096},
+                    {"id": "claude-plain", "max_tokens": 16000},
+                    {"id": "claude-named-empty", "display_name": "  "}
+                ]
+            }),
+        ),
+        "/codex/backend-api/codex/models" => MockResponse::json(
+            200,
+            &json!({
+                "models": [
+                    {"slug": "gpt-hidden", "visibility": "hide", "priority": 0},
+                    {"slug": "gpt-b", "display_name": "GPT B", "visibility": "list", "priority": 20},
+                    {"slug": "gpt-a", "display_name": "GPT A", "visibility": "list", "priority": 10},
+                    {"slug": "gpt-none", "visibility": "list", "priority": 30}
+                ]
+            }),
+        ),
+        _ => MockResponse::empty(404),
+    })
+    .await;
+    let token = codex_jwt();
+    let oauth = build_oauth(&origin, |store| {
+        seed_record(store, ANTHROPIC_ACCOUNT, "anth-token", "anth-refresh", None);
+        seed_record(
+            store,
+            CODEX_ACCOUNT,
+            &token,
+            "codex-refresh",
+            Some("acct-1"),
+        );
+    });
+    let service = ModelService::new(oauth);
+
+    let anthropic = service
+        .list_models(ModelProvider::Anthropic)
+        .await
+        .expect("anthropic list");
+    assert_eq!(
+        anthropic
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("claude-opus-5-6", "Claude Opus 5.6"),
+            ("claude-plain", "claude-plain"),
+            ("claude-named-empty", "claude-named-empty"),
+        ]
+    );
+    let codex = service
+        .list_models(ModelProvider::OpenAiCodex)
+        .await
+        .expect("codex list");
+    assert_eq!(
+        codex
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("gpt-a", "GPT A"),
+            ("gpt-b", "GPT B"),
+            ("gpt-none", "gpt-none"),
+        ]
+    );
+
+    let recorded = requests.lock().unwrap();
+    assert_eq!(recorded.len(), 2);
+    let anthropic_request = &recorded[0];
+    assert_eq!(anthropic_request.method, "GET");
+    assert_eq!(
+        anthropic_request.header("authorization"),
+        Some("Bearer anth-token")
+    );
+    assert_eq!(
+        anthropic_request.header("anthropic-beta"),
+        Some("claude-code-20250219,oauth-2025-04-20")
+    );
+    let codex_request = &recorded[1];
+    assert_eq!(codex_request.method, "GET");
+    assert_eq!(
+        codex_request.header("authorization"),
+        Some(format!("Bearer {token}").as_str())
+    );
+    assert_eq!(codex_request.header("chatgpt-account-id"), Some("acct-1"));
+    assert_eq!(codex_request.header("version"), Some("0.172.0"));
+}
+
+#[tokio::test]
+async fn model_list_refreshes_once_on_401() {
+    let (origin, requests) = spawn_server(|request, index| match request.path.as_str() {
+        "/anthropic-platform/v1/oauth/token" => MockResponse::json(
+            200,
+            &json!({
+                "access_token": "anth-token-new",
+                "refresh_token": "anth-refresh-new",
+                "expires_in": 3600
+            }),
+        ),
+        "/anthropic/v1/models" if index == 0 => MockResponse::empty(401),
+        "/anthropic/v1/models" => MockResponse::json(
+            200,
+            &json!({"data": [{"id": "claude-opus-5-6", "display_name": "Claude Opus 5.6"}]}),
+        ),
+        _ => MockResponse::empty(404),
+    })
+    .await;
+    let oauth = build_oauth(&origin, |store| {
+        seed_record(store, ANTHROPIC_ACCOUNT, "anth-token", "anth-refresh", None);
+    });
+    let service = ModelService::new(oauth);
+    let models = service
+        .list_models(ModelProvider::Anthropic)
+        .await
+        .expect("list after refresh");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "claude-opus-5-6");
+    let recorded = requests.lock().unwrap();
+    assert_eq!(
+        messages_for(&recorded, "/anthropic-platform/v1/oauth/token").len(),
+        1
+    );
+    let list_requests = messages_for(&recorded, "/anthropic/v1/models");
+    assert_eq!(list_requests.len(), 2);
+    assert_eq!(
+        list_requests[1].header("authorization"),
+        Some("Bearer anth-token-new")
+    );
+}
+
+#[tokio::test]
+async fn model_list_reports_signed_out_empty_malformed_and_rate_limited() {
+    let (origin, requests) = spawn_server(|request, _| match request.path.as_str() {
+        "/anthropic/v1/models" => MockResponse::json(200, &json!({"data": []})),
+        "/codex/backend-api/codex/models" => MockResponse::json(200, &json!({"unexpected": 1})),
+        _ => MockResponse::empty(404),
+    })
+    .await;
+    let signed_out = ModelService::new(build_oauth(&origin, |_| {}));
+    assert_eq!(
+        signed_out
+            .list_models(ModelProvider::Anthropic)
+            .await
+            .unwrap_err(),
+        CoreError::ModelSignedOut {
+            provider: ModelProvider::Anthropic
+        }
+    );
+    assert!(
+        messages_for(&requests.lock().unwrap(), "/anthropic/v1/models").is_empty(),
+        "signed-out listing makes no request"
+    );
+
+    let token = codex_jwt();
+    let oauth = build_oauth(&origin, |store| {
+        seed_record(store, ANTHROPIC_ACCOUNT, "anth-token", "anth-refresh", None);
+        seed_record(store, CODEX_ACCOUNT, &token, "codex-refresh", None);
+    });
+    let service = ModelService::new(oauth);
+    match service
+        .list_models(ModelProvider::Anthropic)
+        .await
+        .unwrap_err()
+    {
+        CoreError::Schema { endpoint, .. } => assert_eq!(endpoint, "anthropic-models"),
+        other => panic!("expected schema error, got {other:?}"),
+    }
+    match service
+        .list_models(ModelProvider::OpenAiCodex)
+        .await
+        .unwrap_err()
+    {
+        CoreError::Schema { endpoint, .. } => assert_eq!(endpoint, "codex-models"),
+        other => panic!("expected schema error, got {other:?}"),
+    }
+
+    let (origin, _) = spawn_server(|_, _| MockResponse::empty(503)).await;
+    let oauth = build_oauth(&origin, |store| {
+        seed_record(store, ANTHROPIC_ACCOUNT, "anth-token", "anth-refresh", None);
+    });
+    assert_eq!(
+        ModelService::new(oauth)
+            .list_models(ModelProvider::Anthropic)
+            .await
+            .unwrap_err(),
+        CoreError::Request {
+            endpoint: "anthropic-models".into(),
+            status: 503
         }
     );
 }

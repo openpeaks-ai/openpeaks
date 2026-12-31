@@ -13,6 +13,7 @@ pub(crate) async fn build(
     conversation: &Conversation,
     attached_athlete_ids: &[u64],
     provider: ModelProvider,
+    model: &str,
     scheduled: bool,
 ) -> String {
     let project = project_for(store, conversation);
@@ -33,9 +34,8 @@ pub(crate) async fn build(
     ));
 
     prompt.push_str(&format!(
-        "\nCurrent model provider: {} ({})\n",
-        provider.as_str(),
-        provider.model_id()
+        "\nCurrent model provider: {} ({model})\n",
+        provider.as_str()
     ));
 
     if scheduled {
@@ -131,17 +131,30 @@ pub(crate) async fn build(
          heart_rate_bpm, cadence_rpm, speed_mps, elevation_m, distance_m...). Call \
          describe_data first for the exact column names, then build data visuals with `data` \
          (source, athlete_ids, range, optional disciplines/workout_ids/max_workouts and steps: \
-         filter, derive, aggregate, rolling, histogram, fit, sort, limit) and `encoding` (x, y, \
-         optional series, x_scale/y_scale linear|log, reverse_y, reference_lines). E.g. a \
-         critical power curve is a scatter of chartable peaks with a critical_power fit; do not \
-         refuse a chart of workout data before checking describe_data - then name the missing \
-         source or field. Units: use one unit per plot. Reports use markdown with a line \
-         `{{visual:N}}` (zero-based) per visual you want to place. Prefer updating an existing \
-         artifact over duplicating it.\n\
+         filter, derive, aggregate, rolling, histogram, fit, frc_balance, sort, limit) and \
+         `encoding` (x, y, optional series, x_scale/y_scale linear|log, reverse_y, \
+         reference_lines). E.g. a critical power curve is a scatter of chartable peaks with a \
+         critical_power fit; do not refuse a chart of workout data before checking describe_data \
+         - then name the missing source or field. Different units belong in one plot when the \
+         coach wants to compare them, each unit gets its own axis, e.g. power and dFRC for a \
+         ride. dFRC needs the frc_balance step with the athlete's CP and FRC from a \
+         critical_power fit or the coach, never guessed, and say which values were used. \
+         Reports use markdown with a line `{{visual:N}}` (zero-based) per visual you want to \
+         place. Prefer updating an existing \
+         artifact over duplicating it. To compose a dashboard from saved artifacts, call \
+         list_artifacts (this conversation and its project) for ids, then create_dashboard \
+         with artifact_ids and athlete_id: it \
+         makes an athlete dashboard whose athlete the coach can switch. Visual titles naming \
+         the source athlete become `{{athlete}}` (use `{{athlete}}` in titles that should \
+         follow the selected athlete), fixed reference lines are dropped, and workout-pinned \
+         visuals are refused: tell the coach which artifact and why, and use inline visuals \
+         for a single-athlete dashboard.\n\
          (e) Workouts: only propose_workout (validated draft -> approval card) can prepare a \
          workout. The coach clicks Approve upload; you cannot upload. If propose_workout returns \
          status \"invalid\", fix the listed issues and retry once. Never claim a workout was \
-         uploaded unless the approval status above is uploaded.\n\
+         uploaded unless the approval status above is uploaded. The app ends the notes of every \
+         uploaded workout with \"Suggested by OpenPeaks\" so the athlete knows its origin: never \
+         write that line in a draft yourself, and never offer to remove it.\n\
          (f) Tasks: create_task needs a self-contained prompt and a schedule with an IANA \
          time_zone. The app must be open to run scheduled tasks; mention that when relevant.\n\
          (g) Language and style: reply in the coach's language; be concise, lead with the \

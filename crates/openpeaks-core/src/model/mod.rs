@@ -6,6 +6,7 @@
 //! environment variables.
 
 mod anthropic;
+mod catalog;
 pub mod chat;
 mod codex;
 mod oauth;
@@ -19,6 +20,7 @@ use crate::error::CoreError;
 use crate::workout::{DraftAnalysis, WorkoutDraft};
 
 pub use anthropic::AnthropicClient;
+pub use catalog::CatalogModel;
 pub use chat::{
     ChatMessage, ChatModel, ChatRequest, ChatRole, ChatTurn, ContentBlock, StopReason, ToolSpec,
 };
@@ -26,9 +28,6 @@ pub use codex::CodexClient;
 pub use oauth::{OAuthManager, OAuthRecord, ProviderAccess};
 pub use rules::{generation_rules, prompt_with_athlete_data};
 pub use service::ModelService;
-
-pub const ANTHROPIC_MODEL_ID: &str = "claude-opus-5-5";
-pub const CODEX_MODEL_ID: &str = "gpt-6.2-sol";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelProvider {
@@ -40,13 +39,6 @@ pub enum ModelProvider {
 
 impl ModelProvider {
     pub const ALL: [ModelProvider; 2] = [ModelProvider::Anthropic, ModelProvider::OpenAiCodex];
-
-    pub fn model_id(self) -> &'static str {
-        match self {
-            ModelProvider::Anthropic => ANTHROPIC_MODEL_ID,
-            ModelProvider::OpenAiCodex => CODEX_MODEL_ID,
-        }
-    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -63,7 +55,6 @@ pub struct ModelAccountStatus {
     pub signed_in: bool,
     pub email: Option<String>,
     pub organization: Option<String>,
-    pub model_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +69,7 @@ pub trait WorkoutModel: Send + Sync {
     async fn complete_workout(
         &self,
         provider: ModelProvider,
+        model: &str,
         prompt: &str,
     ) -> Result<DraftResult, CoreError>;
 }
@@ -109,10 +101,12 @@ pub struct ModelEndpoints {
     pub anthropic_refresh: Url,
     pub anthropic_bootstrap: Url,
     pub anthropic_messages: Url,
+    pub anthropic_models: Url,
     pub codex_authorize: Url,
     /// Both code exchange and refresh.
     pub codex_token: Url,
     pub codex_responses: Url,
+    pub codex_models: Url,
     pub callback_ports: CallbackPorts,
     /// When set, every request must target exactly this origin.
     pub mock_origin: Option<Url>,
@@ -130,9 +124,14 @@ impl ModelEndpoints {
             anthropic_refresh: url("https://platform.claude.com/v1/oauth/token"),
             anthropic_bootstrap: url("https://api.anthropic.com/api/claude_cli/bootstrap"),
             anthropic_messages: url("https://api.anthropic.com/v1/messages"),
+            anthropic_models: url("https://api.anthropic.com/v1/models?limit=1000"),
             codex_authorize: url("https://auth.openai.com/oauth/authorize"),
             codex_token: url("https://auth.openai.com/oauth/token"),
             codex_responses: url("https://chatgpt.com/backend-api/codex/responses"),
+            codex_models: url(&format!(
+                "https://chatgpt.com/backend-api/codex/models?client_version={}",
+                codex::CLIENT_VERSION
+            )),
             callback_ports: CallbackPorts::PRODUCTION,
             mock_origin: None,
         }
@@ -148,9 +147,14 @@ impl ModelEndpoints {
             anthropic_refresh: at("/anthropic-platform/v1/oauth/token"),
             anthropic_bootstrap: at("/anthropic/api/claude_cli/bootstrap"),
             anthropic_messages: at("/anthropic/v1/messages"),
+            anthropic_models: at("/anthropic/v1/models?limit=1000"),
             codex_authorize: at("/codex/oauth/authorize"),
             codex_token: at("/codex/oauth/token"),
             codex_responses: at("/codex/backend-api/codex/responses"),
+            codex_models: at(&format!(
+                "/codex/backend-api/codex/models?client_version={}",
+                codex::CLIENT_VERSION
+            )),
             callback_ports,
             mock_origin: Some(origin.clone()),
         }

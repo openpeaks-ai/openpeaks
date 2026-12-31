@@ -10,7 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 use openpeaks_core::analytics::{Bucket, DateRange, GroupBy, Metric, MetricQuery};
-use openpeaks_core::artifact::{ArtifactSpec, ResolvedVisual, Visual, VisualKind};
+use openpeaks_core::artifact::{ArtifactSpec, ResolvedVisual, Visual, VisualKind, bound_visuals};
 use openpeaks_core::assistant::{AssistantEngine, Emit, RunSource, SendRequest};
 use openpeaks_core::error::{CoreError, ModelFailure};
 use openpeaks_core::events::{AssistantEvent, RunEnd};
@@ -708,6 +708,7 @@ impl WorkoutModel for FakeWorkoutModel {
     async fn complete_workout(
         &self,
         _provider: ModelProvider,
+        _model: &str,
         prompt: &str,
     ) -> Result<DraftResult, CoreError> {
         self.prompts.lock().unwrap().push(prompt.to_string());
@@ -873,6 +874,7 @@ fn send_request(
         conversation_id,
         project_id,
         provider: ModelProvider::Anthropic,
+        model: "claude-opus-5-5".into(),
         text: text.to_string(),
         athlete_ids: Vec::new(),
         source: RunSource::Chat,
@@ -1930,6 +1932,7 @@ async fn scheduled_run_creates_unread_linked_conversation() {
                 title: "Morning summary".into(),
                 prompt: "Summarize yesterday".into(),
                 provider: ModelProvider::Anthropic,
+                model: "claude-opus-5-5".into(),
                 schedule,
                 enabled: true,
                 athlete_ids: vec![1000],
@@ -2671,6 +2674,141 @@ async fn cancel_before_any_output_persists_stopped_message_and_clears_running_id
 }
 
 #[tokio::test]
+async fn chat_and_scheduled_runs_send_the_selected_model() {
+    let harness = Harness::new().await;
+    harness.model.push_text("Answer.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(None, None, "hello");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    assert_eq!(harness.model.requests()[0].model, "gpt-6.2-mini");
+
+    let schedule = Schedule {
+        recurrence: Recurrence::Daily,
+        time: NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
+        time_zone: "UTC".parse().unwrap(),
+    };
+    let task = harness
+        .store
+        .create_task(
+            &TaskInput {
+                project_id: None,
+                title: "Morning summary".into(),
+                prompt: "Summarize yesterday".into(),
+                provider: ModelProvider::Anthropic,
+                model: "claude-haiku-5-5".into(),
+                schedule,
+                enabled: true,
+                athlete_ids: Vec::new(),
+            },
+            Utc::now(),
+        )
+        .unwrap();
+    let run = harness
+        .store
+        .start_task_run_now(&task.id, Utc::now())
+        .unwrap();
+    harness.model.push_text("Summary ready.");
+    let (emit, mut rx) = sink();
+    harness.engine.run_scheduled(task, run, emit);
+    collect_done(&mut rx).await;
+    assert_eq!(harness.model.requests()[1].model, "claude-haiku-5-5");
+}
+
+#[tokio::test]
+async fn create_task_tool_uses_the_running_model() {
+    let harness = Harness::new().await;
+    harness.model.push_tool_call(
+        "task_1",
+        "create_task",
+        json!({
+            "title": "Daily check",
+            "prompt": "Summarize training",
+            "schedule": {
+                "recurrence": {"type": "daily"},
+                "time": "08:00",
+                "time_zone": "UTC"
+            }
+        }),
+    );
+    harness.model.push_text("Task created.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(None, None, "Make a daily task");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    let (_events, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+    let tasks = harness.store.list_tasks().unwrap();
+    assert_eq!(tasks[0].input.provider, ModelProvider::OpenAiCodex);
+    assert_eq!(tasks[0].input.model, "gpt-6.2-mini");
+}
+
+#[tokio::test]
+async fn model_switch_drops_reasoning_from_the_previous_model() {
+    let harness = Harness::new().await;
+    let conversation = harness
+        .store
+        .create_conversation(None, None, ModelProvider::OpenAiCodex, "Chat")
+        .unwrap();
+    harness
+        .store
+        .append_message(
+            &conversation.id,
+            ChatRole::Assistant,
+            &[
+                ContentBlock::Opaque {
+                    provider: ModelProvider::OpenAiCodex,
+                    model: "gpt-6.2-sol".into(),
+                    value: json!({"type": "reasoning", "id": "rs_old"}),
+                },
+                ContentBlock::Text {
+                    text: "Earlier".into(),
+                },
+            ],
+        )
+        .unwrap();
+    harness.model.push_text("Next.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(Some(conversation.id.clone()), None, "again");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-mini".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    let sent = &harness.model.requests()[0];
+    let blocks: Vec<&ContentBlock> = sent
+        .messages
+        .iter()
+        .flat_map(|message| message.blocks.iter())
+        .collect();
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Opaque { .. })),
+        "reasoning from another model must not be sent"
+    );
+
+    harness.model.push_text("Same model.");
+    let (emit, mut rx) = sink();
+    let mut request = send_request(Some(conversation.id.clone()), None, "once more");
+    request.provider = ModelProvider::OpenAiCodex;
+    request.model = "gpt-6.2-sol".into();
+    harness.engine.send(request, emit).await.unwrap();
+    collect_done(&mut rx).await;
+    let sent = &harness.model.requests()[1];
+    assert!(
+        sent.messages
+            .iter()
+            .flat_map(|message| message.blocks.iter())
+            .any(|block| matches!(block, ContentBlock::Opaque { .. })),
+        "reasoning returns to the model that wrote it"
+    );
+}
+
+#[tokio::test]
 async fn create_task_tool_persists_athlete_ids() {
     let harness = Harness::new().await;
     let project = harness.project();
@@ -2730,6 +2868,7 @@ async fn second_send_during_roster_fetch_conflicts_without_extra_message() {
         conversation_id: Some(conversation_id),
         project_id: None,
         provider: ModelProvider::Anthropic,
+        model: "claude-opus-5-5".into(),
         text: text.to_string(),
         athlete_ids: vec![1000],
         source: RunSource::Chat,
@@ -3369,4 +3508,494 @@ async fn visuals_expired_sign_in_aborts_with_settings_message() {
         content.contains("your TrainingPeaks sign-in has expired; sign in again in Settings"),
         "{content}"
     );
+}
+
+fn tss_visual_json(title: &str, athlete_id: u64) -> Value {
+    json!({
+        "title": title,
+        "view": "bar",
+        "queries": [{
+            "athlete_ids": [athlete_id],
+            "metric": "completed_tss",
+            "range": {"type": "fixed", "start": "2026-01-05", "end": "2026-01-11"},
+            "bucket": "day",
+            "group_by": "none"
+        }]
+    })
+}
+
+fn seed_chart(
+    harness: &Harness,
+    project: &Project,
+    conversation: &Conversation,
+    title: &str,
+    athlete_id: u64,
+) -> Artifact {
+    let spec = ArtifactSpec::Chart {
+        visual: Box::new(serde_json::from_value(tss_visual_json(title, athlete_id)).unwrap()),
+    };
+    harness
+        .store
+        .create_artifact(
+            Some(&project.id),
+            Some(&conversation.id),
+            title,
+            &spec,
+            &[],
+            Utc::now(),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn create_dashboard_composes_artifacts_for_selected_athlete() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let conversation = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let source = seed_chart(
+        &harness,
+        &project,
+        &conversation,
+        "Ana Silva — Completed TSS",
+        1000,
+    );
+    harness.model.push_tool_call(
+        "ad_1",
+        "create_dashboard",
+        json!({
+            "title": "Omar dashboard",
+            "artifact_ids": [source.id.clone()],
+            "athlete_id": 2000
+        }),
+    );
+    harness.model.push_text("Athlete dashboard ready.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(
+                Some(conversation.id.clone()),
+                None,
+                "Build an athlete dashboard from the saved artifact",
+            ),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let stored = harness
+        .store
+        .list_conversation_artifacts(&conversation.id)
+        .unwrap();
+    let created = stored
+        .iter()
+        .find(|artifact| artifact.title == "Omar dashboard")
+        .expect("new dashboard artifact");
+    match &created.spec {
+        ArtifactSpec::AthleteDashboard { athlete, visuals } => {
+            assert_eq!(athlete.athlete_id, 2000);
+            assert_eq!(athlete.display_name, "Omar Don");
+            assert_eq!(visuals.len(), 1);
+            assert_eq!(visuals[0].title, "{{athlete}} — Completed TSS");
+            let bound = bound_visuals(&created.spec);
+            assert_eq!(bound[0].queries[0].athlete_ids, vec![2000]);
+        }
+        other => panic!("expected athlete dashboard, got {other:?}"),
+    }
+    assert_eq!(created.resolved[0].title, "Omar Don — Completed TSS");
+    assert_eq!(created.resolved[0].error, None);
+
+    let messages = harness.store.list_messages(&conversation.id).unwrap();
+    let (content, is_error) = tool_result_content(&messages, "ad_1").unwrap();
+    assert!(!is_error, "{content}");
+    let value: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(value["kind"], "athlete_dashboard");
+    assert_eq!(value["athlete_id"], 2000);
+    assert_eq!(value["athlete"], "Omar Don");
+}
+
+#[tokio::test]
+async fn create_dashboard_rejects_artifact_from_another_project() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let other = harness
+        .store
+        .create_project(&ProjectInput {
+            name: "Other Project".into(),
+            instructions: String::new(),
+            athletes: Vec::new(),
+        })
+        .unwrap();
+    let other_conversation = harness
+        .store
+        .create_conversation(Some(&other.id), None, ModelProvider::Anthropic, "Other")
+        .unwrap();
+    let source = seed_chart(&harness, &other, &other_conversation, "Other chart", 1000);
+    let conversation = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Mine")
+        .unwrap();
+    harness.model.push_tool_call(
+        "ad_other",
+        "create_dashboard",
+        json!({
+            "title": "Wrong source",
+            "artifact_ids": [source.id.clone()],
+            "athlete_id": 1000
+        }),
+    );
+    harness
+        .model
+        .push_text("That artifact is not available here.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(Some(conversation.id.clone()), None, "Build dashboard"),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let messages = harness.store.list_messages(&conversation.id).unwrap();
+    let (content, is_error) = tool_result_content(&messages, "ad_other").unwrap();
+    assert!(is_error, "{content}");
+    assert!(
+        content.contains("artifact does not belong to this conversation or project"),
+        "{content}"
+    );
+    assert!(
+        harness
+            .store
+            .list_conversation_artifacts(&conversation.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn list_artifacts_discovers_project_artifacts_from_a_fresh_chat_in_the_project() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let other_chat = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let source = seed_chart(
+        &harness,
+        &project,
+        &other_chat,
+        "Ana Silva — Completed TSS",
+        1000,
+    );
+    let fresh = harness
+        .store
+        .create_conversation(
+            Some(&project.id),
+            None,
+            ModelProvider::Anthropic,
+            "New chat",
+        )
+        .unwrap();
+    harness
+        .model
+        .push_tool_call("la_1", "list_artifacts", json!({}));
+    harness.model.push_tool_call(
+        "ad_fresh",
+        "create_dashboard",
+        json!({
+            "title": "Fresh dashboard",
+            "artifact_ids": [source.id.clone()],
+            "athlete_id": 2000
+        }),
+    );
+    harness.model.push_text("Dashboard ready.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(
+                Some(fresh.id.clone()),
+                None,
+                "Build a dashboard from my artifact",
+            ),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let messages = harness.store.list_messages(&fresh.id).unwrap();
+    let (listed, is_error) = tool_result_content(&messages, "la_1").unwrap();
+    assert!(!is_error, "{listed}");
+    let entries: Vec<Value> = serde_json::from_str(&listed).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry["id"] == source.id.as_str())
+            .count(),
+        1,
+        "{listed}"
+    );
+
+    let (content, is_error) = tool_result_content(&messages, "ad_fresh").unwrap();
+    assert!(!is_error, "{content}");
+    let value: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(value["kind"], "athlete_dashboard");
+    let created = harness
+        .store
+        .list_conversation_artifacts(&fresh.id)
+        .unwrap();
+    assert_eq!(created.len(), 1);
+    assert!(matches!(
+        created[0].spec,
+        ArtifactSpec::AthleteDashboard { .. }
+    ));
+}
+
+#[tokio::test]
+async fn list_artifacts_never_lists_project_artifacts_to_an_unprojected_chat() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let project_chat = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let project_source = seed_chart(&harness, &project, &project_chat, "Project chart", 1000);
+    let loose = harness
+        .store
+        .create_conversation(None, None, ModelProvider::Anthropic, "Loose chat")
+        .unwrap();
+    let own = harness
+        .store
+        .create_artifact(
+            None,
+            Some(&loose.id),
+            "Loose chart",
+            &ArtifactSpec::Chart {
+                visual: Box::new(
+                    serde_json::from_value(tss_visual_json("Loose chart", 1000)).unwrap(),
+                ),
+            },
+            &[],
+            Utc::now(),
+        )
+        .unwrap();
+    harness
+        .model
+        .push_tool_call("la_loose", "list_artifacts", json!({}));
+    harness.model.push_text("Here is what I can see.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(Some(loose.id.clone()), None, "What artifacts are here?"),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let messages = harness.store.list_messages(&loose.id).unwrap();
+    let (listed, is_error) = tool_result_content(&messages, "la_loose").unwrap();
+    assert!(!is_error, "{listed}");
+    let entries: Vec<Value> = serde_json::from_str(&listed).unwrap();
+    let ids: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .collect();
+    assert_eq!(ids, vec![own.id.as_str()], "{listed}");
+    assert!(!listed.contains(&project_source.id), "{listed}");
+}
+
+#[tokio::test]
+async fn create_dashboard_rejects_unknown_roster_athlete() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let conversation = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let source = seed_chart(&harness, &project, &conversation, "Ana chart", 1000);
+    harness.model.push_tool_call(
+        "ad_unknown",
+        "create_dashboard",
+        json!({
+            "title": "Unknown athlete",
+            "artifact_ids": [source.id.clone()],
+            "athlete_id": 9999
+        }),
+    );
+    harness.model.push_text("I could not find that athlete.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(Some(conversation.id.clone()), None, "Build dashboard"),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let messages = harness.store.list_messages(&conversation.id).unwrap();
+    let (content, is_error) = tool_result_content(&messages, "ad_unknown").unwrap();
+    assert!(is_error, "{content}");
+    assert!(content.contains("roster"), "{content}");
+    assert_eq!(
+        harness
+            .store
+            .list_conversation_artifacts(&conversation.id)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn update_artifact_rejects_invented_athlete_dashboard_spec() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let conversation = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let source = seed_chart(&harness, &project, &conversation, "Ana chart", 1000);
+    harness.model.push_tool_call(
+        "upd_reject",
+        "update_artifact",
+        json!({
+            "artifact_id": source.id.clone(),
+            "title": "Hacked",
+            "spec": {
+                "kind": "athlete_dashboard",
+                "athlete": {"athlete_id": 1000, "display_name": "Ana Silva"},
+                "visuals": [tss_visual_json("Invented", 1000)]
+            }
+        }),
+    );
+    harness.model.push_text("I cannot update it that way.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(Some(conversation.id.clone()), None, "Update it"),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let messages = harness.store.list_messages(&conversation.id).unwrap();
+    let (content, is_error) = tool_result_content(&messages, "upd_reject").unwrap();
+    assert!(is_error, "{content}");
+    assert!(
+        content.contains(
+            "use create_dashboard with artifact_ids and athlete_id to make an athlete dashboard"
+        ),
+        "{content}"
+    );
+    let unchanged = harness.store.get_artifact(&source.id).unwrap();
+    assert_eq!(unchanged.version, 1);
+    assert_eq!(unchanged.title, "Ana chart");
+    assert!(matches!(unchanged.spec, ArtifactSpec::Chart { .. }));
+}
+
+#[tokio::test]
+async fn update_artifact_dashboard_spec_keeps_athlete_dashboard_athlete() {
+    let harness = Harness::new().await;
+    let project = harness.project();
+    let conversation = harness
+        .store
+        .create_conversation(Some(&project.id), None, ModelProvider::Anthropic, "Charts")
+        .unwrap();
+    let existing_spec = ArtifactSpec::AthleteDashboard {
+        athlete: ProjectAthlete {
+            athlete_id: 2000,
+            display_name: "Omar Don".into(),
+        },
+        visuals: vec![
+            serde_json::from_value(tss_visual_json("{{athlete}} weekly TSS", 2000)).unwrap(),
+        ],
+    };
+    let existing = harness
+        .store
+        .create_artifact(
+            Some(&project.id),
+            Some(&conversation.id),
+            "Omar dashboard",
+            &existing_spec,
+            &[],
+            Utc::now(),
+        )
+        .unwrap();
+    harness.model.push_tool_call(
+        "upd_keep",
+        "update_artifact",
+        json!({
+            "artifact_id": existing.id.clone(),
+            "spec": {
+                "kind": "dashboard",
+                "visuals": [tss_visual_json("{{athlete}} — Completed TSS", 1000)]
+            }
+        }),
+    );
+    harness.model.push_text("Updated.");
+
+    let (emit, mut rx) = sink();
+    harness
+        .engine
+        .send(
+            send_request(Some(conversation.id.clone()), None, "Update the dashboard"),
+            emit,
+        )
+        .await
+        .unwrap();
+    let (_, status, error) = collect_done(&mut rx).await;
+    assert_eq!(status, RunEnd::Completed);
+    assert_eq!(error, None);
+
+    let updated = harness.store.get_artifact(&existing.id).unwrap();
+    match &updated.spec {
+        ArtifactSpec::AthleteDashboard { athlete, visuals } => {
+            assert_eq!(athlete.athlete_id, 2000);
+            assert_eq!(athlete.display_name, "Omar Don");
+            assert_eq!(visuals[0].title, "{{athlete}} — Completed TSS");
+            let bound = bound_visuals(&updated.spec);
+            assert_eq!(bound[0].queries[0].athlete_ids, vec![2000]);
+        }
+        other => panic!("expected athlete dashboard, got {other:?}"),
+    }
+    assert_eq!(updated.resolved[0].title, "Omar Don — Completed TSS");
+    assert_eq!(updated.resolved[0].error, None);
+
+    let messages = harness.store.list_messages(&conversation.id).unwrap();
+    let (content, is_error) = tool_result_content(&messages, "upd_keep").unwrap();
+    assert!(!is_error, "{content}");
+    let value: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(value["kind"], "athlete_dashboard");
+    assert_eq!(value["athlete_id"], 2000);
 }

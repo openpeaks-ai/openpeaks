@@ -79,12 +79,24 @@ pub struct Artifact {
     pub updated_at: DateTime<Utc>,
 }
 
+/// A model the coach can turn on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub provider: ModelProvider,
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+    /// `false` when the provider's latest list no longer has it.
+    pub listed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskInput {
     pub project_id: Option<String>,
     pub title: String,
     pub prompt: String,
     pub provider: ModelProvider,
+    pub model: String,
     pub schedule: Schedule,
     pub enabled: bool,
     /// Athletes the task query includes; empty uses the project's.

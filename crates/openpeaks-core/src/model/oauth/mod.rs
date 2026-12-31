@@ -146,14 +146,12 @@ impl OAuthManager {
                 signed_in: true,
                 email: record.email,
                 organization: record.org_name.or(record.org_id),
-                model_id: provider.model_id().to_owned(),
             },
             None => ModelAccountStatus {
                 provider,
                 signed_in: false,
                 email: None,
                 organization: None,
-                model_id: provider.model_id().to_owned(),
             },
         })
     }

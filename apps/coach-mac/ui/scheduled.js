@@ -2,10 +2,6 @@
 
 (function () {
   const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const PROVIDER_LABELS = {
-    anthropic: "Claude Opus 5.5",
-    "openai-codex": "GPT-6.2 Sol"
-  };
   const COMMON_TIME_ZONES = [
     "UTC",
     "America/Los_Angeles",
@@ -45,10 +41,11 @@
     previewTimer: null,
     previewSeq: 0,
     previewEl: null,
-    providerSelect: null,
-    providerHint: null,
-    providerSettingsBtn: null,
-    providerSig: ""
+    modelSelect: null,
+    modelHint: null,
+    modelSettingsBtn: null,
+    modelSig: "",
+    savedModel: null
   };
 
   function $(id) {
@@ -123,11 +120,13 @@
   }
 
   function defaultDraft() {
+    const first = enabledModels()[0];
     return {
       title: "",
       prompt: "",
       project_id: "",
-      provider: "",
+      provider: first ? first.provider : "",
+      model: first ? first.id : "",
       recurrenceType: "daily",
       onceDate: todayIso(),
       weeklyDays: new Set(["Mon"]),
@@ -244,57 +243,155 @@
     st.pickerSig = "";
     st.athleteHintEl = null;
     st.previewEl = null;
-    st.providerSelect = null;
-    st.providerHint = null;
-    st.providerSettingsBtn = null;
-    st.providerSig = "";
+    st.modelSelect = null;
+    st.modelHint = null;
+    st.modelSettingsBtn = null;
+    st.modelSig = "";
   }
 
-  function providerSig(providers) {
-    return providers.join(",") + "|" + (state.models && state.models.checkFailed ? "failed" : "ok");
+  function isProviderSignedIn(provider) {
+    return signedInProviders().includes(provider);
   }
 
-  function providerHintMessage(providers) {
-    if (providers.length) return "";
-    return state.models && state.models.checkFailed
-      ? "Could not check model sign-ins. Open Settings to retry."
-      : "Sign in to Claude or ChatGPT in Settings to use scheduled tasks.";
+  function providerSignInSig() {
+    const loaded = Boolean(state.models && state.models.loaded);
+    const failed = Boolean(state.models && state.models.checkFailed);
+    const states = PROVIDERS.map(
+      (provider) => `${provider}:${isSignedIn(provider) ? "1" : "0"}`
+    ).join(",");
+    return `${loaded ? "loaded" : "unloaded"}|${failed ? "failed" : "ok"}|${states}`;
   }
 
-  function syncProviderControl() {
-    if (!st.providerSelect || !st.draft) return;
-    const providers = signedInProviders();
-    const sig = providerSig(providers);
-    const refreshHint = () => {
-      if (st.providerHint) {
-        st.providerHint.textContent = providerHintMessage(providers);
-        st.providerHint.classList.toggle("hidden", providers.length > 0);
-      }
-      if (st.providerSettingsBtn) {
-        st.providerSettingsBtn.classList.toggle("hidden", providers.length > 0);
-      }
+  function savedModelExtra(enabled) {
+    if (!st.savedModel) return null;
+    const { provider, model } = st.savedModel;
+    const key = modelKey(provider, model);
+    if (enabled.some((option) => modelKey(option.provider, option.id) === key)) return null;
+    const signedOut = !isProviderSignedIn(provider);
+    const label = modelLabel(provider, model);
+    return {
+      provider,
+      model,
+      key,
+      signedOut,
+      label: `${label} (${signedOut ? "signed out" : "turned off"})`
     };
-    if (sig === st.providerSig) {
-      refreshHint();
+  }
+
+  function modelControlSig(enabled) {
+    const enabledSig = enabled
+      .map((option) => `${modelKey(option.provider, option.id)}:${option.label}`)
+      .join("|");
+    const saved = st.savedModel
+      ? `${modelKey(st.savedModel.provider, st.savedModel.model)}:${modelLabel(st.savedModel.provider, st.savedModel.model)}`
+      : "";
+    const draft = st.draft;
+    const draftKey =
+      draft && draft.provider && draft.model ? modelKey(draft.provider, draft.model) : "";
+    return [providerSignInSig(), enabledSig, saved, draftKey].join("##");
+  }
+
+  function modelHintState(enabled) {
+    if (state.models && state.models.checkFailed) {
+      return {
+        text: "Could not check model sign-ins. Open Settings to retry.",
+        showSettings: true
+      };
+    }
+    const signedIns = signedInProviders();
+    if (!signedIns.length) {
+      return {
+        text: "Sign in to Claude or ChatGPT in Settings to use scheduled tasks.",
+        showSettings: true
+      };
+    }
+    const extra = savedModelExtra(enabled);
+    const draft = st.draft;
+    const draftKey =
+      draft && draft.provider && draft.model ? modelKey(draft.provider, draft.model) : "";
+    if (extra && draftKey === extra.key) {
+      if (extra.signedOut) {
+        return {
+          text: "Sign in to Claude or ChatGPT in Settings to use scheduled tasks.",
+          showSettings: true
+        };
+      }
+      return {
+        text: "This task keeps using this model until you choose another.",
+        showSettings: false
+      };
+    }
+    if (!enabled.length) {
+      return { text: "No models are turned on.", showSettings: true };
+    }
+    return { text: "", showSettings: false };
+  }
+
+  function rebuildModelSelect(select, enabled) {
+    const extra = savedModelExtra(enabled);
+    const draft = st.draft;
+    let draftKey =
+      draft && draft.provider && draft.model ? modelKey(draft.provider, draft.model) : "";
+    if (!draftKey && enabled.length) {
+      draft.provider = enabled[0].provider;
+      draft.model = enabled[0].id;
+      draftKey = modelKey(draft.provider, draft.model);
+    }
+    const enabledKeys = new Set(enabled.map((option) => modelKey(option.provider, option.id)));
+    const isValid =
+      Boolean(draftKey) &&
+      (enabledKeys.has(draftKey) || Boolean(extra && draftKey === extra.key));
+    const invalidChoice = Boolean(draftKey) && !isValid;
+    const signedInAny = signedInProviders().length > 0;
+    select.replaceChildren();
+    if (extra) {
+      select.appendChild(h("option", { value: extra.key, text: extra.label }));
+    }
+    if (invalidChoice) {
+      select.appendChild(h("option", { value: "", text: "Choose a model", disabled: true }));
+    }
+    if (!enabled.length && !extra && !invalidChoice) {
+      select.appendChild(
+        h("option", {
+          value: "",
+          text: signedInAny ? "No models on" : "No model signed in",
+          disabled: true
+        })
+      );
+      select.value = "";
+      select.disabled = true;
       return;
     }
-    st.providerSig = sig;
-    const select = st.providerSelect;
-    const hadFocus = document.activeElement === select;
-    select.replaceChildren();
-    if (!providers.length) {
-      select.appendChild(h("option", { value: "", text: "No model signed in" }));
-      select.disabled = true;
-    } else {
-      for (const provider of providers) {
-        select.appendChild(h("option", { value: provider, text: providerLabel(provider) }));
-      }
-      if (!providers.includes(st.draft.provider)) st.draft.provider = providers[0];
-      select.value = st.draft.provider;
+    for (const node of modelOptionNodes(enabled)) select.appendChild(node);
+    if (isValid) {
+      select.value = draftKey;
       select.disabled = false;
+    } else {
+      select.value = "";
+      select.disabled = !enabled.length && !extra;
     }
-    refreshHint();
-    if (hadFocus) select.focus();
+  }
+
+  function syncModelControl() {
+    if (!st.modelSelect || !st.draft) return;
+    const enabled = enabledModels();
+    const sig = modelControlSig(enabled);
+    if (sig !== st.modelSig) {
+      st.modelSig = sig;
+      const select = st.modelSelect;
+      const hadFocus = document.activeElement === select;
+      rebuildModelSelect(select, enabled);
+      st.modelSig = modelControlSig(enabled);
+      if (hadFocus) select.focus();
+    }
+    const hint = modelHintState(enabled);
+    if (st.modelHint) {
+      st.modelHint.textContent = hint.text;
+      st.modelHint.classList.toggle("hidden", !hint.text);
+    }
+    if (st.modelSettingsBtn) {
+      st.modelSettingsBtn.classList.toggle("hidden", !hint.showSettings);
+    }
   }
 
   function updatePickerInPlace() {
@@ -408,10 +505,6 @@
     return PROVIDERS.filter((provider) => isSignedIn(provider));
   }
 
-  function providerLabel(provider) {
-    return PROVIDER_LABELS[provider] || uiKindLabel(provider || "provider");
-  }
-
   function setStatus(text) {
     st.status = text || "";
     renderView();
@@ -479,12 +572,14 @@
       st.editingId = task.id;
       const schedule = task.schedule || {};
       const recurrence = schedule.recurrence || {};
-      const providerOk = signedInProviders().includes(task.provider);
+      st.savedModel =
+        task.provider && task.model ? { provider: task.provider, model: task.model } : null;
       st.draft = {
         title: task.title || "",
         prompt: task.prompt || "",
         project_id: task.project_id || "",
-        provider: providerOk ? task.provider : signedInProviders()[0] || task.provider || "",
+        provider: task.provider || "",
+        model: task.model || "",
         recurrenceType: recurrence.type || "daily",
         onceDate: recurrence.date || todayIso(),
         weeklyDays: new Set(
@@ -504,9 +599,8 @@
       };
     } else {
       st.editingId = null;
+      st.savedModel = null;
       st.draft = defaultDraft();
-      const providers = signedInProviders();
-      if (providers.length) st.draft.provider = providers[0];
     }
     renderView();
     const titleInput = $("task-title");
@@ -519,6 +613,7 @@
     st.editingId = null;
     st.formError = "";
     st.draft = null;
+    st.savedModel = null;
     renderView();
   }
 
@@ -580,18 +675,39 @@
       renderView();
       return;
     }
-    const providers = signedInProviders();
-    if (!providers.length) {
+    const signedIns = signedInProviders();
+    if (!signedIns.length) {
       st.formError = "Sign in to a model provider in Settings before saving a task.";
       renderView();
       return;
     }
-    const provider = providers.includes(st.draft.provider) ? st.draft.provider : providers[0];
+    const provider = st.draft.provider || "";
+    const model = st.draft.model || "";
+    const providerSignedIn = provider ? signedIns.includes(provider) : false;
+    if (provider && !providerSignedIn) {
+      st.formError = "Sign in to a model provider in Settings before saving a task.";
+      renderView();
+      return;
+    }
+    const enabled = enabledModels();
+    const key = provider && model ? modelKey(provider, model) : "";
+    const enabledKeys = new Set(enabled.map((option) => modelKey(option.provider, option.id)));
+    const savedSelection =
+      providerSignedIn &&
+      Boolean(st.savedModel) &&
+      st.savedModel.provider === provider &&
+      st.savedModel.model === model;
+    if (!key || (!enabledKeys.has(key) && !savedSelection)) {
+      st.formError = "Choose a model before saving.";
+      renderView();
+      return;
+    }
     const input = {
       project_id: st.draft.project_id ? st.draft.project_id : null,
       title: st.draft.title.trim(),
       prompt: st.draft.prompt,
       provider,
+      model,
       schedule: {
         recurrence: recurrenceForDraft(st.draft),
         time: st.draft.time,
@@ -620,6 +736,7 @@
         st.formOpen = false;
         st.editingId = null;
         st.draft = null;
+        st.savedModel = null;
         st.status = "Scheduled task saved.";
         void refreshRuns(saved.id);
       }
@@ -697,6 +814,7 @@
         st.formOpen = false;
         st.editingId = null;
         st.draft = null;
+        st.savedModel = null;
       }
       st.status = "Scheduled task deleted.";
       renderView();
@@ -752,14 +870,15 @@
   function onStatusChanged() {
     if (!st.initialized) return;
     if (st.formOpen) {
-      syncProviderControl();
+      syncModelControl();
       updatePickerInPlace();
     }
   }
 
   function buildFormPanel() {
     destroyFormState();
-    const draft = st.draft || defaultDraft();
+    if (!st.draft) st.draft = defaultDraft();
+    const draft = st.draft;
     const panel = h("section", { class: "panel task-form-panel", "aria-label": st.editingId ? "Edit scheduled task" : "New scheduled task" });
     panel.appendChild(
       h("div", { class: "section-head" }, h("h2", { text: st.editingId ? "Edit scheduled task" : "New scheduled task" }))
@@ -815,41 +934,32 @@
       h("label", { class: "field", for: "task-project" }, h("span", { class: "field-label", text: "Project" }), projectSelect)
     );
 
-    const providerSelect = h("select", { id: "task-provider", "aria-label": "Model provider" });
-    const providers = signedInProviders();
-    if (!providers.length) {
-      providerSelect.appendChild(h("option", { value: "", text: "No model signed in" }));
-      providerSelect.disabled = true;
-    } else {
-      for (const provider of providers) {
-        providerSelect.appendChild(h("option", { value: provider, text: providerLabel(provider) }));
-      }
-      if (!providers.includes(draft.provider)) draft.provider = providers[0];
-      providerSelect.value = draft.provider;
-    }
-    providerSelect.addEventListener("change", () => {
-      draft.provider = providerSelect.value;
+    const modelSelect = h("select", { id: "task-provider", "aria-label": "Model" });
+    modelSelect.addEventListener("change", () => {
+      const value = modelSelect.value;
+      const slash = value.indexOf("/");
+      if (slash <= 0) return;
+      draft.provider = value.slice(0, slash);
+      draft.model = value.slice(slash + 1);
+      st.formError = "";
+      syncModelControl();
     });
-    const providerHintEl = h("span", {
-      class: `hint${providers.length ? " hidden" : ""}`,
-      text: providerHintMessage(providers)
-    });
-    st.providerSelect = providerSelect;
-    st.providerHint = providerHintEl;
-    st.providerSig = providerSig(providers);
+    const modelHintEl = h("span", { class: "hint hidden" });
+    st.modelSelect = modelSelect;
+    st.modelHint = modelHintEl;
     grid.appendChild(
       h(
         "label",
         { class: "field", for: "task-provider" },
         h("span", { class: "field-label", text: "Model" }),
-        providerSelect,
-        providerHintEl
+        modelSelect,
+        modelHintEl
       )
     );
     panel.appendChild(grid);
 
     const settingsBtn = h("button", {
-      class: `btn small${providers.length ? " hidden" : ""}`,
+      class: "btn small hidden",
       type: "button",
       text: "Open Settings"
     });
@@ -858,8 +968,10 @@
       const tab = $("tab-settings");
       if (tab) tab.focus();
     });
-    st.providerSettingsBtn = settingsBtn;
+    st.modelSettingsBtn = settingsBtn;
     panel.appendChild(settingsBtn);
+    st.modelSig = "";
+    syncModelControl();
 
     const athleteField = h("div", { class: "field" });
     athleteField.appendChild(h("span", { class: "field-label", text: "Athletes" }));

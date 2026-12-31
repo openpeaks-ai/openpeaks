@@ -16,6 +16,8 @@ use crate::error::{CoreError, ModelFailure};
 const ENDPOINT: &str = "codex-responses";
 const TOOL_NAME: &str = "workout_draft";
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Codex client version sent with every request; the model list depends on it.
+pub(super) const CLIENT_VERSION: &str = "0.172.0";
 
 pub struct CodexClient {
     oauth: Arc<OAuthManager>,
@@ -26,26 +28,24 @@ impl CodexClient {
         Self { oauth }
     }
 
-    pub async fn complete(&self, prompt: &str) -> Result<DraftResult, CoreError> {
+    pub async fn complete(&self, model: &str, prompt: &str) -> Result<DraftResult, CoreError> {
         let endpoints = self.oauth.endpoints();
         endpoints.check_origin(&endpoints.codex_responses)?;
         let url = endpoints.codex_responses.clone();
-        let body_bytes = serde_json::to_vec(&request_body(prompt)).expect("JSON value encodes");
+        let body_bytes =
+            serde_json::to_vec(&request_body(model, prompt)).expect("JSON value encodes");
 
         let mut access = self.oauth.access(ModelProvider::OpenAiCodex).await?;
         let mut recovered = false;
         // One overall deadline covers both attempts and the refresh between them.
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            let session_id = uuid::Uuid::new_v4().to_string();
-            let residency = residency_header(access.access_token.expose());
             let response = send_request(
                 self.oauth.http(),
                 &url,
+                model,
                 &body_bytes,
                 &access,
-                &session_id,
-                residency.as_deref(),
                 deadline,
             )
             .await?;
@@ -98,21 +98,18 @@ impl CodexClient {
         // One overall deadline covers both attempts, the refresh and the stream.
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            let session_id = uuid::Uuid::new_v4().to_string();
-            let residency = residency_header(access.access_token.expose());
             let response = send_request(
                 self.oauth.http(),
                 &url,
+                &request.model,
                 &body_bytes,
                 &access,
-                &session_id,
-                residency.as_deref(),
                 deadline,
             )
             .await?;
             let status = response.status();
             if status.is_success() {
-                return consume_chat_stream(response, deadline, on_text).await;
+                return consume_chat_stream(response, &request.model, deadline, on_text).await;
             }
             if status.as_u16() == 401 && !recovered {
                 recovered = true;
@@ -141,10 +138,10 @@ impl CodexClient {
     }
 }
 
-fn request_body(prompt: &str) -> Value {
+fn request_body(model: &str, prompt: &str) -> Value {
     let schema = crate::workout::workout_draft_schema();
     json!({
-        "model": super::CODEX_MODEL_ID,
+        "model": model,
         "instructions": super::generation_rules(),
         "input": [{
             "role": "user",
@@ -207,15 +204,16 @@ fn chat_request_body(request: &ChatRequest) -> Value {
                     _,
                     ContentBlock::Opaque {
                         provider: ModelProvider::OpenAiCodex,
+                        model,
                         value,
                     },
-                ) => input.push(value.clone()),
+                ) if *model == request.model => input.push(value.clone()),
                 _ => {}
             }
         }
     }
     let mut body = json!({
-        "model": super::CODEX_MODEL_ID,
+        "model": &request.model,
         "instructions": &request.system,
         "input": input,
         "parallel_tool_calls": false,
@@ -244,36 +242,21 @@ fn chat_request_body(request: &ChatRequest) -> Value {
 async fn send_request(
     client: &reqwest::Client,
     url: &url::Url,
+    model: &str,
     body: &[u8],
     access: &ProviderAccess,
-    session_id: &str,
-    residency: Option<&str>,
     deadline: Instant,
 ) -> Result<reqwest::Response, CoreError> {
-    let mut request = client
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let request = client
         .post(url.clone())
-        .header(
-            "Authorization",
-            format!("Bearer {}", access.access_token.expose()),
-        )
-        .header("originator", "omp")
-        .header("version", "0.172.0")
-        .header(
-            "x-codex-routing-hint",
-            format!("model={}", super::CODEX_MODEL_ID),
-        )
-        .header("session-id", session_id)
-        .header("x-client-request-id", session_id)
+        .header("x-codex-routing-hint", format!("model={model}"))
+        .header("session-id", &session_id)
+        .header("x-client-request-id", &session_id)
         .header("Accept", "text/event-stream")
         .header("Content-Type", "application/json")
         .body(body.to_vec());
-    if let Some(account_id) = &access.account_id {
-        request = request.header("chatgpt-account-id", account_id);
-    }
-    if let Some(residency) = residency {
-        request = request.header("x-openai-internal-codex-residency", residency);
-    }
-    match timeout_at(deadline, request.send()).await {
+    match timeout_at(deadline, identify(request, access).send()).await {
         Err(_elapsed) => Err(model_failure(ModelFailure::Timeout)),
         Ok(Err(err)) => {
             if err.is_timeout() {
@@ -284,6 +267,25 @@ async fn send_request(
         }
         Ok(Ok(response)) => Ok(response),
     }
+}
+
+/// Adds the credential, client and account headers every Codex request carries.
+pub(super) fn identify(
+    request: reqwest::RequestBuilder,
+    access: &ProviderAccess,
+) -> reqwest::RequestBuilder {
+    let token = access.access_token.expose();
+    let mut request = request
+        .header("Authorization", format!("Bearer {token}"))
+        .header("originator", "omp")
+        .header("version", CLIENT_VERSION);
+    if let Some(account_id) = &access.account_id {
+        request = request.header("chatgpt-account-id", account_id);
+    }
+    if let Some(residency) = residency_header(token) {
+        request = request.header("x-openai-internal-codex-residency", residency);
+    }
+    request
 }
 
 fn residency_header(token: &str) -> Option<String> {
@@ -303,7 +305,7 @@ fn residency_header(token: &str) -> Option<String> {
     }
 }
 
-fn retry_after(response: &reqwest::Response) -> Option<u64> {
+pub(super) fn retry_after(response: &reqwest::Response) -> Option<u64> {
     response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
@@ -563,6 +565,7 @@ pub(super) fn trailing_event(buffer: &[u8]) -> Option<String> {
 
 #[derive(Default)]
 struct ChatStreamState {
+    model: String,
     calls: Vec<Call>,
     by_id: HashMap<String, usize>,
     text: String,
@@ -729,6 +732,7 @@ impl ChatStreamState {
                 Some("reasoning") => {
                     blocks.push(ContentBlock::Opaque {
                         provider: ModelProvider::OpenAiCodex,
+                        model: self.model.clone(),
                         value: item.clone(),
                     });
                 }
@@ -788,11 +792,15 @@ fn parse_function_arguments(arguments: &str) -> Result<Value, CoreError> {
 
 async fn consume_chat_stream(
     response: reqwest::Response,
+    model: &str,
     deadline: Instant,
     on_text: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<ChatTurn, CoreError> {
     let mut stream = response.bytes_stream();
-    let mut state = ChatStreamState::default();
+    let mut state = ChatStreamState {
+        model: model.to_owned(),
+        ..ChatStreamState::default()
+    };
     let mut buffer: Vec<u8> = Vec::new();
     loop {
         match timeout_at(deadline, stream.next()).await {

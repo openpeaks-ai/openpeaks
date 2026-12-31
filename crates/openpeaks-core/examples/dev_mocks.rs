@@ -420,6 +420,7 @@ enum ScriptedTurn {
 #[derive(Debug, Clone, Copy)]
 enum Scenario {
     Chart,
+    AthleteDashboard,
     Dashboard,
     Report,
     Workout,
@@ -431,6 +432,7 @@ struct Transcript {
     first_user_text: Option<String>,
     latest_plain_user_text: Option<String>,
     rounds: usize,
+    artifact_id: Option<String>,
 }
 
 impl Transcript {
@@ -439,6 +441,26 @@ impl Transcript {
             self.first_user_text = Some(text.clone());
         }
         self.latest_plain_user_text = Some(text);
+    }
+
+    fn record_tool_result(&mut self, content: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(content) else {
+            return;
+        };
+        let id = match &value {
+            Value::Array(items) => items
+                .first()
+                .and_then(|item| item.get("id"))
+                .and_then(Value::as_str),
+            Value::Object(map) => map
+                .get("artifact_id")
+                .and_then(Value::as_str)
+                .or_else(|| map.get("id").and_then(Value::as_str)),
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.artifact_id = Some(id.to_owned());
+        }
     }
 }
 
@@ -457,7 +479,12 @@ fn transcript_from_anthropic(body: &Value) -> Transcript {
             Some(Value::Array(blocks)) => {
                 for block in blocks {
                     match block.get("type").and_then(Value::as_str) {
-                        Some("tool_result") => transcript.rounds += 1,
+                        Some("tool_result") => {
+                            transcript.rounds += 1;
+                            if let Some(content) = block.get("content").and_then(Value::as_str) {
+                                transcript.record_tool_result(content);
+                            }
+                        }
                         Some("text") => {
                             if let Some(text) = block.get("text").and_then(Value::as_str) {
                                 parts.push(text.to_owned());
@@ -484,6 +511,9 @@ fn transcript_from_codex(body: &Value) -> Transcript {
     for item in items {
         if item.get("type").and_then(Value::as_str) == Some("function_call_output") {
             transcript.rounds += 1;
+            if let Some(output) = item.get("output").and_then(Value::as_str) {
+                transcript.record_tool_result(output);
+            }
             continue;
         }
         if item.get("role").and_then(Value::as_str) != Some("user") {
@@ -524,7 +554,9 @@ fn tss_query() -> Value {
 
 fn classify_scenario(text: &str) -> Scenario {
     let lower = text.to_ascii_lowercase();
-    if lower.contains("chart") {
+    if lower.contains("athlete dashboard") {
+        Scenario::AthleteDashboard
+    } else if lower.contains("chart") {
         Scenario::Chart
     } else if lower.contains("dashboard") {
         Scenario::Dashboard
@@ -539,7 +571,7 @@ fn classify_scenario(text: &str) -> Scenario {
     }
 }
 
-fn scripted_turn(scenario: Scenario, round: usize) -> ScriptedTurn {
+fn scripted_turn(scenario: Scenario, round: usize, artifact_id: Option<&str>) -> ScriptedTurn {
     match scenario {
         Scenario::Chart => match round {
             0 => ScriptedTurn::Tool {
@@ -562,6 +594,23 @@ fn scripted_turn(scenario: Scenario, round: usize) -> ScriptedTurn {
                 }),
             },
             _ => ScriptedTurn::Text("Here is completed TSS by week."),
+        },
+        Scenario::AthleteDashboard => match round {
+            0 => ScriptedTurn::Tool {
+                name: "list_artifacts",
+                args: json!({}),
+            },
+            1 => ScriptedTurn::Tool {
+                name: "create_dashboard",
+                args: json!({
+                    "title": "Athlete dashboard",
+                    "artifact_ids": artifact_id.into_iter().collect::<Vec<_>>(),
+                    "athlete_id": 2
+                }),
+            },
+            _ => ScriptedTurn::Text(
+                "I created an athlete dashboard you can switch between athletes.",
+            ),
         },
         Scenario::Dashboard => match round {
             0 => ScriptedTurn::Tool {
@@ -645,7 +694,11 @@ fn scripted_turn_for(body: &Value, anthropic: bool) -> ScriptedTurn {
     } else {
         classify_scenario(first)
     };
-    scripted_turn(scenario, transcript.rounds)
+    scripted_turn(
+        scenario,
+        transcript.rounds,
+        transcript.artifact_id.as_deref(),
+    )
 }
 
 fn json_chunks(text: &str) -> Vec<String> {
@@ -929,6 +982,58 @@ async fn handle_model(req: Request) -> Vec<u8> {
         }
         if req.path == "/anthropic/api/claude_cli/bootstrap" {
             return json_response(200, &json!({}));
+        }
+        if req.path == "/anthropic/v1/models" {
+            return json_response(
+                200,
+                &json!({
+                    "data": [
+                        {
+                            "type": "model",
+                            "id": "claude-opus-5-5",
+                            "display_name": "Claude Opus 5.5",
+                            "max_tokens": 64000
+                        },
+                        {
+                            "type": "model",
+                            "id": "claude-sonnet-5-5",
+                            "display_name": "Claude Sonnet 5.5",
+                            "max_tokens": 64000
+                        }
+                    ],
+                    "has_more": false
+                }),
+            );
+        }
+        if req.path == "/codex/backend-api/codex/models" {
+            return json_response(
+                200,
+                &json!({
+                    "models": [
+                        {
+                            "slug": "gpt-6.2-sol",
+                            "display_name": "GPT-6.2 Sol",
+                            "visibility": "list",
+                            "priority": 1,
+                            "supported_in_api": true
+                        },
+                        {
+                            "slug": "gpt-6.2-mini",
+                            "display_name": "GPT-6.2 Mini",
+                            "visibility": "list",
+                            "priority": 2,
+                            "supported_in_api": true
+                        },
+                        {
+                            "slug": "gpt-internal",
+                            "display_name": "GPT Internal",
+                            "visibility": "hide",
+                            "priority": 0,
+                            "supported_in_api": true
+                        }
+                    ]
+                }),
+            );
         }
         return json_response(404, &json!({"error": "not_found"}));
     }
@@ -1298,7 +1403,8 @@ async fn handle_tp(state: Arc<State>, req: Request) -> Vec<u8> {
                     "userId": 1,
                     "personId": 1,
                     "athletes": [
-                        {"athleteId": 1, "firstName": "Synthetic", "lastName": "Athlete"}
+                        {"athleteId": 1, "firstName": "Synthetic", "lastName": "Athlete"},
+                        {"athleteId": 2, "firstName": "Second", "lastName": "Athlete"}
                     ]
                 }
             }),

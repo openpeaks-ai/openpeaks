@@ -316,6 +316,56 @@ p {
   overflow-wrap: anywhere;
 }
 
+.update-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--warn);
+  border-radius: 50%;
+  background: #ffcc00;
+}
+
+#tab-settings {
+  position: relative;
+}
+
+.tab .update-dot {
+  margin-left: auto;
+}
+
+.sidebar-collapsed .tab .update-dot {
+  position: absolute;
+  top: 6px;
+  left: calc(50% + 7px);
+  margin: 0;
+}
+
+.update-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
+  padding: 8px 8px 8px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.update-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-banner .btn {
+  flex: none;
+}
+
+.update-banner .btn[aria-disabled="true"],
 #update-actions .btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
@@ -412,12 +462,14 @@ body:has(#chat-tab:not([hidden])) .page-title {
   margin: 0;
 }
 
-#artifacts-refresh {
+#artifacts-refresh,
+#artifacts-new-dashboard {
   display: none;
   flex: none;
 }
 
-body:has(#artifacts-tab:not([hidden])) #artifacts-refresh {
+body:has(#artifacts-tab:not([hidden])) #artifacts-refresh,
+body:has(#artifacts-tab:not([hidden])) #artifacts-new-dashboard {
   display: inline-flex;
 }
 
@@ -874,6 +926,13 @@ label.field-check {
   gap: 8px;
 }
 
+.account-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
 .account-row {
   display: flex;
   align-items: center;
@@ -883,6 +942,74 @@ label.field-check {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
+}
+
+.account-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  min-width: 0;
+}
+
+.model-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  min-inline-size: 0;
+}
+
+.model-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+label.model-option {
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.model-option input {
+  flex: none;
+  margin-top: 2px;
+}
+
+.model-option-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-option-meta {
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.model-refresh-status,
+.model-block-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+.model-refresh-status:empty,
+.model-block-error:empty {
+  display: none;
 }
 
 .account-main {
@@ -4149,7 +4276,30 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
   display: none;
 }
 
+/* The docked layout is a row, so the banner takes its own grid row above it. */
+#app.has-docked-pane:has(#update-banner:not(.hidden)) .main-content {
+  display: grid;
+  grid-template-columns: minmax(420px, 1fr) auto auto;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+#app.has-docked-pane .update-banner {
+  grid-column: 1 / -1;
+  width: auto;
+  max-width: none;
+  margin: 24px 24px 0;
+}
+
+#app.has-docked-pane:has(#update-banner:not(.hidden)) #chat-tab,
+#app.has-docked-pane:has(#update-banner:not(.hidden)) #artifact-pane {
+  height: auto;
+  min-height: 0;
+}
+
 @media (max-width: 1100px) {
+  #app.has-docked-pane:has(#update-banner:not(.hidden)) .main-content {
+    grid-template-columns: minmax(0, 1fr);
+  }
   #app.has-docked-pane #chat-tab {
     display: none;
   }
@@ -4221,6 +4371,90 @@ body:has(#chat-tab:not([hidden])) #app.has-docked-pane .main-content {
 .artifact-pane-body {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+#artifact-pane-athlete,
+.artifact-pane-athlete {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+#artifact-pane-athlete[hidden],
+.artifact-pane-athlete[hidden] {
+  display: none;
+}
+
+.artifact-pane-athlete select {
+  min-width: 200px;
+  max-width: 100%;
+}
+
+.artifact-compose-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.artifact-compose-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.artifact-compose-body .field input[type="text"],
+.artifact-compose-body .field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.artifact-compose-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+}
+
+.artifact-compose-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.artifact-compose-item-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.artifact-compose-item-kind {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.artifact-compose-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.artifact-compose-progress {
+  margin: 0;
+  font-size: 12px;
+}
+
+.artifact-compose-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  margin-top: 4px;
 }
 
 .artifact-fallback {
